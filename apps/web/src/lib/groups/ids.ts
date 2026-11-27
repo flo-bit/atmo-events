@@ -1,6 +1,9 @@
 // Collections, space types and URIs for groups, as the Atmosphere Groups spec names them.
 // Values only, so the contrail config and the pages can import them.
 
+/** Where people can read what Atmosphere groups are. */
+export const ATMOSPHERE_GROUPS_URL = 'https://atgrp.org';
+
 /** In the group's public repo while its meta space is public: its group host writes it. */
 export const GROUP_DECLARATION_COLLECTION = 'org.atgrp.declaration';
 export const GROUP_DECLARATION_RKEY = 'self';
