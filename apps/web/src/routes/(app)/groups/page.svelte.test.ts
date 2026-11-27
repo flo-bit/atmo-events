@@ -153,6 +153,36 @@ describe('making a group', () => {
 		expect(text(html)).not.toMatch(/\blink it\b|Link group/i);
 	});
 
+	it("puts the person's own groups above Make a group, and asks for the permission there when it's missing", () => {
+		const yourGroups = [{ did: 'did:plc:a', name: 'Choir', handle: null }];
+		const linked = [{ did: 'did:plc:mine', name: 'Mine', handle: null, description: null }];
+		const listed = text(
+			page({ ...signedIn, newGroupUrl: 'https://host.example/new', yourGroups, linked })
+		);
+		expect(listed.indexOf('Choir')).toBeLessThan(listed.indexOf('Make a group'));
+		expect(listed.indexOf('Mine')).toBeLessThan(listed.indexOf('Make a group'));
+
+		const asked = text(
+			page({
+				...signedIn,
+				newGroupUrl: 'https://host.example/new',
+				yourGroups: null,
+				access: 'ask'
+			})
+		);
+		expect(asked).toContain('Your groups');
+		expect(asked.indexOf('Your groups')).toBeLessThan(asked.indexOf('Allow joining groups'));
+		expect(asked.indexOf('Allow joining groups')).toBeLessThan(asked.indexOf('Make a group'));
+		expect(asked).not.toContain("atmo doesn't know of any group you're in yet.");
+	});
+
+	it("says the person's groups could not be loaded, rather than leaving them out", () => {
+		const shown = text(page({ ...signedIn, yourGroups: null, yourGroupsUnavailable: true }));
+		expect(shown).toContain('Your groups');
+		expect(shown).toContain('Your groups could not be loaded. Try again shortly.');
+		expect(shown).not.toContain("You aren't in any group");
+	});
+
 	it('words posting for a group by its address as posting, folded below the lists', () => {
 		const linked = [
 			{ did: 'did:plc:mine', name: 'Mine', handle: 'mine.example', description: null }

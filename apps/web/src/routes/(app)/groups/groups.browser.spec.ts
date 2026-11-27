@@ -22,11 +22,15 @@ function signedIn() {
 		servers: [],
 		groups: [],
 		linked: [],
+		yourGroups: [],
 		cursor: null,
 		unavailable: false,
 		canLink: true,
 		newGroupUrl: 'https://host.example/new',
 		signedIn: true,
+		you: 'did:plc:alice',
+		access: null,
+		spacesServer: null,
 		notice: null
 	};
 }

@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
 	listDeclaredGroups: vi.fn(),
 	readGroupLabels: vi.fn(),
 	resolveGroup: vi.fn(),
-	linkedGroups: vi.fn()
+	linkedGroups: vi.fn(),
+	actorGroups: vi.fn()
 }));
 vi.mock('./group', () => ({
 	listUpcomingGroups: mocks.listUpcomingGroups,
@@ -15,9 +16,10 @@ vi.mock('./group', () => ({
 	readGroupLabels: mocks.readGroupLabels,
 	resolveGroup: mocks.resolveGroup
 }));
+vi.mock('./host', () => ({ actorGroups: mocks.actorGroups }));
 vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 
-import { browseDeclared, browseLinked, browseUpcoming } from './browse';
+import { browseDeclared, browseLinked, browseUpcoming, yourGroups } from './browse';
 
 const next = (title: string) => ({
 	uri: `at://x/e/${title}`,
@@ -156,5 +158,34 @@ describe('browseLinked', () => {
 	it('is null, not an empty list, when the links cannot be listed', async () => {
 		mocks.linkedGroups.mockRejectedValue(new Error('down'));
 		expect(await browseLinked('did:plc:alice')).toBeNull();
+	});
+});
+
+describe('yourGroups', () => {
+	const ALICE = 'did:plc:alice';
+	const YOURS = 'rpc:org.atgrp.internal.getActorGroups?aud=*';
+	const person = (scope = `atproto ${YOURS}`) => ({ did: ALICE, scope, handle: vi.fn() });
+
+	it('names each group as the host shows it to a member, or by its handle', async () => {
+		mocks.actorGroups.mockResolvedValue({
+			groups: [
+				{ did: 'did:plc:a', handle: 'a.groups.example', displayName: 'Knitters' },
+				{ did: 'did:plc:b', handle: 'b.groups.example', displayName: null }
+			],
+			cutOff: false
+		});
+		expect(await yourGroups(person())).toEqual([
+			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example' },
+			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' }
+		]);
+	});
+
+	it('asks nothing of a sign-in that cannot ask the host, and says when the host did not answer', async () => {
+		expect(await yourGroups(person('atproto'))).toBeNull();
+		expect(mocks.actorGroups).not.toHaveBeenCalled();
+
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.actorGroups.mockRejectedValue(new Error('host down'));
+		expect(await yourGroups(person())).toBe('unavailable');
 	});
 });

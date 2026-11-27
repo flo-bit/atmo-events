@@ -2,6 +2,7 @@
 	import { Badge, Button, Input, Label } from '@atmo-dev/kit';
 	import GroupAvatar from '#lib/groups/components/GroupAvatar.svelte';
 	import { resolve } from '$app/paths';
+	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import { ATMOSPHERE_GROUPS_URL } from '#lib/groups/ids.js';
 	import { tick } from 'svelte';
 	import { roleDropShown } from '#lib/groups/group.remote.js';
@@ -120,6 +121,53 @@
 			Finds a listed group by its address, or by its name where atmo has it.
 		</p>
 	</form>
+
+	{#if data.yourGroups || data.yourGroupsUnavailable || (data.access && data.you)}
+		<section class="mt-8" aria-labelledby="your-groups">
+			<h2 id="your-groups" class="text-base-900 dark:text-base-50 text-lg font-semibold">
+				Your groups
+			</h2>
+			{#if data.yourGroups && data.yourGroups.length > 0}
+				<ul class="divide-base-200 dark:divide-base-800 mt-2 divide-y">
+					{#each data.yourGroups as group (group.did)}
+						<li>
+							<a
+								href={resolve('/(app)/groups/[actor]', { actor: group.did })}
+								class="hover:bg-base-100 dark:hover:bg-base-900/50 -mx-2 flex items-center gap-3 rounded-lg px-2 py-3 transition-colors"
+							>
+								<GroupAvatar name={group.name} size={32} />
+								<span class="min-w-0 flex-1">
+									<span class="text-base-900 dark:text-base-50 block truncate font-medium"
+										>{group.name}</span
+									>
+									<span class="text-base-600 dark:text-base-400 block truncate text-sm"
+										>@{group.handle}</span
+									>
+								</span>
+							</a>
+						</li>
+					{/each}
+				</ul>
+			{:else if data.yourGroups}
+				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
+					You aren't in any group at this site's group host yet.
+				</p>
+			{:else if data.yourGroupsUnavailable}
+				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
+					Your groups could not be loaded. Try again shortly.
+				</p>
+			{/if}
+			<!-- Without this permission the list above can't be read, so the ask sits where it goes. -->
+			{#if data.access && data.you}
+				<GroupAccessNotice
+					access={data.access}
+					did={data.you}
+					purpose="To see the groups you are in here, private ones too, and to join groups, atmo asks your server to act for you in groups."
+					spacesServer={data.spacesServer}
+				/>
+			{/if}
+		</section>
+	{/if}
 
 	{#if data.linked.length > 0}
 		<section class="mt-8" aria-labelledby="linked-groups">
