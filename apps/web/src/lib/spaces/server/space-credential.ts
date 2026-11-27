@@ -46,6 +46,9 @@ export function isSpaceAccessDenied(e: unknown): e is SpaceAccessDenied {
 
 const DENIED: Record<string, true> = {
 	ScopeMissingError: true,
+	// A group host's own name for the same, not the spec's (bluesky-social/group-host): the group's
+	// session does not hold a scope that reads the space.
+	ScopeMissing: true,
 	AccountNotAuthorized: true,
 	AppNotAuthorized: true,
 	NotAuthorized: true,
