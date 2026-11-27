@@ -24,6 +24,7 @@ import { oauthOrigin } from '#lib/atproto/server/origin.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { groupAbilities, GROUP_CALENDAR_SET_SCOPE, GROUP_META_READ_SCOPE } from '../scopes';
 import { groupsEnabled } from './enabled';
+import { forgetHeldAtGroupHost } from './group';
 import { listKeys, prefixedKV } from './kv';
 import type { XrpcHandle } from './xrpc';
 import webManifest from '../../../../static/site.webmanifest?raw';
@@ -353,6 +354,8 @@ export async function finishGroupLink(
 		};
 	}
 	await env.OAUTH_SESSIONS.delete(postRefusedKey(link.by, link.groupDid));
+	// A group just made at the host is in its list at once.
+	await forgetHeldAtGroupHost();
 	if (link.then) {
 		// As granted at the approval, capped at the person's roles.
 		const scope = await session.getTokenInfo(false).then(

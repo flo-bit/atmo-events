@@ -2,11 +2,11 @@
 // host, findable by its declaration in the index, and described by its meta space, which only
 // someone who linked it reads here. A copy of its profile is cached for visitors, in a table of
 // its own.
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
-import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
+import { fetchOtherServer, timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { didSpaceHosts, type SpaceHosts } from '#lib/spaces/server/space-credential.js';
 import { credentialSpaceReader } from '#lib/spaces/server/space-read.js';
 import { ensureInit, getServerClient } from '#lib/contrail/index.js';
@@ -28,9 +28,16 @@ import { groupHostUrl } from './enabled';
 import {
 	cachedProfiles,
 	cacheProfile,
+	DECLARED_PAGE,
 	ensureGroupSchema,
 	groupLabels,
-	type GroupLabel
+	groupServers,
+	SERVERS_SHOWN,
+	upcomingGroups,
+	type GroupHome,
+	type GroupLabel,
+	type GroupServer,
+	type UpcomingPage
 } from './declared';
 import { isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
 
@@ -97,6 +104,229 @@ async function groupsDatabase(): Promise<D1Database> {
 	await ensureInit(env.DB);
 	await ensureGroupSchema(env.DB);
 	return env.DB;
+}
+
+// Which accounts this site's own group host holds. A DID document can name any server as its PDS,
+// so an account can name this site's group host without being held there: the list asks the host
+// itself, by `com.atproto.sync.listRepos`, and counts as its groups only the accounts it lists. For
+// any other server nothing short of asking it would tell, and a server is whatever accounts name
+// it: their groups are shown as naming that server, which is all the list can know of them.
+
+const HELD_KEY = 'groups:held-at-host';
+const HELD_TTL_SECONDS = 600;
+/** Accounts read at most, by listRepos pages of 1000; groups past them are not counted as there.
+ *  GROUP_HOST_ACCOUNTS_READ sets it, rounded up to a whole page, up to HELD_ACCOUNTS_MAX. */
+const HELD_ACCOUNTS = 10_000;
+/** Each page is one subrequest, so 20 pages leave 30 of the 50 a Worker on the free plan may make
+ *  in one request. At this many, of the longest DIDs taken, the cached list stays well under KV's
+ *  25 MB for one value, and the database takes it in a few parts (see declared). */
+const HELD_ACCOUNTS_MAX = 20_000;
+/** What is taken as a DID: the syntax, and no longer than this, so the list's size is known. */
+const HELD_DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/;
+const HELD_DID_MAX = 512;
+/** For the whole read, every page in it: a host that hangs costs the list this wait, no more. */
+const HELD_TIME_LIMIT_MS = 8_000;
+/** KV's shortest expiry, and the least GROUP_HOST_RETRY_SECONDS can set. */
+const HELD_FAILURE_TTL_SECONDS = 60;
+
+/** An optional count setting: a whole number above zero, or else `fallback`. */
+function countSetting(value: string | undefined, fallback: number): number {
+	const raw = value?.trim() ?? '';
+	const n = Number(raw);
+	return /^\d+$/.test(raw) && Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
+let heldReading: Promise<string[] | null> | null = null;
+/** Counts the times the answer was forgotten here, so a read that began before is not cached. */
+let heldForgotten = 0;
+
+/** The DIDs this site's group host says it holds, at most HELD_ACCOUNTS of them, cached for
+ *  ten minutes. Null when there is no host or it did not answer in time: then no account counts
+ *  as one of its groups. A host that did not answer is remembered for a minute, or as long as
+ *  GROUP_HOST_RETRY_SECONDS says, and reads at the same time share one, so a host that is down
+ *  costs one wait, not one per page. */
+export async function heldAtGroupHost(): Promise<string[] | null> {
+	const origin = groupHostOrigin();
+	if (!origin) return null;
+	const cached = await env.OAUTH_SESSIONS?.get<{ origin: string; dids?: string[] }>(
+		HELD_KEY,
+		'json'
+	).catch(() => null);
+	if (cached?.origin === origin) return cached.dids ?? null;
+	if (!heldReading) {
+		heldReading = readHeld(origin).finally(() => {
+			heldReading = null;
+		});
+		// Other requests may wait on this read: kept going past the one that began it, which a Worker
+		// would otherwise cut off once it answers, failing the read for every one of them.
+		waitUntil(heldReading);
+	}
+	return heldReading;
+}
+
+/** After this site links a group, so the list counts it at once rather than once the cached
+ *  answer expires. A read already under way is not cached, since it may have begun before
+ *  the group was there. */
+export async function forgetHeldAtGroupHost(): Promise<void> {
+	heldForgotten++;
+	heldReading = null;
+	listed.clear();
+	await env.OAUTH_SESSIONS?.delete(HELD_KEY).catch((e) => {
+		console.warn('[groups] what the group host holds could not be forgotten:', e);
+	});
+}
+
+/** Stops before the next page once `signal` aborts. */
+async function listHeld(origin: string, signal: AbortSignal): Promise<string[]> {
+	const dids: string[] = [];
+	let cursor: string | null = null;
+	const accounts = countSetting(env.GROUP_HOST_ACCOUNTS_READ, HELD_ACCOUNTS);
+	const pages = Math.ceil(Math.min(accounts, HELD_ACCOUNTS_MAX) / 1000);
+	for (let page = 0; page < pages; page++) {
+		signal.throwIfAborted();
+		const url = new URL('/xrpc/com.atproto.sync.listRepos', origin);
+		url.searchParams.set('limit', '1000');
+		if (cursor) url.searchParams.set('cursor', cursor);
+		const res = await fetchOtherServer(url, { method: 'GET' });
+		if (!res.ok) throw new Error(`listRepos answered ${res.status}`);
+		const body = (await res.json()) as {
+			repos?: { did?: unknown; active?: unknown }[];
+			cursor?: unknown;
+		};
+		for (const repo of body.repos ?? []) {
+			const { did } = repo;
+			if (typeof did !== 'string' || did.length > HELD_DID_MAX || !HELD_DID.test(did)) continue;
+			if (repo.active !== false) dids.push(did);
+		}
+		const next = typeof body.cursor === 'string' && body.cursor ? body.cursor : null;
+		if (!next || next === cursor) break;
+		cursor = next;
+	}
+	return dids;
+}
+
+async function readHeld(origin: string): Promise<string[] | null> {
+	const kv = env.OAUTH_SESSIONS;
+	const forgotten = heldForgotten;
+	const current = () => forgotten === heldForgotten;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stop = new AbortController();
+	try {
+		const late = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => {
+				const reason = new Error('listRepos had no answer in time');
+				stop.abort(reason);
+				reject(reason);
+			}, HELD_TIME_LIMIT_MS);
+		});
+		const dids = await Promise.race([listHeld(origin, stop.signal), late]);
+		if (current()) {
+			await kv
+				?.put(HELD_KEY, JSON.stringify({ origin, dids }), { expirationTtl: HELD_TTL_SECONDS })
+				.catch((e) => console.warn('[groups] what the group host holds was not cached:', e));
+		}
+		return dids;
+	} catch (e) {
+		console.warn('[groups] the group host did not say which groups it holds:', e);
+		if (current()) {
+			await kv
+				?.put(HELD_KEY, JSON.stringify({ origin }), {
+					expirationTtl: Math.max(
+						HELD_FAILURE_TTL_SECONDS,
+						countSetting(env.GROUP_HOST_RETRY_SECONDS, HELD_FAILURE_TTL_SECONDS)
+					)
+				})
+				.catch(() => {});
+		}
+		return null;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** This site's group host and the accounts it holds, for the list: none held when it did not say. */
+async function home(): Promise<GroupHome | null> {
+	const origin = groupHostOrigin();
+	return origin ? { origin, held: (await heldAtGroupHost()) ?? [] } : null;
+}
+
+// Each list's query looks at every declaration, and anyone can declare, so what it found is kept in
+// this isolate for a minute and every view in that minute is served from it, signed in or not. A
+// page after the first carries the first page's time in its cursor, so everyone paging on in that
+// minute asks for the same pages. Kept per isolate: KV would charge a write for each page.
+const LISTED_TTL_MS = 60_000;
+/** Pages and server lists kept at most; the oldest goes first. */
+const LISTED_MAX = 32;
+const listed = new Map<string, { until: number; value: unknown }>();
+
+/** `read`'s answer under `key`, for LISTED_TTL_MS from when it was read. A failed read is not kept. */
+async function listedFor<T>(key: string, read: () => Promise<T>): Promise<T> {
+	const kept = listed.get(key);
+	if (kept && kept.until > Date.now()) return kept.value as T;
+	const value = await read();
+	listed.delete(key);
+	listed.set(key, { until: Date.now() + LISTED_TTL_MS, value });
+	while (listed.size > LISTED_MAX) listed.delete(listed.keys().next().value!);
+	return value;
+}
+
+/** A page of the groups with an event coming, soonest first: see upcomingGroups. Read from the
+ *  index's tables directly, in one query, at most once a minute per page. */
+export async function listUpcomingGroups(cursor: string | null = null): Promise<UpcomingPage> {
+	return listedFor(`upcoming:${cursor ?? ''}`, async () => {
+		const [db, at] = await Promise.all([groupsDatabase(), home()]);
+		return upcomingGroups(db, new Date().toISOString(), cursor, at);
+	});
+}
+
+/** The servers with declared groups, with how many each has and how many of those have an event
+ *  coming. One query, at most once a minute. */
+export async function listGroupServers(): Promise<GroupServer[]> {
+	const shown = countSetting(env.GROUP_SERVERS_SHOWN, SERVERS_SHOWN);
+	return listedFor(`servers:${shown}`, async () => {
+		const [db, at] = await Promise.all([groupsDatabase(), home()]);
+		return groupServers(db, new Date().toISOString(), shown, at);
+	});
+}
+
+/** For `server`'s own list: this site's group host and the accounts it holds, or null for any
+ *  other server, whose list is as its accounts name it. */
+export async function homeFor(server: string | null): Promise<GroupHome | null> {
+	return server !== null && server === groupHostOrigin() ? home() : null;
+}
+
+export interface DeclaredGroupsPage {
+	dids: string[];
+	/** For the next page; null on the last. */
+	cursor: string | null;
+}
+
+/** One page of declared groups, newest first, the index's own order: one server's with `server`,
+ *  those a search finds with `q`, or both. No `actor`, which would backfill that repo on demand,
+ *  and no `profiles`, which contrail refetches on every call for an account without a Bluesky
+ *  profile, as a group is. */
+export async function listDeclaredGroups({
+	cursor = null,
+	server = null,
+	q = null
+}: {
+	cursor?: string | null;
+	server?: string | null;
+	q?: string | null;
+} = {}): Promise<DeclaredGroupsPage> {
+	const res = await getServerClient(env.DB).get('rsvp.atmo.declaration.listDeclared', {
+		params: {
+			limit: DECLARED_PAGE,
+			...(cursor ? { cursor } : {}),
+			...(server ? { server } : {}),
+			...(q ? { q } : {})
+		}
+	});
+	if (!res.ok) throw new Error(`the declaration index answered ${res.status}`);
+	return {
+		dids: res.data.records.map((record) => record.did),
+		cursor: res.data.cursor || null
+	};
 }
 
 /** The groups' handles and cached names, read from the database with no network call. */

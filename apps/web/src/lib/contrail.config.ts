@@ -141,7 +141,11 @@ export const config: ContrailConfig = {
 				// Endpoint: rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only
 				// the declaration at rkey `self`, the one a group publishes, so an account counts once
 				// however many records it writes. `server` lists one server's groups, `q` searches.
-				listDeclared: async (db, params) => declaredSource(db, params)
+				listDeclared: async (db, params) => {
+					// Loaded when asked: the group code reads the index through this config.
+					const { homeFor } = await import('./groups/server/group');
+					return declaredSource(db, params, await homeFor(params.get('server')));
+				}
 			}
 		}
 	}
