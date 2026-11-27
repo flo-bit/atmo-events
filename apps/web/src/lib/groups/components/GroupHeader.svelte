@@ -15,7 +15,8 @@
 		home,
 		isPrivate = false,
 		eventsCreated = null,
-		actions
+		actions,
+		children
 	}: {
 		name: string;
 		handle: string | null;
@@ -28,6 +29,8 @@
 		eventsCreated?: number | null;
 		/** Beside the picture, after the badges. */
 		actions?: Snippet;
+		/** Under the links. */
+		children?: Snippet;
 	} = $props();
 
 	/** Only an http(s) URL is ever a link, whatever reached the page. */
@@ -116,4 +119,5 @@
 			{/if}
 		</ul>
 	{/if}
+	{@render children?.()}
 </section>

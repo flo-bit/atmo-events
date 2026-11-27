@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: mocks.requestPermissions }));
 
-import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
+import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
 const DID = 'did:plc:guestguestguestguestguest';
 

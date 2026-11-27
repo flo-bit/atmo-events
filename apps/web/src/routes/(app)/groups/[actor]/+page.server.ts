@@ -5,8 +5,11 @@ import { EMPTY_ONGOING, ongoingQuery } from '#lib/contrail/ongoing.js';
 import { flattenEventRecords, listAuthoredEventsFromContrail } from '#lib/contrail.js';
 import { hasEnded } from '#lib/past-events.js';
 import { getProfileCounts } from '#lib/server/profile-counts.js';
+import { groupAccess } from '#lib/groups/permissions-asked.js';
 import { groupView, type LinkedGroup } from '#lib/groups/server/context.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
+import { callerSession } from '#lib/private-events/server/caller.js';
+import { spacesServer } from '#lib/private-events/server/spaces-server.js';
 
 /** Back from the group host with nothing new approved, to someone whose link still works, which the
  *  group host left as it was. */
@@ -93,11 +96,17 @@ export async function load({ params, locals, url, setHeaders }) {
 	requireGroupsEnabled();
 	// What's on it depends on who's asking.
 	setHeaders({ 'cache-control': 'no-store' });
-	const group = await groupView(params.actor, locals.did);
+	const person = locals.did ? await callerSession(locals.session ?? null) : null;
+	const group = await groupView(params.actor, locals.did, person);
+	const access = group.askAccess && person ? groupAccess(url, person.did) : null;
 	const [events, eventCounts] = await Promise.all([
 		hostedEvents(group.did as ActorIdentifier),
 		getProfileCounts(env.DB, group.did)
 	]);
+	// A link just dropped for the person's role says why, as one that couldn't post when approved.
+	const notice = group.roleRefused
+		? NOT_POSTING_NOTICES['no-posting']
+		: linkNotice(url.searchParams.get('link'), group.linked, Boolean(locals.did));
 	return {
 		pageTitle: group.name,
 		pageDescription: group.description ?? `Events from ${group.name}.`,
@@ -106,9 +115,12 @@ export async function load({ params, locals, url, setHeaders }) {
 		/** How many public events it has made, as a profile counts a person's. */
 		eventsCreated: eventCounts?.created ?? null,
 		signedIn: Boolean(locals.did),
-		// A link just dropped for the person's role says why, as one that couldn't post when approved.
-		notice: group.roleRefused
-			? NOT_POSTING_NOTICES['no-posting']
-			: linkNotice(url.searchParams.get('link'), group.linked, Boolean(locals.did))
+		you: locals.did,
+		/** What the person's own sign-in needs before they can join or see the group as a member. */
+		access,
+		spacesServer: access === 'refused' ? spacesServer() : null,
+		notice,
+		/** The notice says their role doesn't include posting events: posting is offered again. */
+		noPosting: notice === NOT_POSTING_NOTICES['no-posting']
 	};
 }

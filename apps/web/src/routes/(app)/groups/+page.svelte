@@ -78,8 +78,9 @@
 	</h1>
 	{#if !declared}
 		<p class="text-base-700 dark:text-base-300 mt-2">
-			A group is a community with its own page that others can find, where members whose role allows
-			it post as the group. Group events are made from the group's page, as the group.
+			A group is a community with its own page that others can find and ask to join, where members
+			whose role allows it post as the group. Group events are made from the group's page, as the
+			group.
 			<!-- eslint-disable svelte/no-navigation-without-resolve -->
 			<a
 				href={ATMOSPHERE_GROUPS_URL}
@@ -210,7 +211,7 @@
 						Enter the group's address. You'll approve atmo at the group host to post events as the
 						group. It only works if your role in the group allows posting.
 					</p>
-					<p>Seeing a group or going to its events never needs this.</p>
+					<p>Members don't need this to join a group or to go to its events.</p>
 				</div>
 			</form>
 		</details>

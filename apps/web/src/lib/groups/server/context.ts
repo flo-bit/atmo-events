@@ -1,10 +1,24 @@
 // The one way into a group page, so no route makes a lookup of its own that could reveal
-// a group. A visitor sees a group only through its declaration; someone who linked it sees it as
-// the group does. Every refusal is the same 404.
+// a group. A visitor sees a group only through its declaration; a person the group host lets
+// read its meta space sees it with their own access; someone who linked it sees it as the
+// group does. Every refusal is the same 404.
 import { error, redirect } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
-import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
-import { groupAbilities, type GroupAbilities } from '../scopes';
+import type { CallerSession } from '#lib/private-events/server/caller.js';
+import type { SpaceReader } from '#lib/spaces/server/space-read.js';
+import {
+	isSpaceAccessDenied,
+	type SpaceAccessDenied
+} from '#lib/spaces/server/space-credential.js';
+import {
+	ACTOR_GROUPS_NSID,
+	groupAbilities,
+	holdsConfirmationGrant,
+	holdsMetaRead,
+	holdsParticipate,
+	holdsRpc,
+	type GroupAbilities
+} from '../scopes';
 import {
 	atGroupHost,
 	isDeclared,
@@ -17,6 +31,15 @@ import {
 	type LinkedMeta
 } from './group';
 import { requireGroupsEnabled } from './enabled';
+import { confirmAdmitted, hasConfirmation, joinRequested } from './confirmation';
+import { actorGroups } from './host';
+import {
+	isMemberAsPerson,
+	isPermissionRefusal,
+	personReader,
+	readMetaAsPerson,
+	type PersonalMeta
+} from './person';
 import {
 	groupHandle,
 	groupSession,
@@ -29,6 +52,9 @@ import { errorKind, isLinkBroken, isRoleRefused, isSpaceRefused, type XrpcHandle
 
 /** Byte for byte, so the causes cannot be told apart. */
 export const GROUP_NOT_FOUND = 'Group not found';
+
+/** When the host could not say whether the person may see a group they are in. */
+export const GROUP_UNCHECKED = 'This group could not be checked right now. Try again shortly.';
 
 export interface GroupView {
 	did: string;
@@ -60,6 +86,26 @@ export interface GroupView {
 	 *  as a group it no longer shows this site, so the page shows what a visitor sees. The link is
 	 *  kept, since the host may read it again, but approving again would not change the answer. */
 	hidden: boolean;
+	/** Present when the group host let the caller read the group with their own access. */
+	personal: PersonalMeta | null;
+	/** The caller's own read of the group could not be made just now: its host down, slow or
+	 *  answering an error, or unclear about a group they are in. Never for a refusal, nor for anyone
+	 *  it was not tried for. The page says so, and offers nothing. */
+	unchecked: boolean;
+	/** Whether the host's records count the caller a member; null when they could not be read. */
+	member: boolean | null;
+	/** For a member whose sign-in may write it: whether their own confirmation is there. Null for
+	 *  anyone else, and when it could not be read. */
+	confirmed: boolean | null;
+	/** A member let in on a request they made here, on the load that writes their confirmation for
+	 *  it: the page says they are a member now. */
+	admitted: boolean;
+	/** Not a member, with a request to join made here noted as not yet admitted: shown as waiting.
+	 *  The note is this site's own; the host is not asked. */
+	requested: boolean;
+	/** Signed in, at a group at this site's host, without the group permissions their own sign-in
+	 *  needs to join it or see it as a member, or with them refused by their server or the host. */
+	askAccess: boolean;
 }
 
 export interface LinkedGroup {
@@ -143,7 +189,134 @@ async function readLinked(
 	}
 }
 
-export async function groupView(actor: string, callerDid: string | null): Promise<GroupView> {
+/** Whether the person's groups at the host include this one, by the host's own list; null when
+ *  their sign-in can't ask for it, the host did not answer, or the list was cut off without it. */
+async function hostListsGroup(caller: CallerSession, groupDid: string): Promise<boolean | null> {
+	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
+	try {
+		const { groups, cutOff } = await actorGroups(caller);
+		if (groups.some((group) => group.did === groupDid)) return true;
+		return cutOff ? null : false;
+	} catch (e) {
+		console.warn(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
+		return null;
+	}
+}
+
+/** Listed, or a list their sign-in may ask for that did not come: only the host's answer that
+ *  leaves the group out says no. */
+const knowsGroup = async (caller: CallerSession, groupDid: string) =>
+	holdsRpc(caller.scope, ACTOR_GROUPS_NSID) && (await hostListsGroup(caller, groupDid)) !== false;
+
+/** Whether the person is a member. An ambiguous refusal of the members space is settled by the
+ *  host's own list of their groups, so a brief failure never shows a member a Join button: null,
+ *  could not tell, unless the list says they are not in it. */
+async function membershipOf(
+	caller: CallerSession,
+	reader: SpaceReader,
+	groupDid: string
+): Promise<boolean | null | 'no-permission'> {
+	try {
+		return await isMemberAsPerson(reader, groupDid, caller.did);
+	} catch (e) {
+		if (isPermissionRefusal(e)) return 'no-permission';
+		if (isSpaceAccessDenied(e) && isAmbiguousDenial(e)) {
+			return (await hostListsGroup(caller, groupDid)) === false ? false : null;
+		}
+		console.warn(`[groups] ${groupDid}: ${caller.did}'s membership could not be read:`, e);
+		return null;
+	}
+}
+
+/** A PDS answers SpaceNotFound for a refusal, and also when it could not reach the space's
+ *  authority: a reason to hide the space, never to act on it. */
+const isAmbiguousDenial = (e: SpaceAccessDenied) => e.reason.endsWith('SpaceNotFound');
+
+interface PersonalRead {
+	meta: PersonalMeta | null;
+	member: boolean | null;
+	confirmed: boolean | null;
+	/** Let in on a request made here, its confirmation written on this load. */
+	admitted: boolean;
+	/** Their PDS or the host refused the permission or the app, not the person: they are asked to
+	 *  allow atmo again. */
+	refused: boolean;
+	/** The host could not be asked about a group the person is in: never a reason to act, only to
+	 *  say "try again". */
+	unsure: boolean;
+}
+
+/** A member's own confirmation. Written for a request they made here, by its note, on the first
+ *  load of the page that finds them a member: perhaps the site loading the page ahead when they
+ *  point at a link to it, and perhaps after that request was turned down, when they became a member
+ *  another way while the note was kept (./confirmation.ts). That load waits for the write, and
+ *  shows them as not yet confirmed when it failed; the note is kept, and the next load tries again.
+ *  Otherwise only read, so the page can offer to confirm. */
+async function ownConfirmation(
+	caller: CallerSession,
+	reader: SpaceReader,
+	groupDid: string
+): Promise<boolean | null | 'admitted'> {
+	if (await joinRequested(caller.did, groupDid)) {
+		return (await confirmAdmitted(caller, groupDid)) ? 'admitted' : false;
+	}
+	return hasConfirmation(reader, groupDid, caller.did).catch((e) => {
+		console.warn(`[groups] ${groupDid}: ${caller.did}'s confirmation could not be read:`, e);
+		return null;
+	});
+}
+
+/** The group read with the caller's own access, whether they are a member, and, for a member,
+ *  whether they confirmed it. */
+async function personalRead(caller: CallerSession, groupDid: string): Promise<PersonalRead> {
+	const reader = personReader(caller);
+	let meta: PersonalMeta;
+	try {
+		meta = await readMetaAsPerson(reader, groupDid);
+	} catch (e) {
+		if (isSpaceAccessDenied(e)) {
+			const unsure = isAmbiguousDenial(e) && (await knowsGroup(caller, groupDid));
+			return {
+				meta: null,
+				member: null,
+				confirmed: null,
+				admitted: false,
+				refused: isPermissionRefusal(e),
+				unsure
+			};
+		}
+		console.error(`[groups] ${groupDid}: the meta space could not be read for ${caller.did}:`, e);
+		return {
+			meta: null,
+			member: null,
+			confirmed: null,
+			admitted: false,
+			refused: false,
+			unsure: true
+		};
+	}
+	const membership = await membershipOf(caller, reader, groupDid);
+	const member = membership === 'no-permission' ? null : membership;
+	const own =
+		member && holdsConfirmationGrant(caller.scope, 'create', groupDid)
+			? await ownConfirmation(caller, reader, groupDid)
+			: null;
+	return {
+		meta,
+		member,
+		confirmed: own === 'admitted' ? true : own,
+		admitted: own === 'admitted',
+		refused: membership === 'no-permission',
+		unsure: false
+	};
+}
+
+/** `person` is the caller's own session, for the page that reads the group as they may see it. */
+export async function groupView(
+	actor: string,
+	callerDid: string | null,
+	person: CallerSession | null = null
+): Promise<GroupView> {
 	requireGroupsEnabled();
 	const group = await resolveGroup(actor);
 	if (!group) error(404, GROUP_NOT_FOUND);
@@ -202,13 +375,33 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 		}
 	}
 
-	// Without a working link the caller sees what any visitor does, so the declaration decides,
-	// even for someone whose link broke. Except that someone with a link stored here still gets the
-	// page, to unlink it: bare, with only what anyone could learn, its handle and public events,
-	// never a cached name. Someone whose link was just dropped goes to the list, which says why, when
-	// the page would be a 404 to them.
+	// Only for a group at this site's host: elsewhere a DID's PDS answers whatever it likes, and
+	// such a group shows only through its declaration.
+	const caller = person && person.did === callerDid ? person : null;
+	let personal: PersonalRead = {
+		meta: null,
+		member: null,
+		confirmed: null,
+		admitted: false,
+		refused: false,
+		unsure: false
+	};
+	if (atHost && caller && holdsMetaRead(caller.scope)) {
+		personal = await personalRead(caller, group.did);
+		if (personal.meta && !linked) {
+			await storeCachedProfile(group, personal.meta).catch((e) => {
+				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
+			});
+		}
+	}
+
+	// Without a working link or their own access the caller sees what any visitor does, so the
+	// declaration decides, even for someone whose link broke. Except that someone with a link
+	// stored here still gets the page, to unlink it: bare, with only what anyone could learn, its
+	// handle and public events, never a cached name. Someone whose link was just dropped goes to
+	// the list, which says why, when the page would be a 404 to them.
 	let bare = false;
-	if (!linked) {
+	if (!linked && !personal.meta) {
 		let declared: boolean;
 		try {
 			declared = await isDeclared(group.did);
@@ -218,11 +411,13 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 			error(503, 'Groups are unavailable right now');
 		}
 		if (!declared && roleRefused) redirect(303, droppedToList(group.did));
-		if (!declared && !hasLink) error(404, GROUP_NOT_FOUND);
+		if (!declared && !hasLink) {
+			error(personal.unsure ? 503 : 404, personal.unsure ? GROUP_UNCHECKED : GROUP_NOT_FOUND);
+		}
 		bare = !declared;
 	}
 
-	const read = linked?.meta.profile;
+	const read = linked?.meta.profile ?? personal.meta?.profile;
 	const cached = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
 	const profile = read ?? cached ?? null;
 	return {
@@ -239,7 +434,15 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 		hasLink,
 		roleRefused,
 		unreachable,
-		hidden
+		hidden,
+		personal: personal.meta,
+		unchecked: personal.unsure,
+		member: personal.member,
+		confirmed: personal.confirmed,
+		admitted: personal.admitted,
+		requested:
+			personal.member === false && caller !== null && (await joinRequested(caller.did, group.did)),
+		askAccess: atHost && caller !== null && (!holdsParticipate(caller.scope) || personal.refused)
 	};
 }
 

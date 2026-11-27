@@ -5,9 +5,11 @@ const mocks = vi.hoisted(() => ({
 	groupView: vi.fn(),
 	listAuthoredEventsFromContrail: vi.fn(),
 	ongoingQuery: vi.fn(),
-	getProfileCounts: vi.fn()
+	getProfileCounts: vi.fn(),
+	callerSession: vi.fn()
 }));
 vi.mock('#lib/groups/server/context.js', () => ({ groupView: mocks.groupView }));
+vi.mock('#lib/private-events/server/caller.js', () => ({ callerSession: mocks.callerSession }));
 vi.mock('#lib/contrail.js', () => ({
 	listAuthoredEventsFromContrail: mocks.listAuthoredEventsFromContrail,
 	flattenEventRecords: (records: unknown[]) => records
@@ -34,6 +36,7 @@ const request = (query = '', did: string | null = null) =>
 beforeEach(() => {
 	vi.resetAllMocks();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
+	Reflect.deleteProperty(env, 'SPACES_PDS_URL');
 	mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', description: null });
 	mocks.listAuthoredEventsFromContrail.mockResolvedValue({ records: [] });
 	mocks.ongoingQuery.mockResolvedValue({ events: [], total: 0, totalIsFloor: false });
@@ -45,6 +48,7 @@ describe('a group page', () => {
 		post: false
 	};
 	const holder = (can: Partial<typeof NOTHING>) => {
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({
 			did: GROUP,
 			name: 'Knitters',
@@ -64,6 +68,7 @@ describe('a group page', () => {
 	it('says it is linked only to the person who holds a working link', async () => {
 		// Signed out, a person without a link, and one whose link no longer reads the group.
 		expect((await load(request('?link=linked'))).notice).toBeNull();
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({
 			did: GROUP,
 			name: 'Knitters',
@@ -88,12 +93,15 @@ describe('a group page', () => {
 			hasLink: false,
 			roleRefused: true
 		});
-		expect((await load(request('', ALICE))).notice).toBe(
+		const loaded = await load(request('', ALICE));
+		expect(loaded.notice).toBe(
 			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here."
 		);
+		expect(loaded.noPosting).toBe(true);
 	});
 
 	it('says nothing changed, to someone without a link back from asking to post', async () => {
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', linked: null });
 		expect((await load(request('?link=declined', ALICE))).notice).toBe(
 			"Posting for this group wasn't approved at the group host, so nothing changed."
@@ -101,13 +109,17 @@ describe('a group page', () => {
 		expect((await load(request('?link=unreachable', ALICE))).notice).toBe(
 			"The group host couldn't be reached, so nothing changed. Try again shortly."
 		);
-		expect((await load(request('?link=no-posting', ALICE))).notice).toBe(
+		const noPosting = await load(request('?link=no-posting', ALICE));
+		expect(noPosting.notice).toBe(
 			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here."
 		);
+		expect(noPosting.noPosting).toBe(true);
+		expect((await load(request('?link=declined', ALICE))).noPosting).toBe(false);
 		expect((await load(request('?link=declined'))).notice).toBeNull();
 	});
 
 	it('says nothing changed, to someone whose link no longer works back from a refusal', async () => {
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({
 			did: GROUP,
 			name: 'Knitters',
@@ -135,6 +147,33 @@ describe('a group page', () => {
 		expect((await load(request('?link=declined', ALICE))).notice).toBe(
 			"Posting for this group wasn't approved again at the group host. What you had approved before is unchanged."
 		);
+	});
+
+	it("reads the group with the person's own session, and asks for what it lacks", async () => {
+		const person = { did: ALICE, scope: 'atproto', handle: vi.fn() };
+		mocks.callerSession.mockResolvedValue(person);
+		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', askAccess: true });
+		const page = await load(request('', ALICE));
+		expect(mocks.groupView).toHaveBeenCalledWith(GROUP, ALICE, person);
+		expect(page).toMatchObject({ you: ALICE, access: 'ask', spacesServer: null });
+	});
+
+	it('points someone whose server said no at the spaces server, when there is one', async () => {
+		Object.assign(env, { SPACES_PDS_URL: 'https://spaces.example' });
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
+		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', askAccess: true });
+		expect(await load(request(`?asked=${ALICE}`, ALICE))).toMatchObject({
+			access: 'refused',
+			spacesServer: { url: 'https://spaces.example/', host: 'spaces.example' }
+		});
+	});
+
+	it('asks nothing of someone signed out, or who holds the permissions', async () => {
+		expect((await load(request())).access).toBeNull();
+		expect(mocks.groupView).toHaveBeenCalledWith(GROUP, null, null);
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
+		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', askAccess: false });
+		expect((await load(request(`?asked=${ALICE}`, ALICE))).access).toBeNull();
 	});
 });
 

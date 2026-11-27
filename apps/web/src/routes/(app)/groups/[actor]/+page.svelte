@@ -1,26 +1,180 @@
 <script lang="ts">
-	import { Button, Modal } from '@atmo-dev/kit';
+	import { Button, Icon, Label, Modal, Popover, Textarea } from '@atmo-dev/kit';
 	import { EventCard } from '@atmo-dev/kit/events';
+	import { ChevronDown } from '@sketchyicons/svelte';
 	import { isHttpError } from '@sveltejs/kit';
+	import { untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import HappeningNow from '#lib/components/HappeningNow.svelte';
 	import HostEventsSection from '#lib/components/HostEventsSection.svelte';
+	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import GroupHeader from '#lib/groups/components/GroupHeader.svelte';
+	import { JOIN_MESSAGE_MAX } from '#lib/groups/fields.js';
+	import { askGroupAccess } from '#lib/groups/ask-access.js';
+	import { dropJoinIntent, keepJoinIntent, readJoinIntent } from '#lib/groups/join-intent.js';
+	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { roleDropShown, unlinkGroupSession } from '#lib/groups/group.remote.js';
+	import { cancelJoin, confirmMember, joinGroup, leave } from '#lib/groups/members.remote.js';
 
 	let { data } = $props();
 
 	let group = $derived(data.group);
 	let busy = $state(false);
 	let failure: string | null = $state(null);
-	/** Private as their link reads it; a visitor sees no private group at all. */
-	let isPrivate = $derived(group.linked ? !group.linked.meta.public : false);
-	/** Posting for the group, for someone who linked it, is in one pop-up. */
+	/** What became of their last press: a join that let them in, a leave, or a request that was no
+	 *  longer waiting when they cancelled it. */
+	let note: string | null = $state(null);
+	/** A request sent from this page, until the page is loaded again, which then shows it from this
+	 *  site's note of it: the spec has no way to read one back, and asking again is answered with the
+	 *  same request. Kept for the group it was sent to, since moving to another group's page keeps
+	 *  this component. */
+	let requestedOf: string | null = $state(null);
+	let requested = $derived(requestedOf === group.did || group.requested);
+	let message = $state('');
+	// A message typed for one group, or what became of a press there, is not carried to another's
+	// page.
+	let messageOf: string | null = null;
+	$effect.pre(() => {
+		if (group.did !== messageOf) {
+			messageOf = group.did;
+			message = '';
+			note = null;
+		}
+	});
+	/** How the group takes members, as atmo read it just now for the person; null when it could not
+	 *  read it for them. Never kept from one person's read for another. */
+	let joinPolicy = $derived(group.personal?.joinPolicy ?? null);
+	/** One join button, whatever the group takes, for one who must first sign in, or allow atmo to
+	 *  act for them in groups: pressing it takes them there, and the page goes on when they are back,
+	 *  having read how the group takes members. Not to someone with a link, who holds a role in the
+	 *  group, nor to one whose server just said no, who is told why instead. */
+	let joinFirst = $derived(
+		!group.personal &&
+			group.atHost &&
+			!group.hasLink &&
+			(!data.signedIn || (group.askAccess && data.access !== 'refused'))
+	);
+	/** Private as the person or their link reads it; a visitor sees no private group at all. */
+	let isPrivate = $derived(
+		group.linked ? !group.linked.meta.public : group.personal ? !group.personal.public : false
+	);
+	/** Posting for the group, for someone who linked it, is in one pop-up: their own membership is
+	 *  not, so each action is in one place. */
 	let manageOpen = $state(false);
+	/** Posting for the group, offered at the foot of the page: to a member atmo knows of, and to
+	 *  someone just told their role doesn't include posting events, who may try again once an admin
+	 *  changes that. */
+	let offersPosting = $derived(group.member === true || data.noPosting);
 	let hasEvents = $derived(
 		data.ongoingEvents.length > 0 || data.upcomingEvents.length > 0 || data.pastEvents.length > 0
 	);
+
+	/** The person's own membership: the host's refusals come back in words to show. */
+	async function asMember(run: () => Promise<unknown>) {
+		busy = true;
+		failure = null;
+		note = null;
+		try {
+			await run();
+		} catch (e) {
+			failure = isHttpError(e) ? e.body.message : 'That did not work. Try again.';
+		} finally {
+			busy = false;
+		}
+	}
+
+	const join = () =>
+		asMember(async () => {
+			const { outcome } = await joinGroup({ groupDid: group.did, message: message || undefined });
+			if (outcome === 'pending') requestedOf = group.did;
+			else {
+				note = "You're a member of this group now.";
+				await invalidateAll();
+			}
+		});
+
+	/** Join or Ask to join, at once when they can; otherwise their press is kept for the trip to
+	 *  sign in, which asks for the group permissions too, or straight to their server for them, and
+	 *  the page goes on with it when they are back. */
+	function pressJoin() {
+		if (data.signedIn && !group.askAccess) return join();
+		keepJoinIntent({ group: group.did, did: data.you, policy: joinPolicy, message });
+		if (!data.signedIn || !data.you) return atProtoLoginModalState.show({ groups: true });
+		const did = data.you;
+		return asMember(() => askGroupAccess(did));
+	}
+
+	// Back from signing in, or from their server, with the group permissions: what they pressed, only
+	// for the account that pressed it, and only if the group still takes members as it did when they
+	// pressed. The join pressed before the group could be read for them joins a group open to all;
+	// for any other they now see what it takes, Ask to join or invitation only, and nothing is sent.
+	$effect(() => {
+		if (!data.signedIn) return;
+		const intent = readJoinIntent(group.did);
+		if (!intent) return;
+		if (intent.did && intent.did !== data.you) {
+			dropJoinIntent();
+			return;
+		}
+		// Without them still, the press is kept for the next try.
+		if (group.askAccess) return;
+		dropJoinIntent();
+		if (!group.personal || group.member !== false || requested) return;
+		if (joinPolicy === 'approval') message = intent.message;
+		if ((intent.policy ?? 'open') === joinPolicy) untrack(join);
+	});
+
+	const cancel = () =>
+		asMember(async () => {
+			const { outcome } = await cancelJoin({ groupDid: group.did });
+			requestedOf = null;
+			note = CANCEL_NOTES[outcome];
+			// Admitted meanwhile, perhaps.
+			await invalidateAll();
+		});
+
+	const CANCEL_NOTES = {
+		cancelled: null,
+		admitted:
+			"The group's admins had already let you in, so you're a member now. You can leave the group if you'd rather not be.",
+		'not-waiting':
+			"Your request was no longer waiting: the group's admins turned it down, or it was withdrawn elsewhere.",
+		unknown:
+			"Your request was no longer waiting, and whether you were let in couldn't be checked just now. Reload the page shortly."
+	} as const;
+
+	const confirm = () =>
+		asMember(async () => {
+			await confirmMember({ groupDid: group.did });
+			await invalidateAll();
+		});
+
+	// Leaving asks first, as Unlink does; keeping the membership goes back to Your membership.
+	let membershipOpen = $state(false);
+	let leaveOpen = $state(false);
+	function askLeave() {
+		membershipOpen = false;
+		leaveOpen = true;
+	}
+	function keepMembership() {
+		leaveOpen = false;
+		membershipOpen = true;
+	}
+	/** Someone who leaves a private group no longer sees it, so they go to the Groups list, which
+	 *  says they left; a link of their own still shows it to them. */
+	function leaveIt() {
+		leaveOpen = false;
+		const gone = isPrivate && !group.linked;
+		return asMember(async () => {
+			await leave({ groupDid: group.did });
+			// resolve() covers the base path; the rule can't see it through the query string.
+			// eslint-disable-next-line svelte/no-navigation-without-resolve
+			if (gone) return goto(`${resolve('/(app)/groups')}?left`, { invalidateAll: true });
+			note = 'You left the group.';
+			await invalidateAll();
+		});
+	}
 
 	async function act(run: () => Promise<unknown>, after: () => Promise<void> = invalidateAll) {
 		busy = true;
@@ -110,6 +264,33 @@
 			eventsCreated={data.eventsCreated}
 		>
 			{#snippet actions()}
+				{#if group.personal && group.member}
+					<!-- Leaving their own membership, the same for everyone, in a small menu. -->
+					<Popover
+						bind:open={membershipOpen}
+						aria-label="Your membership"
+						side="bottom"
+						align="end"
+						class="w-56"
+					>
+						{#snippet trigger({ props })}
+							<Button {...props} size="sm" variant="ghost"
+								>Your membership <Icon img={ChevronDown} size={14} /></Button
+							>
+						{/snippet}
+						<div class="flex flex-col items-start gap-1">
+							<Button size="sm" variant="ghost" disabled={busy} onclick={askLeave}
+								>Leave group</Button
+							>
+						</div>
+					</Popover>
+				{:else if group.personal && group.member === false && !requested && joinPolicy === 'open'}
+					<Button size="sm" variant="primary" disabled={busy} onclick={pressJoin}>Join</Button>
+				{:else if joinFirst}
+					<Button size="sm" variant="primary" disabled={busy} onclick={pressJoin}
+						>{data.signedIn ? 'Join this group' : 'Sign in to join'}</Button
+					>
+				{/if}
 				{#if group.linked}
 					{#if group.linked.can.post}
 						<Button
@@ -123,6 +304,83 @@
 					>
 				{/if}
 			{/snippet}
+			<!-- The person's own place in the group, as far as the host lets them read it. -->
+			{#if joinFirst && data.signedIn}
+				<p class="text-base-600 dark:text-base-400 mt-4 text-sm">
+					You'll go to your server to let atmo act for you in groups, then come back here.
+				</p>
+			{:else if group.personal || group.unchecked}
+				<!-- Unchecked: the group itself could not be read for them, so it says only that. -->
+				<section class="mt-4" aria-label="Membership">
+					{#if group.personal && group.member === null && group.askAccess}
+						<p class="text-base-600 dark:text-base-400 text-sm" role="status">
+							Your server did not let atmo check whether you're a member of this group. Allow atmo
+							to act for you in groups to see it.
+						</p>
+					{:else if group.member === null}
+						<p class="text-base-600 dark:text-base-400 text-sm" role="status">
+							Whether you're a member of this group couldn't be checked just now. Try again shortly.
+						</p>
+					{:else if group.member}
+						<!-- Said once: a line below already says so after a join, or a cancel that found
+						     them let in. -->
+						{#if group.admitted}
+							<p class="text-base-700 dark:text-base-300 text-sm" role="status">
+								The group's admins let you in, so you're a member now.
+							</p>
+						{:else if !note}
+							<p class="text-base-700 dark:text-base-300 text-sm" role="status">You're a member.</p>
+						{/if}
+						<!-- The membership note in their own account, which atmo could not save for them. -->
+						{#if group.confirmed === false}
+							<div class="mt-2 flex flex-wrap items-center gap-3">
+								<p class="text-base-600 dark:text-base-400 text-sm">
+									Your account doesn't show your membership yet:
+								</p>
+								<Button size="sm" variant="secondary" disabled={busy} onclick={confirm}
+									>Save to my account</Button
+								>
+							</div>
+						{/if}
+					{:else if requested}
+						<div class="flex flex-wrap items-center gap-3">
+							<p class="text-base-700 dark:text-base-300 text-sm" role="status">
+								Request sent. The group's admins will decide.
+							</p>
+							<Button size="sm" variant="ghost" disabled={busy} onclick={cancel}
+								>Cancel request</Button
+							>
+						</div>
+					{:else if joinPolicy === 'approval'}
+						<div class="space-y-2">
+							<Label for="join-message">A message for the group's admins (optional)</Label>
+							<Textarea
+								id="join-message"
+								bind:value={message}
+								rows={3}
+								maxlength={JOIN_MESSAGE_MAX}
+							/>
+							<div class="flex flex-wrap items-center gap-3">
+								<Button variant="secondary" disabled={busy} onclick={pressJoin}>Ask to join</Button>
+								<span class="text-base-600 dark:text-base-400 text-sm">
+									The group's admins decide who joins.
+								</span>
+							</div>
+						</div>
+					{:else if joinPolicy !== 'open'}
+						<!-- A live invite admits them, so a plain join is the way in; the host says so when
+						     they have none. -->
+						<div class="flex flex-wrap items-center gap-3">
+							<p class="text-base-600 dark:text-base-400 text-sm" role="status">
+								This group takes members by invitation only.
+							</p>
+							<Button variant="secondary" disabled={busy} onclick={pressJoin}
+								>Join if you've been invited</Button
+							>
+						</div>
+					{/if}
+				</section>
+			{/if}
 		</GroupHeader>
 
 		{#if data.notice}<p role="status" class="text-base-600 dark:text-base-400 mb-6 text-sm">
@@ -132,12 +390,30 @@
 				The group host couldn't be reached just now, so this page shows the group as anyone sees it.
 				Try again shortly.
 			</p>{/if}
+		{#if note}<p role="status" class="text-base-700 dark:text-base-300 mb-6 text-sm">
+				{note}
+			</p>{/if}
 		{#if failure && !manageOpen}<p
 				role="alert"
 				class="text-base-950 dark:text-base-50 mb-6 text-sm"
 			>
 				{failure}
 			</p>{/if}
+
+		<!-- Where the join button is offered, pressing it is the ask. Their own sign-in, not a link,
+		     shows their own membership, so someone who linked the group is asked here too. -->
+		{#if data.access && data.you && !joinFirst}
+			<div class="mb-6">
+				<GroupAccessNotice
+					access={data.access}
+					did={data.you}
+					purpose={group.linked
+						? 'To show your own membership here, and save or leave it, atmo asks your server to act for you in groups.'
+						: 'To join this group, or see it as one of its members, atmo asks your server to act for you in groups.'}
+					spacesServer={data.spacesServer}
+				/>
+			</div>
+		{/if}
 
 		<HappeningNow
 			events={data.ongoingEvents}
@@ -207,11 +483,13 @@
 			</div>
 		{/if}
 
-		<!-- Posting as the group: a quiet line at the foot of the page, for someone signed in. atmo
-		     can't tell which roles post, so pressing it goes to the group host, and on to a new event if
-		     what is approved there lets atmo post. Not offered while the link is kept but the host can't
-		     be reached or won't show the group to this site: approving again would change nothing. -->
-		{#if !group.linked && group.atHost && data.signedIn && !group.unreachable && !group.hidden}
+		<!-- Posting as the group, offered only to its members, since only they can hold a role that
+		     posts, and again to someone just told their role doesn't: a quiet line at the foot of the
+		     page. atmo can't tell which roles post, so pressing it goes to the group host, and on to a
+		     new event if what is approved there lets atmo post. Not offered while the link is kept but
+		     the host can't be reached or won't show the group to this site: approving again would
+		     change nothing. -->
+		{#if !group.linked && group.atHost && data.signedIn && !group.unreachable && !group.hidden && (group.relink || offersPosting || group.hasLink)}
 			{@const host = group.hostSite?.name ?? 'the group host'}
 			<div
 				class="border-base-200 dark:border-base-800 text-base-600 dark:text-base-400 mb-10 flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-4 text-sm"
@@ -223,7 +501,7 @@
 						<span>Posting for this group stopped working at {host}.</span>
 						<Button type="submit" variant="link" size="sm">Approve again</Button>
 					</form>
-				{:else}
+				{:else if offersPosting}
 					<form method="POST" action="/oauth/group/link" class="contents">
 						<input type="hidden" name="group" value={group.did} />
 						<input type="hidden" name="then" value="post" />
@@ -231,22 +509,24 @@
 						<Button type="submit" variant="link" size="sm">Approve posting</Button>
 					</form>
 				{/if}
-				{@render approvalHint('w-full')}
+				{#if group.relink || offersPosting}
+					{@render approvalHint('w-full')}
+				{/if}
 				<!-- A link the host refuses, or one that broke, can still come off. -->
 				{#if group.hasLink}
 					<Button variant="link" size="sm" disabled={busy} onclick={askUnlink}
 						>Stop posting for this group</Button
 					>
 				{/if}
-				{#if !group.relink}
+				{#if offersPosting && !group.relink}
 					<details class="w-full">
 						<summary class="hover:text-base-800 dark:hover:text-base-200 cursor-pointer"
 							>Why you approve this at {host}</summary
 						>
 						<p class="mt-1">
 							You approve once at {host}, as the group. After that, atmo posts, edits and deletes
-							this group's public events for you, as far as your role in the group allows. Seeing
-							the group or going to its events never needs this.
+							this group's public events for you, as far as your role in the group allows. Joining,
+							seeing the group or going to its events never needs this.
 						</p>
 					</details>
 				{/if}
@@ -289,6 +569,22 @@
 					{#if group.hostSite}{@render hostButton(group.hostSite, group.handle)}{/if}
 				</div>
 			</section>
+		</div>
+	</Modal>
+{/if}
+
+{#if group.personal && group.member}
+	<Modal bind:open={leaveOpen} title="Leave {group.name}?">
+		<p class="text-base-600 dark:text-base-400 text-sm leading-relaxed">
+			{#if isPrivate || joinPolicy !== 'open'}
+				The group's admins may not let you back in.
+			{:else}
+				You can join again from this page.
+			{/if}
+		</p>
+		<div class="mt-6 flex justify-end gap-2">
+			<Button variant="secondary" onclick={keepMembership}>Keep my membership</Button>
+			<Button disabled={busy} onclick={leaveIt}>Leave group</Button>
 		</div>
 	</Modal>
 {/if}
