@@ -86,6 +86,9 @@ export interface GroupView {
 	 *  it, so it was dropped, as Unlink does: just now, or earlier without the page that says so
 	 *  having been shown since (see `role-note`). */
 	roleRefused: boolean;
+	/** The caller's link was approved at a host that is no longer the group's: the group moved. The
+	 *  link is never used; approving again at the group's host now replaces it. */
+	moved: boolean;
 	/** The caller's link could not reach the group's host just now, so the page shows what a
 	 *  visitor sees. */
 	unreachable: boolean;
@@ -383,13 +386,12 @@ export async function groupView(
 		}
 	}
 	// A link is read only while the host it was approved at is still the group's host, and through
-	// that host: one to a group that moved, or at a host this site no longer asks, can only come off.
-	if (
-		session &&
-		callerDid &&
-		hostOrigin !== null &&
-		(await linkStillAtHost(session, group)) !== false
-	) {
+	// that host. One to a group that moved is shown as moved, to approve again at its new host; one
+	// at a host this site no longer asks can only come off.
+	const stillAtHost =
+		session && hostOrigin !== null ? await linkStillAtHost(session, group) : false;
+	const moved = stillAtHost === false && session !== null && hostOrigin !== null;
+	if (session && callerDid && stillAtHost !== false) {
 		const read = await linkedRead(session, group.did, callerDid);
 		if (read === 'refused') relink = true;
 		else if (read === 'unreachable') unreachable = true;
@@ -477,6 +479,7 @@ export async function groupView(
 		relink,
 		hasLink,
 		roleRefused,
+		moved,
 		unreachable,
 		hidden,
 		personal: personal.meta,

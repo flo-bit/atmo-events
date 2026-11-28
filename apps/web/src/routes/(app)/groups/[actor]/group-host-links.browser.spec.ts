@@ -53,6 +53,7 @@ function linkedPage(
 				can: { ...CAN, ...can }
 			},
 			relink: false,
+			moved: false,
 			hasLink: true
 		},
 		ongoingEvents: [],

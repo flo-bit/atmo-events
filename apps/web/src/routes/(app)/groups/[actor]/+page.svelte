@@ -500,7 +500,15 @@
 			<div
 				class="border-base-200 dark:border-base-800 text-base-600 dark:text-base-400 mb-10 flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-4 text-sm"
 			>
-				{#if group.relink}
+				{#if group.moved}
+					<!-- Approved at the group's old host, which atmo never asks for it again. -->
+					<form method="POST" action="/oauth/group/link" class="contents">
+						<input type="hidden" name="group" value={group.did} />
+						<input type="hidden" name="then" value="post" />
+						<span>This group has moved to {host}, so posting for it stopped working.</span>
+						<Button type="submit" variant="link" size="sm">Approve again at {host}</Button>
+					</form>
+				{:else if group.relink}
 					<form method="POST" action="/oauth/group/link" class="contents">
 						<input type="hidden" name="group" value={group.did} />
 						<input type="hidden" name="then" value="post" />
@@ -515,7 +523,7 @@
 						<Button type="submit" variant="link" size="sm">Approve posting</Button>
 					</form>
 				{/if}
-				{#if group.relink || offersPosting}
+				{#if group.moved || group.relink || offersPosting}
 					{@render approvalHint('w-full')}
 				{/if}
 				<!-- A link the host refuses, or one that broke, can still come off. -->
@@ -524,7 +532,7 @@
 						>Stop posting for this group</Button
 					>
 				{/if}
-				{#if offersPosting && !group.relink}
+				{#if offersPosting && !group.relink && !group.moved}
 					<details class="w-full">
 						<summary class="hover:text-base-800 dark:hover:text-base-200 cursor-pointer"
 							>Why you approve this at {host}</summary
@@ -538,8 +546,8 @@
 				{/if}
 			</div>
 		{:else if !group.linked && group.hasLink}
-			<!-- The host can't be reached, won't show the group to this site, or is not this site's
-			     group host any more, so the link can't be approved again, only unlinked. -->
+			<!-- The host can't be reached, won't show the group to this site, or is one this site does
+			     not ask, so the link can't be approved again, only unlinked. -->
 			<div class="border-base-200 dark:border-base-800 mb-10 border-t pt-4">
 				<Button variant="link" size="sm" disabled={busy} onclick={askUnlink}
 					>Stop posting for this group</Button
