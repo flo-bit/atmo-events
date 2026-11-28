@@ -12,19 +12,19 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 
 import { createGroupAdapter, groupViewer } from './editor-adapter';
+import { ROLE_REFUSED } from './refusals';
 
 const GROUP = 'did:plc:group';
 const viewer = groupViewer({ did: GROUP, handle: 'knit.example', name: 'Knitters' });
-const REASON = 'Your role in this group no longer allows that.';
 
 beforeEach(() => vi.resetAllMocks());
 
 describe('the group editor adapter', () => {
-	it('hands the page the reason the server gives for a refusal, and still fails the save', async () => {
+	it('hands the page the reason for a refusal, naming the group for a role, and still fails the write', async () => {
 		const refused = vi.fn();
 		const adapter = createGroupAdapter(GROUP, viewer, refused);
 		for (const write of Object.values(mocks)) {
-			write.mockImplementation(async () => error(403, REASON));
+			write.mockImplementation(async () => error(403, ROLE_REFUSED));
 		}
 		const record = { collection: 'community.lexicon.calendar.event', rkey: 'r', record: {} };
 		await expect(adapter.putRecord(record)).rejects.toMatchObject({ status: 403 });
@@ -32,7 +32,9 @@ describe('the group editor adapter', () => {
 		await expect(adapter.uploadBlob(new Blob([new Uint8Array([1])]))).rejects.toMatchObject({
 			status: 403
 		});
-		expect(refused.mock.calls).toEqual([[REASON], [REASON], [REASON]]);
+		const noRole =
+			'You can no longer post as Knitters. Ask an admin for a role that can post events.';
+		expect(refused.mock.calls).toEqual([[noRole], [noRole], [noRole]]);
 	});
 
 	it('leaves any other failure to the editor', async () => {

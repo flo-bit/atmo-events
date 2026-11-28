@@ -7,6 +7,14 @@ import {
 	type EditorViewer
 } from '#lib/components/editor/adapter.js';
 import { deleteGroupEvent, putGroupEvent, uploadGroupBlob } from './group.remote';
+import { ROLE_REFUSED } from './refusals';
+
+/** What the person is told when the server refuses a write for the group `groupName`. */
+export function refusalWords(reason: string, groupName: string | undefined): string {
+	if (reason !== ROLE_REFUSED) return reason;
+	const group = groupName ?? 'this group';
+	return `You can no longer post as ${group}. Ask an admin for a role that can post events.`;
+}
 
 /** The editor shows the group as the host, so `viewer` is the group, not the person
  *  signed in; the server writes only for someone who linked it. */
@@ -22,18 +30,21 @@ export function groupViewer(group: { did: string; handle: string | null; name: s
 
 /** The in-app adapter, with every write sent as the group. The editor words every failure its own
  *  way, so a refusal the server explains (a 403: the person's role no longer allows it, or the link
- *  broke) also goes to `onRefused`, for the page to show beside it. */
+ *  broke) also goes to `onRefused`, in `refusalWords`, for the page to show beside it. */
 export function createGroupAdapter(
 	groupDid: string,
 	viewer: EditorViewer,
 	onRefused: (reason: string) => void = () => {}
 ): EditorAdapter {
 	const base = createInAppAdapter({ viewer });
+	const refusal = (e: unknown) =>
+		isHttpError(e, 403) ? refusalWords(e.body.message, viewer.displayName) : null;
 	const explained = async <T>(write: Promise<T>): Promise<T> => {
 		try {
 			return await write;
 		} catch (e) {
-			if (isHttpError(e, 403)) onRefused(e.body.message);
+			const words = refusal(e);
+			if (words !== null) onRefused(words);
 			throw e;
 		}
 	};

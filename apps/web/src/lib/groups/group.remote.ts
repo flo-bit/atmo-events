@@ -2,6 +2,7 @@ import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import { GROUP_EVENT_COLLECTION } from './ids';
+import { ROLE_REFUSED } from './refusals';
 import { GROUP_NOT_FOUND, requireGroupWriter, requireStoredLink } from './server/context';
 import { requireGroupsEnabled } from './server/enabled';
 import { notifyIndex } from './server/group';
@@ -16,7 +17,6 @@ function callerDid(): string | null {
 	return getRequestEvent().locals.did;
 }
 
-const NO_ROLE = 'Your role in this group no longer allows that.';
 const RELINK =
 	"Posting for this group stopped working at the group host. Approve it again from the group's page.";
 
@@ -24,7 +24,7 @@ const RELINK =
  *  `outage`, a 502, which says nothing of what the host answered. */
 function refusedOr(outage: string) {
 	return (e: unknown): never => {
-		if (isRoleRefused(e)) error(403, NO_ROLE);
+		if (isRoleRefused(e)) error(403, ROLE_REFUSED);
 		if (isLinkBroken(e)) error(403, RELINK);
 		error(502, outage);
 	};
