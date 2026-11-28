@@ -26,7 +26,12 @@ const mocks = vi.hoisted(() => ({
 	hasConfirmation: vi.fn(),
 	joinRequested: vi.fn(),
 	forgetJoinRequest: vi.fn(),
-	ownJoinRequest: vi.fn()
+	ownJoinRequest: vi.fn(),
+	groupHostCheck: vi.fn()
+}));
+vi.mock('./host-api', async (actual) => ({
+	...(await actual<typeof import('./host-api')>()),
+	groupHostCheck: mocks.groupHostCheck
 }));
 vi.mock('./group', async (actual) => ({
 	linkSpaces: (await actual<typeof import('./group')>()).linkSpaces,
@@ -106,6 +111,7 @@ beforeEach(() => {
 	mocks.groupSession.mockResolvedValue(null);
 	mocks.groupSignInAvailable.mockReturnValue(true);
 	mocks.personReader.mockReturnValue({});
+	mocks.groupHostCheck.mockResolvedValue('host');
 });
 
 describe('groupView for a visitor', () => {
@@ -739,6 +745,29 @@ describe('groupView for a person with their own group permissions', () => {
 		});
 		expect(mocks.storeCachedProfile).toHaveBeenCalledWith(resolved, personal);
 		expect(waitUntil).not.toHaveBeenCalled();
+	});
+
+	it('shows a declared account at a server that is no group host, offering nothing there', async () => {
+		mocks.groupHostCheck.mockResolvedValue('not-a-host');
+		mocks.isDeclared.mockResolvedValue(true);
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+			did: GROUP,
+			canAct: false,
+			personal: null,
+			askAccess: false
+		});
+		expect(mocks.groupHostCheck).toHaveBeenCalledWith('https://host.example');
+		expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
+		expect(mocks.joinRequested).not.toHaveBeenCalled();
+	});
+
+	it('offers nothing at a host not yet checked, down or slow, yet reads it as a stopped host', async () => {
+		mocks.groupHostCheck.mockResolvedValue('unknown');
+		mocks.isDeclared.mockResolvedValue(true);
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+			canAct: false,
+			personal: { joinPolicy: 'approval' }
+		});
 	});
 
 	it('shows a private group to its member without a declaration, and writes nothing for the visit', async () => {

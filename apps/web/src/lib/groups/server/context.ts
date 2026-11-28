@@ -34,7 +34,7 @@ import {
 	type ResolvedGroup
 } from './group';
 import { requireGroupsEnabled } from './enabled';
-import { allowedHostOrigin } from './host-api';
+import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
 import { actorGroups, ownJoinRequest } from './host';
 import {
@@ -71,8 +71,9 @@ export interface GroupView {
 	home: string | null;
 	/** Its group host's own site: the origin of the PDS its DID document names. */
 	hostSite: GroupHostSite | null;
-	/** Whether this site acts at its group host at all, any host it asks (`allowedHostOrigin`):
-	 *  joining it, reading it with the caller's own access, and posting for it through a link. */
+	/** Whether this site acts at its group host at all, any host it asks (`allowedHostOrigin`) that
+	 *  passed the check of a group host (`groupHostCheck`): joining it, reading it with the caller's
+	 *  own access, and posting for it through a link. */
 	canAct: boolean;
 	/** Present when the caller linked the group and the session still works. */
 	linked: LinkedGroup | null;
@@ -364,8 +365,11 @@ export async function groupView(
 	requireGroupsEnabled();
 	const group = await resolveGroup(actor);
 	if (!group) error(404, GROUP_NOT_FOUND);
-	/** Its group host, when it is one this site asks at all. */
-	const hostOrigin = allowedHostOrigin(group.pds);
+	/** Its group host, when it is one this site asks at all and not a server found to be no group
+	 *  host. Acts there are offered only once it passed the check; one down or slow is still read,
+	 *  as a stopped host is. */
+	const allowed = allowedHostOrigin(group.pds);
+	const checking = allowed === null ? null : groupHostCheck(allowed);
 
 	let linked: GroupView['linked'] = null;
 	let relink = false;
@@ -393,6 +397,8 @@ export async function groupView(
 			});
 		}
 	}
+	const hostCheck = (await checking) ?? 'not-a-host';
+	const hostOrigin = hostCheck === 'not-a-host' ? null : allowed;
 	// A link is read only while the host it was approved at is still the group's host, and through
 	// that host. One to a group that moved is shown as moved, to approve again at its new host; one
 	// at a host this site no longer asks can only come off.
@@ -481,7 +487,7 @@ export async function groupView(
 		website: profile?.website ?? null,
 		home: groupHome(group.handle),
 		hostSite: groupHostSite(group.pds),
-		canAct: groupSignInAvailable() && hostOrigin !== null,
+		canAct: groupSignInAvailable() && hostCheck === 'host',
 		linked,
 		relink,
 		hasLink,

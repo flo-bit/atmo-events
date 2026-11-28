@@ -233,12 +233,12 @@ describe("a person's own membership", () => {
 		}
 	);
 
-	it('answers a server that is no group host, or names a DID not its own, as a group not found', async () => {
+	it('answers a server that is no group host with a 404 that says so', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.requestJoin.mockRejectedValue(new NotAGroupHost('names did:web:other.example'));
 		await expect(joinGroup({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 404,
-			body: { message: 'Group not found' }
+			body: { message: expect.stringContaining('not at a group host') }
 		});
 		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
 	});

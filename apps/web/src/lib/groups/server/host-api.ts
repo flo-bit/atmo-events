@@ -3,7 +3,7 @@
 // group host serves; but a host's DID is taken only when it is that host's own, so a host that
 // names another's cannot have a person's server vouch for them to that other one. Which hosts are
 // asked at all is decided first, before any request (`allowedHostOrigin`).
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import type { Did } from '@atcute/lexicons';
 import { createDidDocumentResolver } from '@svelte-atproto/oauth/network';
 import { atprotoNetwork } from '#lib/atproto/network.js';
@@ -19,8 +19,8 @@ export interface GroupHostInfo {
 
 const DESCRIBE_SERVER = 'com.atproto.server.describeServer';
 
-/** A server this site asks nothing of as a group host: one `allowedHostOrigin` refuses, or one that
- *  names no DID of its own. Not an outage, so a page treats it as it would a group it cannot find. */
+/** A server this site asks nothing of as a group host: one `allowedHostOrigin` refuses, or one whose
+ *  DID's document names no `#atgrp` service at it (an ordinary PDS). Not an outage, so a page treats it as it would a group it cannot find. */
 export class NotAGroupHost extends Error {
 	constructor(message: string) {
 		super(message);
@@ -157,18 +157,26 @@ async function describe(origin: string): Promise<GroupHostInfo> {
 		throw new NotAGroupHost(`${DESCRIBE_SERVER} at ${origin} names no DID`);
 	}
 	const own = groupHostDid(new URL(origin));
-	if (did.toLowerCase() === own.toLowerCase()) return { origin, did: own };
-	if (await namesServiceAt(did, origin)) return { origin, did };
-	const message = `${DESCRIBE_SERVER} at ${origin} names ${did}, which is neither ${own} nor a DID whose document names an #atgrp service there: nothing is asked of it`;
+	if (did.toLowerCase() === own.toLowerCase()) {
+		// Every server names its own did:web; a group host's document also names its #atgrp
+		// service. The host the site names is taken as the deployment named it.
+		if (origin === groupHostUrl()?.origin || (await namesServiceAt(own, origin))) {
+			return { origin, did: own };
+		}
+	} else if (await namesServiceAt(did, origin)) {
+		return { origin, did };
+	}
+	const message = `${DESCRIBE_SERVER} at ${origin} names ${did}, whose document names no #atgrp service there: not a group host, nothing is asked of it`;
 	console.error(`[groups] ${message}`);
 	throw new NotAGroupHost(message);
 }
 
-/** The group host at `origin`, with its checked DID: the did:web of that origin, or a DID whose
- *  document names an `#atgrp` service at that same origin. Kept ten minutes per origin; a failure,
+/** The group host at `origin`, with its checked DID: the did:web of that origin or another DID,
+ *  either way one whose document names an `#atgrp` service at that same origin (the host
+ *  GROUP_HOST_URL names needs only its own did:web). Kept ten minutes per origin; a failure,
  *  one minute. Throws `NotAGroupHost`, with no request made, for an origin `allowedHostOrigin` does
- *  not take, and for a host that names a DID that is not its own; any other error when it does not
- *  answer as one. */
+ *  not take, and for a server whose DID's document names no group host service there; any other
+ *  error when it does not answer at all. */
 export async function groupHostInfo(origin: string): Promise<GroupHostInfo> {
 	const refusal = hostRefusal(origin);
 	if (refusal) throw new NotAGroupHost(`not asked as a group host: ${refusal}`);
@@ -202,4 +210,33 @@ export async function groupHostInfo(origin: string): Promise<GroupHostInfo> {
 export function forgetGroupHostInfo(): void {
 	described.clear();
 	asking.clear();
+}
+
+/** How long a page waits on a host's check that is not kept, before it goes on without it. */
+export const HOST_CHECK_WAIT_MS = 2_000;
+
+/** What a page knows of a server as a group host: it passed `groupHostInfo`; it is no group host
+ *  (`NotAGroupHost`); or it is not known now, for a host that failed, or did not answer in time. */
+export type HostCheck = 'host' | 'not-a-host' | 'unknown';
+
+/** `groupHostInfo` for a page, which offers acts at a host only once it passed: what is kept, or
+ *  else at most HOST_CHECK_WAIT_MS of waiting. A check that takes longer goes on, so the next view
+ *  has it, and a host that failed is not asked again for a minute (`groupHostInfo`). */
+export async function groupHostCheck(origin: string): Promise<HostCheck> {
+	const checked = groupHostInfo(origin).then(
+		(): HostCheck => 'host',
+		(e: unknown): HostCheck => (e instanceof NotAGroupHost ? 'not-a-host' : 'unknown')
+	);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<'late'>((resolve) => {
+		timer = setTimeout(() => resolve('late'), HOST_CHECK_WAIT_MS);
+	});
+	try {
+		const check = await Promise.race([checked, late]);
+		if (check !== 'late') return check;
+		waitUntil(checked);
+		return 'unknown';
+	} finally {
+		clearTimeout(timer);
+	}
 }

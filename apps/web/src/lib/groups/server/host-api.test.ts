@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 
 const mocks = vi.hoisted(() => ({
 	networkFetch: vi.fn<typeof fetch>(),
@@ -20,7 +20,9 @@ vi.mock('#lib/atproto/network.js', () => ({
 import {
 	allowedHostOrigin,
 	forgetGroupHostInfo,
+	groupHostCheck,
 	groupHostInfo,
+	HOST_CHECK_WAIT_MS,
 	HOST_INFO_ORIGINS_KEPT,
 	newGroupUrl,
 	NotAGroupHost
@@ -69,6 +71,9 @@ describe('a group host, as it describes itself', () => {
 		described({ did: 'did:web:host.example' });
 		await groupHostInfo(HOST);
 		described({ did: 'did:web:other.example' });
+		mocks.resolveDid.mockResolvedValue(
+			documentNaming('did:web:other.example', 'https://other.example')
+		);
 		expect(await groupHostInfo('https://other.example')).toEqual({
 			origin: 'https://other.example',
 			did: 'did:web:other.example'
@@ -81,7 +86,25 @@ describe('a group host, as it describes itself', () => {
 
 	it('needs no domain for groups', async () => {
 		described({ did: 'did:web:other.example', availableUserDomains: [] });
+		mocks.resolveDid.mockResolvedValue(
+			documentNaming('did:web:other.example', 'https://other.example')
+		);
 		expect((await groupHostInfo('https://other.example')).did).toBe('did:web:other.example');
+	});
+
+	it.each([
+		['no document', null],
+		[
+			'a document naming it only as a PDS',
+			documentNaming('did:web:pds.example', 'https://pds.example', '#atproto_pds')
+		]
+	])('refuses an ordinary server that names its own did:web, with %s', async (_why, doc) => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		described({ did: 'did:web:pds.example' });
+		if (doc) mocks.resolveDid.mockResolvedValue(doc);
+		else mocks.resolveDid.mockRejectedValue(new Error('not found'));
+		await expect(groupHostInfo('https://pds.example')).rejects.toBeInstanceOf(NotAGroupHost);
+		expect(mocks.resolveDid).toHaveBeenCalledWith('did:web:pds.example');
 	});
 
 	it('throws for an answer with no DID', async () => {
@@ -184,6 +207,9 @@ describe('a group host, as it describes itself', () => {
 	it(`keeps at most ${HOST_INFO_ORIGINS_KEPT} hosts, dropping the oldest`, async () => {
 		mocks.networkFetch.mockImplementation(async (input) =>
 			Response.json({ did: `did:web:${new URL(String(input)).host}` })
+		);
+		mocks.resolveDid.mockImplementation(async (did: string) =>
+			documentNaming(did, `https://${did.slice('did:web:'.length)}`)
 		);
 		for (let i = 0; i <= HOST_INFO_ORIGINS_KEPT; i++) await groupHostInfo(`https://h${i}.example`);
 		expect(mocks.networkFetch).toHaveBeenCalledTimes(HOST_INFO_ORIGINS_KEPT + 1);
@@ -290,5 +316,38 @@ describe("the group host's page for making a group", () => {
 	it('is none with groups off', () => {
 		Object.assign(env, { GROUP_HOST_URL: ' ' });
 		expect(newGroupUrl()).toBeNull();
+	});
+});
+
+describe('a group host, checked for a page', () => {
+	it('is a host once it passed, and no host for an ordinary server', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.networkFetch.mockImplementation(async (input) =>
+			Response.json({ did: `did:web:${new URL(String(input)).host}` })
+		);
+		mocks.resolveDid.mockImplementation(async (did: string) =>
+			did === 'did:web:other.example'
+				? documentNaming(did, 'https://other.example')
+				: documentNaming(did, `https://${did.slice('did:web:'.length)}`, '#atproto_pds')
+		);
+		expect(await groupHostCheck('https://other.example')).toBe('host');
+		expect(await groupHostCheck('https://pds.example')).toBe('not-a-host');
+	});
+
+	it('is not known when the host fails, or answers late, and the late answer is kept', async () => {
+		vi.useFakeTimers();
+		mocks.networkFetch.mockImplementation(async () => new Response('down', { status: 502 }));
+		expect(await groupHostCheck(HOST)).toBe('unknown');
+		forgetGroupHostInfo();
+		let answer!: (r: Response) => void;
+		mocks.networkFetch.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+		const check = groupHostCheck(HOST);
+		await vi.advanceTimersByTimeAsync(HOST_CHECK_WAIT_MS);
+		expect(await check).toBe('unknown');
+		expect(waitUntil).toHaveBeenCalled();
+		answer(Response.json({ did: 'did:web:host.example' }));
+		await vi.mocked(waitUntil).mock.calls[0][0];
+		expect(await groupHostCheck(HOST)).toBe('host');
+		expect(mocks.networkFetch).toHaveBeenCalledTimes(2);
 	});
 });

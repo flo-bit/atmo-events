@@ -51,6 +51,11 @@ async function person(): Promise<CallerSession> {
 	return caller;
 }
 
+/** An account whose server is no group host: it may declare itself a group, but there is no group
+ *  there to join or leave. */
+const NOT_A_GROUP_HOST =
+	'This account is not at a group host, so it cannot be joined or left here.';
+
 /** A refusal by the group's host that this site has no words of its own for. */
 const HOST_REFUSED = "The group's host refused, so nothing changed.";
 
@@ -72,7 +77,7 @@ async function personIn(groupDid: string): Promise<{ caller: CallerSession; grou
 }
 
 /** A refusal the host gave, in words the page shows, or in plain words for one this site does not
- *  know; a server that is no group host the same 404 as a group not found; a failure of the
+ *  know; a server that is no group host a 404 that says so; a failure of the
  *  person's own server or session a 502 that names it; any other failure a 502 that says nothing
  *  of what the host answered. */
 async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise<T> {
@@ -83,7 +88,7 @@ async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise
 		if (isPermissionRefusal(e)) error(...REFUSED['no-permission']);
 		if (e instanceof NotAGroupHost) {
 			console.error(`[groups] ${groupDid}: not asked as a group host: ${e.message}`);
-			error(404, GROUP_NOT_FOUND);
+			error(404, NOT_A_GROUP_HOST);
 		}
 		// A refusal of one of the group's own methods by name, which a host may make in words of
 		// its own: not an outage, and not the person's own server.

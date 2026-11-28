@@ -7,7 +7,12 @@ const mocks = vi.hoisted(() => ({
 	available: vi.fn(),
 	startGroupLink: vi.fn(),
 	finishGroupLink: vi.fn(),
-	hasGroupSession: vi.fn()
+	hasGroupSession: vi.fn(),
+	groupHostInfo: vi.fn()
+}));
+vi.mock('#lib/groups/server/host-api.js', async (actual) => ({
+	...(await actual<typeof import('#lib/groups/server/host-api.js')>()),
+	groupHostInfo: mocks.groupHostInfo
 }));
 vi.mock('#lib/groups/server/group.js', () => ({
 	resolveGroup: mocks.resolveGroup,
@@ -21,6 +26,7 @@ vi.mock('#lib/groups/server/sign-in.js', () => ({
 	hasGroupSession: mocks.hasGroupSession
 }));
 
+import { NotAGroupHost } from '#lib/groups/server/host-api.js';
 import { POST } from './link/+server';
 import { GET } from './callback/+server';
 
@@ -55,6 +61,10 @@ beforeEach(() => {
 	});
 	mocks.hasGroupSession.mockResolvedValue(false);
 	mocks.isDeclared.mockResolvedValue(true);
+	mocks.groupHostInfo.mockImplementation(async (origin: string) => ({
+		origin,
+		did: `did:web:${new URL(origin).host}`
+	}));
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -88,6 +98,7 @@ describe('starting a link', () => {
 			location: 'https://other.example/oauth/authorize?x=1'
 		});
 		expect(mocks.resolveGroup).toHaveBeenCalledWith('knit.example');
+		expect(mocks.groupHostInfo).toHaveBeenCalledWith('https://other.example');
 		expect(mocks.startGroupLink).toHaveBeenCalledWith(GROUP, ALICE, undefined);
 	});
 
@@ -99,6 +110,25 @@ describe('starting a link', () => {
 		mocks.resolveGroup.mockResolvedValue(pds ? { did: GROUP, handle: null, pds } : null);
 		await expect(POST(linkRequest(GROUP, ALICE))).rejects.toMatchObject({
 			location: '/groups?link=not-here'
+		});
+		expect(mocks.startGroupLink).not.toHaveBeenCalled();
+	});
+
+	it('refuses an account at a server that is no group host, as joining does', async () => {
+		mocks.groupHostInfo.mockRejectedValue(new NotAGroupHost('names no #atgrp service there'));
+		for (const then of [undefined, 'post']) {
+			await expect(POST(linkRequest(GROUP, ALICE, then))).rejects.toMatchObject({
+				location: '/groups?link=not-here'
+			});
+		}
+		expect(mocks.groupHostInfo).toHaveBeenCalledWith('https://h.example');
+		expect(mocks.startGroupLink).not.toHaveBeenCalled();
+	});
+
+	it("starts no link when the host can't be checked, and says so as when it can't be reached", async () => {
+		mocks.groupHostInfo.mockRejectedValue(new Error('timed out'));
+		await expect(POST(linkRequest(GROUP, ALICE, 'post'))).rejects.toMatchObject({
+			location: `/groups/${GROUP}?link=unreachable`
 		});
 		expect(mocks.startGroupLink).not.toHaveBeenCalled();
 	});

@@ -1,6 +1,11 @@
 import { error, redirect } from '@sveltejs/kit';
 import { isDeclared, resolveGroup } from '#lib/groups/server/group.js';
-import { allowedHostOrigin, hostBlocked } from '#lib/groups/server/host-api.js';
+import {
+	allowedHostOrigin,
+	groupHostInfo,
+	hostBlocked,
+	NotAGroupHost
+} from '#lib/groups/server/host-api.js';
 import { groupPath } from '#lib/groups/server/context.js';
 import {
 	groupSignInAvailable,
@@ -10,8 +15,9 @@ import {
 } from '#lib/groups/server/sign-in.js';
 
 // Starts signing in as a group, at whichever group host it is at, unless that host is one this
-// site does not ask. The group host decides who may: it turns away anyone without a role in the
-// group. `then` names where to go once approved, from a fixed set.
+// site does not ask or a server that is no group host (`groupHostInfo`), as joining checks. The
+// group host decides who may: it turns away anyone without a role in the group. `then` names where
+// to go once approved, from a fixed set.
 export async function POST({ request, locals }) {
 	if (!groupSignInAvailable()) error(404, 'Not found');
 	if (!locals.did) redirect(303, '/login');
@@ -22,12 +28,16 @@ export async function POST({ request, locals }) {
 	const actor = typeof value === 'string' ? value.trim().replace(/^@/, '') : '';
 	const group = actor ? await resolveGroup(actor) : null;
 	if (group && hostBlocked(group.pds)) redirect(303, '/groups?link=blocked');
-	if (!group || !allowedHostOrigin(group.pds)) redirect(303, '/groups?link=not-here');
+	const origin = group ? allowedHostOrigin(group.pds) : null;
+	if (!group || !origin) redirect(303, '/groups?link=not-here');
 
 	let url: URL;
 	try {
+		await groupHostInfo(origin);
 		url = await startGroupLink(group.did, locals.did, then);
 	} catch (e) {
+		// An ordinary PDS is never asked for the group permissions.
+		if (e instanceof NotAGroupHost) redirect(303, '/groups?link=not-here');
 		console.error(`[groups] starting a link to ${group.did} failed:`, e);
 		// Back to the group's page when it opens for them: they hold a link to it, or they asked
 		// there to post and the group is declared, so its page is shown to anyone. Anyone else to
