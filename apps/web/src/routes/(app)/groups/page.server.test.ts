@@ -197,11 +197,13 @@ describe('making a group from the list', () => {
 	it("leads with the person's own groups, on the whole list's first page only", async () => {
 		const person = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 		mocks.callerSession.mockResolvedValue(person);
-		mocks.yourGroups.mockResolvedValue([
-			{ did: 'did:plc:group', name: 'Knitters', handle: 'knit.example' }
-		]);
+		mocks.yourGroups.mockResolvedValue({
+			groups: [{ did: 'did:plc:group', name: 'Knitters', handle: 'knit.example' }],
+			notShown: 2
+		});
 		expect(await load(request('', ALICE))).toMatchObject({
 			yourGroups: [{ did: 'did:plc:group', name: 'Knitters' }],
+			yourGroupsNotShown: 2,
 			access: 'ask'
 		});
 		expect(mocks.yourGroups).toHaveBeenCalledWith(person);
@@ -258,7 +260,10 @@ describe('making a group from the list', () => {
 
 	it('shows a linked group once, in "Your groups", when that lists it', async () => {
 		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
-		mocks.yourGroups.mockResolvedValue([{ did: 'did:plc:a', name: 'A', handle: 'a.example' }]);
+		mocks.yourGroups.mockResolvedValue({
+			groups: [{ did: 'did:plc:a', name: 'A', handle: 'a.example' }],
+			notShown: 0
+		});
 		mocks.browseLinked.mockResolvedValue([
 			{ did: 'did:plc:a', name: 'A', handle: 'a.example', description: null },
 			{ did: 'did:plc:b', name: 'B', handle: 'b.example', description: null }

@@ -14,6 +14,7 @@ import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { SpaceReader } from '#lib/spaces/server/space-read.js';
 import { GROUP_CONFIRMATION_COLLECTION, GROUP_CONFIRMATION_RKEY, membersSpaceUri } from '../ids';
 import { holdsConfirmationGrant } from '../scopes';
+import { listKeys } from './kv';
 import { errorKind, xrpc, XrpcError } from './xrpc';
 
 /** A create, so an existing confirmation keeps its date and nothing need be read first. `skipped`
@@ -119,6 +120,15 @@ export async function joinRequested(personDid: string, groupDid: string): Promis
 	if (cancelledHere(key)) return false;
 	const kept = await env.OAUTH_SESSIONS?.get(key, 'text').catch(() => null);
 	return kept !== null && kept !== undefined;
+}
+
+/** The groups the person has a request to join noted here for, by DID. */
+export async function requestedGroups(personDid: string): Promise<string[]> {
+	const kv = env.OAUTH_SESSIONS;
+	if (!kv) return [];
+	return (await listKeys(kv, `${REQUESTED_PREFIX}${personDid}/`)).filter((did) =>
+		did.startsWith('did:')
+	);
 }
 
 /** Whether it was forgotten. */

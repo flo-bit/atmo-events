@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
 	readGroupLabels: vi.fn(),
 	resolveGroup: vi.fn(),
 	linkedGroups: vi.fn(),
-	actorGroups: vi.fn()
+	actorGroups: vi.fn(),
+	hostLacks: vi.fn(),
+	groupHostOrigin: vi.fn(),
+	requestedGroups: vi.fn()
 }));
 vi.mock('./group', () => ({
 	listUpcomingGroups: mocks.listUpcomingGroups,
@@ -15,12 +18,25 @@ vi.mock('./group', () => ({
 	listDeclaredGroups: mocks.listDeclaredGroups,
 	readGroupLabels: mocks.readGroupLabels,
 	resolveGroup: mocks.resolveGroup,
-	groupHostOrigin: () => 'https://host.example'
+	groupHostOrigin: mocks.groupHostOrigin
 }));
-vi.mock('./host', () => ({ actorGroups: mocks.actorGroups }));
+vi.mock('./host', async (actual) => ({
+	HostLacksMethod: (await actual<typeof import('./host')>()).HostLacksMethod,
+	actorGroups: mocks.actorGroups,
+	hostLacks: mocks.hostLacks
+}));
 vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
+vi.mock('./confirmation', () => ({ requestedGroups: mocks.requestedGroups }));
 
-import { browseDeclared, browseLinked, browseUpcoming, yourGroups } from './browse';
+import { env } from 'cloudflare:workers';
+import {
+	browseDeclared,
+	browseLinked,
+	browseUpcoming,
+	yourGroups,
+	YOUR_GROUPS_LIMIT_MS
+} from './browse';
+import { HostLacksMethod } from './host';
 
 const next = (title: string) => ({
 	uri: `at://x/e/${title}`,
@@ -162,31 +178,240 @@ describe('browseLinked', () => {
 	});
 });
 
+/** What came of the lists, in a test where some list comes. */
+async function listOf(caller: Parameters<typeof yourGroups>[0]) {
+	const yours = await yourGroups(caller);
+	expect(yours).not.toBe('unavailable');
+	return yours === 'unavailable' ? null : yours;
+}
+
 describe('yourGroups', () => {
 	const ALICE = 'did:plc:alice';
 	const YOURS = 'rpc:org.atgrp.internal.getActorGroups?aud=*';
-	const person = (scope = `atproto ${YOURS}`) => ({ did: ALICE, scope, handle: vi.fn() });
+	const CONFIRM =
+		'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation&action=read&action=create&action=delete';
+	const CONFIRMED = 'space:org.atgrp.members?authority=*&action=read_self';
+	const HERE = 'https://host.example';
+	/** The person's own PDS, listing the members spaces they have written their confirmation in. */
+	const person = (
+		scope = `atproto ${YOURS} ${CONFIRM} ${CONFIRMED}`,
+		confirmedIn: string[] = []
+	) => ({
+		did: ALICE,
+		scope,
+		handle: vi.fn(async (path: string) =>
+			path.startsWith('/xrpc/com.atproto.space.listSpaces')
+				? Response.json({
+						spaces: confirmedIn.map((did) => ({ space: `at:space/${did}/org.atgrp.members/self` }))
+					})
+				: new Response('', { status: 404 })
+		)
+	});
+	/** Each group's host, as its DID document names it. */
+	const hostOf: Record<string, string> = {};
+	/** What each host lists for the person. */
+	const listedAt: Record<string, { did: string; handle: string; displayName: string | null }[]> =
+		{};
+	const group = (did: string) => ({ did, handle: `${did.slice(8)}.example`, displayName: null });
+
+	beforeEach(() => {
+		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+		for (const key of Object.keys(hostOf)) delete hostOf[key];
+		for (const key of Object.keys(listedAt)) delete listedAt[key];
+		mocks.groupHostOrigin.mockReturnValue(HERE);
+		mocks.hostLacks.mockReturnValue(false);
+		mocks.linkedGroups.mockResolvedValue([]);
+		mocks.requestedGroups.mockResolvedValue([]);
+		mocks.resolveGroup.mockImplementation(async (did: string) =>
+			hostOf[did] ? { did, handle: `${did.slice(8)}.example`, pds: hostOf[did] } : null
+		);
+		mocks.actorGroups.mockImplementation(async (_caller, origin: string) => {
+			const listed = listedAt[origin];
+			if (!listed) throw new Error(`${origin} down`);
+			return { groups: listed, cutOff: false };
+		});
+	});
 
 	it('names each group as the host shows it to a member, or by its handle', async () => {
-		mocks.actorGroups.mockResolvedValue({
-			groups: [
-				{ did: 'did:plc:a', handle: 'a.groups.example', displayName: 'Knitters' },
-				{ did: 'did:plc:b', handle: 'b.groups.example', displayName: null }
-			],
-			cutOff: false
-		});
-		expect(await yourGroups(person())).toEqual([
+		listedAt[HERE] = [
+			{ did: 'did:plc:a', handle: 'a.groups.example', displayName: 'Knitters' },
+			{ did: 'did:plc:b', handle: 'b.groups.example', displayName: null }
+		];
+		expect((await listOf(person()))?.groups).toEqual([
 			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example' },
 			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' }
 		]);
 	});
 
-	it('asks nothing of a sign-in that cannot ask the host, and says when the host did not answer', async () => {
+	it('asks nothing of a sign-in that can ask for no list, and says when every list fails', async () => {
 		expect(await yourGroups(person('atproto'))).toBeNull();
 		expect(mocks.actorGroups).not.toHaveBeenCalled();
 
-		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.actorGroups.mockRejectedValue(new Error('host down'));
-		expect(await yourGroups(person())).toBe('unavailable');
+		const failing = person();
+		failing.handle.mockResolvedValue(new Response('', { status: 502 }));
+		expect(await yourGroups(failing)).toBe('unavailable');
+	});
+
+	it('asks their PDS for the groups they confirmed in only when their sign-in lets it list them', async () => {
+		listedAt[HERE] = [group('did:plc:a')];
+		// Joined before the listing was asked: their PDS would refuse it, so it is not asked.
+		const before = person(`atproto ${YOURS} ${CONFIRM}`, ['did:plc:q']);
+		expect((await listOf(before))?.groups.map((g) => g.did)).toEqual(['did:plc:a']);
+		expect(before.handle).not.toHaveBeenCalled();
+		expect(await yourGroups(person(`atproto ${CONFIRM}`, ['did:plc:q']))).toBeNull();
+	});
+
+	it("merges the preferred host's list, the groups they confirmed in, and the lists at the hosts those name, each group once", async () => {
+		listedAt[HERE] = [{ did: 'did:plc:a', handle: 'a.example', displayName: 'Knitters' }];
+		Object.assign(hostOf, {
+			'did:plc:a': `${HERE}/`,
+			'did:plc:c': 'https://b.example',
+			'did:plc:d': 'https://c.example/',
+			'did:plc:e': 'https://b.example',
+			'did:plc:f': 'https://b.example'
+		});
+		listedAt['https://b.example'] = [
+			{ did: 'did:plc:c', handle: 'c.example', displayName: 'Choir' },
+			group('did:plc:f')
+		];
+		listedAt['https://c.example'] = [group('did:plc:d')];
+		mocks.linkedGroups.mockResolvedValue(['did:plc:d']);
+		// A request still waiting: it names a host to ask, but is no group of theirs by itself.
+		mocks.requestedGroups.mockResolvedValue(['did:plc:e']);
+		mocks.readGroupLabels.mockResolvedValue(new Map());
+
+		const groups = (await listOf(person(undefined, ['did:plc:a', 'did:plc:c'])))?.groups;
+		expect(groups).toEqual([
+			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.example' },
+			{ did: 'did:plc:c', name: 'Choir', handle: 'c.example' },
+			{ did: 'did:plc:f', name: 'f.example', handle: 'f.example' },
+			{ did: 'did:plc:d', name: 'd.example', handle: 'd.example' }
+		]);
+		const asked = mocks.actorGroups.mock.calls.map(([, origin]) => origin);
+		expect(asked.sort()).toEqual(['https://b.example', 'https://c.example', HERE]);
+	});
+
+	it("looks up only the groups not on the preferred host's list, however many are there", async () => {
+		const many = Array.from({ length: 12 }, (_, i) => `did:plc:here${i}`);
+		listedAt[HERE] = many.map((did) => group(did));
+		for (const did of many) hostOf[did] = HERE;
+		hostOf['did:plc:zz'] = 'https://b.example';
+		listedAt['https://b.example'] = [
+			{ did: 'did:plc:zz', handle: 'zz.example', displayName: 'Tarn club' }
+		];
+		// As their PDS lists them, the one elsewhere last.
+		const groups = (await listOf(person(undefined, [...many, 'did:plc:zz'])))?.groups;
+		expect(groups?.at(-1)).toEqual({ did: 'did:plc:zz', name: 'Tarn club', handle: 'zz.example' });
+		expect(groups).toHaveLength(13);
+		expect(mocks.resolveGroup).toHaveBeenCalledExactlyOnceWith('did:plc:zz');
+		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([
+			HERE,
+			'https://b.example'
+		]);
+	});
+
+	it('takes from a host other than the preferred one only the groups that name it as their host', async () => {
+		listedAt[HERE] = [];
+		hostOf['did:plc:c'] = 'https://b.example';
+		hostOf['did:plc:d'] = 'https://c.example';
+		listedAt['https://b.example'] = [
+			group('did:plc:c'),
+			{ did: 'did:plc:d', handle: 'd.example', displayName: 'Not theirs to name' },
+			group('did:plc:nowhere')
+		];
+		mocks.requestedGroups.mockResolvedValue(['did:plc:c']);
+		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:c']);
+	});
+
+	it('shows a group they confirmed in by its cached name when no host lists it', async () => {
+		listedAt[HERE] = [];
+		hostOf['did:plc:q'] = 'https://quiet.example';
+		mocks.hostLacks.mockImplementation((origin: string) => origin === 'https://quiet.example');
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([['did:plc:q', { name: 'Quilters', handle: 'q.example', description: null }]])
+		);
+		expect((await listOf(person(undefined, ['did:plc:q'])))?.groups).toEqual([
+			{ did: 'did:plc:q', name: 'Quilters', handle: 'q.example' }
+		]);
+		// A host remembered as having no list is not asked for one.
+		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([HERE]);
+	});
+
+	it('leaves out a group they confirmed in at a host this site does not ask', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'bad.example' });
+		listedAt[HERE] = [];
+		hostOf['did:plc:x'] = 'https://bad.example';
+		hostOf['did:plc:y'] = 'http://plain.example';
+		expect((await listOf(person(undefined, ['did:plc:x', 'did:plc:y'])))?.groups).toEqual([]);
+		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([HERE]);
+	});
+
+	it('asks at most 4 other hosts', async () => {
+		const dids = ['g1', 'g2', 'g3', 'g4', 'g5', 'g6'].map((n) => `did:plc:${n}`);
+		dids.forEach((did, i) => {
+			hostOf[did] = `https://h${i}.example`;
+			listedAt[`https://h${i}.example`] = [group(did)];
+		});
+		mocks.linkedGroups.mockResolvedValue(dids);
+		listedAt[HERE] = [];
+		const groups = (await listOf(person()))?.groups;
+		expect(mocks.actorGroups).toHaveBeenCalledTimes(5);
+		expect(groups).toHaveLength(4);
+	});
+
+	it('counts the groups another host lists past the 8 looked up, but for one shown anyway', async () => {
+		const listed = Array.from({ length: 10 }, (_, i) => `did:plc:g${i}`);
+		for (const did of ['did:plc:c', ...listed]) hostOf[did] = 'https://b.example';
+		listedAt[HERE] = [group('did:plc:here')];
+		listedAt['https://b.example'] = ['did:plc:c', ...listed, 'did:plc:here'].map(group);
+		mocks.requestedGroups.mockResolvedValue(['did:plc:c']);
+		const yours = await listOf(person());
+		expect(yours?.groups).toHaveLength(10);
+		expect(yours?.notShown).toBe(2);
+	});
+
+	it('hides only the groups of a host that fails', async () => {
+		listedAt[HERE] = [group('did:plc:a')];
+		hostOf['did:plc:c'] = 'https://b.example';
+		hostOf['did:plc:d'] = 'https://down.example';
+		listedAt['https://b.example'] = [group('did:plc:c')];
+		mocks.linkedGroups.mockResolvedValue(['did:plc:c', 'did:plc:d']);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:a', 'did:plc:c']);
+	});
+
+	it('takes a host without the list as none from it, quietly', async () => {
+		mocks.actorGroups.mockRejectedValue(
+			new HostLacksMethod(HERE, 'org.atgrp.internal.getActorGroups')
+		);
+		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect((await listOf(person(undefined, [])))?.groups).toEqual([]);
+		expect(warned).not.toHaveBeenCalled();
+	});
+
+	it('works with no preferred host, from what the person has here', async () => {
+		mocks.groupHostOrigin.mockReturnValue(null);
+		hostOf['did:plc:c'] = 'https://b.example';
+		listedAt['https://b.example'] = [group('did:plc:c')];
+		mocks.requestedGroups.mockResolvedValue(['did:plc:c']);
+		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:c']);
+	});
+
+	it(`waits on no host past ${YOUR_GROUPS_LIMIT_MS} ms, and leaves out only that host's groups`, async () => {
+		vi.useFakeTimers();
+		try {
+			listedAt[HERE] = [group('did:plc:a')];
+			hostOf['did:plc:s'] = 'https://slow.example';
+			mocks.linkedGroups.mockResolvedValue(['did:plc:s']);
+			mocks.actorGroups.mockImplementation(async (_caller, origin: string) =>
+				origin === HERE ? { groups: listedAt[HERE], cutOff: false } : new Promise(() => {})
+			);
+			const pending = listOf(person());
+			await vi.advanceTimersByTimeAsync(YOUR_GROUPS_LIMIT_MS);
+			expect((await pending)?.groups.map((g) => g.did)).toEqual(['did:plc:a']);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

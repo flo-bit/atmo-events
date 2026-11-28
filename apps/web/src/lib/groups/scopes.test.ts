@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+	CONFIRMED_GROUPS_SCOPE,
 	grantsRepoWrites,
 	groupAbilities,
 	holdsConfirmationGrant,
+	holdsConfirmedGroups,
 	holdsMetaRead,
 	holdsParticipate,
 	holdsRpc,
@@ -76,35 +78,45 @@ describe('what a group session may do, by the scope its host granted', () => {
 	});
 });
 
+/** The participate set's grants that a group page needs, one by one, with the host's two methods. */
+const ONE_BY_ONE = [
+	'space:org.atgrp.meta?authority=*&skey=self&action=read',
+	'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation&action=read&action=create&action=delete',
+	'rpc?lxm=org.atgrp.requestJoin&lxm=org.atgrp.cancelJoinRequest&lxm=org.atgrp.leaveGroup&aud=*',
+	YOUR_GROUPS_SCOPE,
+	JOIN_REQUEST_SCOPE
+];
+
 describe("a person's group permissions, as asked", () => {
 	it("are the spec's set, with the group host's two methods it lacks", () => {
 		expect(PARTICIPATE_SCOPES).toEqual([
 			'include:org.atgrp.authParticipate',
 			'rpc:org.atgrp.internal.getActorGroups?aud=*',
-			'rpc:org.atgrp.internal.getJoinRequest?aud=*'
+			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
+			'space:org.atgrp.members?authority=*&action=read_self'
 		]);
 		// The set itself grants nothing until a PDS hands it back expanded.
 		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(false);
 	});
 
 	it('are held as the same grants one by one, each of them needed', () => {
-		const oneByOne = [
-			'space:org.atgrp.meta?authority=*&skey=self&action=read',
-			'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation&action=read&action=create&action=delete',
-			'rpc?lxm=org.atgrp.requestJoin&lxm=org.atgrp.cancelJoinRequest&lxm=org.atgrp.leaveGroup&aud=*',
-			YOUR_GROUPS_SCOPE,
-			JOIN_REQUEST_SCOPE
-		];
-		const all = ['atproto', ...oneByOne].join(' ');
+		const all = ['atproto', ...ONE_BY_ONE].join(' ');
 		expect(holdsParticipate(all)).toBe(true);
 		// Each method of the membership grant too, not only the grant as a whole.
 		for (const method of ['requestJoin', 'cancelJoinRequest', 'leaveGroup']) {
 			expect(holdsParticipate(all.replace(`lxm=org.atgrp.${method}&`, '')), method).toBe(false);
 		}
-		for (const left of oneByOne) {
-			const rest = oneByOne.filter((scope) => scope !== left);
+		for (const left of ONE_BY_ONE) {
+			const rest = ONE_BY_ONE.filter((scope) => scope !== left);
 			expect(holdsParticipate(['atproto', ...rest].join(' ')), left).toBe(false);
 		}
+	});
+
+	it('are held without listing the groups they confirmed in, as granted before it was asked', () => {
+		const before = ['atproto', ...ONE_BY_ONE];
+		expect(holdsParticipate(before.join(' '))).toBe(true);
+		expect(holdsConfirmedGroups(before.join(' '))).toBe(false);
+		expect(holdsConfirmedGroups([...before, CONFIRMED_GROUPS_SCOPE].join(' '))).toBe(true);
 	});
 });
 
@@ -146,6 +158,18 @@ describe("a person's group permissions, as their PDS granted them", () => {
 		expect(holdsConfirmationGrant(readOnly, 'create')).toBe(false);
 		const membership = anyGroup.replace('org.atgrp.confirmation', 'org.atgrp.membership');
 		expect(holdsConfirmationGrant(membership, 'create')).toBe(false);
+	});
+
+	it('lists the groups they confirmed in only with a grant for every group at any key', () => {
+		// Their PDS checks a listing as a read of every space of the type, whatever its key.
+		expect(holdsConfirmedGroups('space:org.atgrp.members?authority=*&action=read')).toBe(true);
+		expect(holdsConfirmedGroups('space:*?authority=*&action=read_self')).toBe(true);
+		expect(holdsConfirmedGroups(PARTICIPATE_EXPANDED)).toBe(false);
+		expect(
+			holdsConfirmedGroups(CONFIRMED_GROUPS_SCOPE.replace('authority=*', `authority=${GROUP}`))
+		).toBe(false);
+		expect(holdsConfirmedGroups(`${CONFIRMED_GROUPS_SCOPE}&skey=self`)).toBe(false);
+		expect(holdsConfirmedGroups(CONFIRMED_GROUPS_SCOPE.replace('read_self', 'create'))).toBe(false);
 	});
 
 	it('reads an rpc grant in either form, for any audience, for that method alone', () => {

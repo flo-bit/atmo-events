@@ -6,7 +6,9 @@
 // from the database, with no call to another server but for a linked group the database knows
 // nothing of. A signed-in person's linked groups lead the list, for them alone.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { ACTOR_GROUPS_NSID, holdsRpc } from '../scopes';
+import { MEMBERS_SPACE_TYPE } from '../ids';
+import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
+import { requestedGroups } from './confirmation';
 import { serverOrigin } from './declared';
 import {
 	listDeclaredGroups,
@@ -16,9 +18,10 @@ import {
 	readGroupLabels,
 	resolveGroup
 } from './group';
-import { actorGroups } from './host';
+import { actorGroups, HostLacksMethod, hostLacks, type ActorGroup } from './host';
+import { allowedHostOrigin } from './host-api';
 import { linkedGroups } from './sign-in';
-import { errorKind } from './xrpc';
+import { errorKind, xrpc } from './xrpc';
 
 export interface UpcomingEntry {
 	did: string;
@@ -167,26 +170,178 @@ export async function browseLinked(personDid: string): Promise<BrowseEntry[] | n
 export interface OwnGroup {
 	did: string;
 	name: string;
-	handle: string;
+	/** Null for a group known here only by its DID. */
+	handle: string | null;
 }
 
-/** "Your groups": the groups the person is in at this site's group host, by the host's own list,
- *  named as the host shows them to a member. Null when their sign-in cannot ask for it, or no
- *  group host is preferred; `unavailable` when the host did not answer, which the page says. */
-export async function yourGroups(
-	caller: CallerSession
-): Promise<OwnGroup[] | 'unavailable' | null> {
-	const origin = groupHostOrigin();
-	if (!origin || !holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
+export interface OwnGroups {
+	groups: OwnGroup[];
+	/** Listed at another host past the groups looked up, so never checked, and not shown. */
+	notShown: number;
+}
+
+/** How long "Your groups" waits on every list together; a list not in by then is left out. */
+export const YOUR_GROUPS_LIMIT_MS = 8_000;
+/** Group hosts other than the preferred one asked for their list, at most. */
+const OTHER_HOSTS_ASKED = 4;
+/** Groups looked up to learn or check their hosts, at most, each time: each lookup is a request,
+ *  and a Worker on the free plan may make 50 in one. A group on the preferred host's list needs
+ *  none. */
+const GROUPS_LOOKED_UP = 8;
+/** Pages of the person's members spaces read, at most. */
+const SPACE_PAGES = 3;
+const SPACE_PAGE_LIMIT = 100;
+
+/** `reading`'s answer, or null when it fails or is not in by `deadline`. */
+async function within<T>(reading: Promise<T>, deadline: number, what: string): Promise<T | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<null>((resolve) => {
+		timer = setTimeout(
+			() => {
+				console.info(`[groups] ${what} too slow for Your groups`);
+				resolve(null);
+			},
+			Math.max(0, deadline - Date.now())
+		);
+	});
 	try {
-		const { groups } = await actorGroups(caller, origin);
-		return groups.map(({ did, handle, displayName }) => ({
-			did,
-			name: displayName ?? handle,
-			handle
-		}));
-	} catch (e) {
-		console.error(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
-		return 'unavailable';
+		return await Promise.race([
+			reading.catch((e) => {
+				if (!(e instanceof HostLacksMethod)) {
+					console.warn(`[groups] ${what} unread for Your groups: ${errorKind(e)}`);
+				}
+				return null;
+			}),
+			late
+		]);
+	} finally {
+		clearTimeout(timer);
 	}
+}
+
+/** The groups whose members spaces the person's own PDS lists them as having written in: their
+ *  confirmations, by the spec's own `listSpaces`. */
+async function confirmedGroups(caller: CallerSession): Promise<string[]> {
+	const dids: string[] = [];
+	let cursor: string | undefined;
+	for (let page = 0; page < SPACE_PAGES; page++) {
+		const found = await xrpc(caller.handle, 'com.atproto.space.listSpaces', {
+			query: {
+				spaceType: MEMBERS_SPACE_TYPE,
+				limit: String(SPACE_PAGE_LIMIT),
+				...(cursor ? { cursor } : {})
+			}
+		});
+		const listed = Array.isArray(found.spaces) ? found.spaces : [];
+		for (const entry of listed) {
+			const space = (entry as { space?: unknown } | null)?.space;
+			const match = typeof space === 'string' ? /^at:space\/([^/]+)\/([^/]+)\//.exec(space) : null;
+			if (match && match[2] === MEMBERS_SPACE_TYPE && match[1] !== caller.did) dids.push(match[1]);
+		}
+		cursor = typeof found.cursor === 'string' && found.cursor ? found.cursor : undefined;
+		if (!cursor || listed.length === 0) break;
+	}
+	return dids;
+}
+
+/** "Your groups", from every source this site has: the preferred group host's own list, when one
+ *  is set; the groups the person's own PDS lists them as confirmed in; and the lists at up to
+ *  OTHER_HOSTS_ASKED other hosts, learned from those groups, the ones they post for here, and
+ *  their requests to join noted here. A host's list is its own `getActorGroups`, which a host
+ *  remembered as lacking it is not asked for. Each group once, named as a host shows it to a
+ *  member, else as cached here, else by its handle. A source that fails, or is not in within
+ *  YOUR_GROUPS_LIMIT_MS, leaves out only what it alone would show. With them, how many groups
+ *  other hosts listed that are left out for want of a lookup. Null when the sign-in can ask for no
+ *  list; `unavailable` when a list was asked for and none came, which the page says. */
+export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'unavailable' | null> {
+	const canList = holdsRpc(caller.scope, ACTOR_GROUPS_NSID);
+	// Their PDS refuses the listing to a sign-in without it, so one granted before is not asked.
+	const canConfirm = holdsConfirmedGroups(caller.scope);
+	if (!canList && !canConfirm) return null;
+	const deadline = Date.now() + YOUR_GROUPS_LIMIT_MS;
+	const preferred = groupHostOrigin();
+	const hostList = (origin: string) =>
+		within<ActorGroup[]>(
+			// A list cut off still shows the groups it holds.
+			actorGroups(caller, origin).then(({ groups }) => groups),
+			deadline,
+			`the list at ${origin}`
+		);
+
+	const [here, confirmed, linked, requested] = await Promise.all([
+		preferred && canList ? hostList(preferred) : null,
+		canConfirm ? within(confirmedGroups(caller), deadline, 'the confirmed groups') : null,
+		within(linkedGroups(caller.did), deadline, 'the linked groups'),
+		within(requestedGroups(caller.did), deadline, 'the requests to join')
+	]);
+
+	// Each group's host, from its DID document, for the groups that may name another one: those not
+	// on the preferred host's list, which speaks for its own, so however many they have there, those
+	// elsewhere are still looked up. The groups they confirmed in first, then links, then requests.
+	const listedHere = new Set((here ?? []).map(({ did }) => did));
+	const learned = [
+		...new Set([...(confirmed ?? []), ...(linked ?? []), ...(requested ?? [])])
+	].filter((did) => !listedHere.has(did));
+	const resolved =
+		(await within(
+			Promise.all(
+				learned.slice(0, GROUPS_LOOKED_UP).map((did) => resolveGroup(did).catch(() => null))
+			),
+			deadline,
+			"the groups' hosts"
+		)) ?? [];
+	const hostOf = new Map<string, string | null>();
+	for (const group of resolved) if (group) hostOf.set(group.did, allowedHostOrigin(group.pds));
+	const others = canList
+		? [...new Set(hostOf.values())]
+				.filter((origin): origin is string => origin !== null && origin !== preferred)
+				.filter((origin) => !hostLacks(origin, ACTOR_GROUPS_NSID))
+				.slice(0, OTHER_HOSTS_ASKED)
+		: [];
+	const elsewhere = await Promise.all(others.map(hostList));
+
+	// A host speaks only for its own groups: one it lists that names another host is left out, so
+	// no host can name another's group for it.
+	const listed = [
+		...new Set(
+			elsewhere.flatMap((list) => list ?? []).flatMap(({ did }) => (hostOf.has(did) ? [] : [did]))
+		)
+	];
+	const unchecked = listed.slice(0, GROUPS_LOOKED_UP);
+	const checked =
+		(await within(
+			Promise.all(unchecked.map((did) => resolveGroup(did).catch(() => null))),
+			deadline,
+			"the listed groups' hosts"
+		)) ?? [];
+	for (const group of checked) if (group) hostOf.set(group.did, allowedHostOrigin(group.pds));
+	const own = (origin: string, list: ActorGroup[] | null) =>
+		list && list.filter(({ did }) => hostOf.get(did) === origin);
+
+	const lists = [here, ...elsewhere.map((list, i) => own(others[i], list))].filter(
+		(list): list is ActorGroup[] => list !== null
+	);
+	if (lists.length === 0 && confirmed === null) {
+		const asked = Boolean(preferred && canList) || canConfirm || others.length > 0;
+		return asked ? 'unavailable' : null;
+	}
+
+	const groups = new Map<string, OwnGroup>();
+	for (const { did, handle, displayName } of lists.flat()) {
+		if (!groups.has(did)) groups.set(did, { did, name: displayName ?? handle, handle });
+	}
+	// Confirmed in, but on no list that came: at a host this site asks, as far as it can tell.
+	const unlisted = (confirmed ?? []).filter((did) => !groups.has(did) && hostOf.get(did) !== null);
+	if (unlisted.length > 0) {
+		const labels = await readGroupLabels(unlisted).catch(() => new Map<string, never>());
+		for (const did of unlisted) {
+			const label = labels.get(did);
+			const handle = label?.handle ?? resolved.find((group) => group?.did === did)?.handle ?? null;
+			groups.set(did, { did, name: label?.name ?? handle ?? did, handle });
+		}
+	}
+	// Those past the lookups, but for any shown from another source. A host never asked, for want
+	// of a lookup to learn it, is not counted: what it would list is not known.
+	const notShown = listed.slice(GROUPS_LOOKED_UP).filter((did) => !groups.has(did)).length;
+	return { groups: [...groups.values()], notShown };
 }

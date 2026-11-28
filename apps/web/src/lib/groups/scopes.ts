@@ -46,11 +46,18 @@ export const YOUR_GROUPS_SCOPE = `rpc:${ACTOR_GROUPS_NSID}?aud=*`;
 /** Their own request to join read back, so a page stops saying it waits once it is decided. */
 export const JOIN_REQUEST_SCOPE = `rpc:${JOIN_REQUEST_NSID}?aud=*`;
 
+/** "Your groups" also from their own PDS: the members spaces it lists them as having written in
+ *  (`com.atproto.space.listSpaces`). A listing names no key, so their PDS needs a grant at any key,
+ *  which the confirmation's, keyed `self`, is not; `read_self` lists them and reads only their own
+ *  records. */
+export const CONFIRMED_GROUPS_SCOPE = `space:${MEMBERS_SPACE_TYPE}?authority=*&action=read_self`;
+
 /** What a person is asked for at their first group action: joining, or seeing their groups. */
 export const PARTICIPATE_SCOPES: readonly string[] = [
 	PARTICIPATE_SET_SCOPE,
 	YOUR_GROUPS_SCOPE,
-	JOIN_REQUEST_SCOPE
+	JOIN_REQUEST_SCOPE,
+	CONFIRMED_GROUPS_SCOPE
 ];
 
 /** What joining a group asks for: the participate grants. */
@@ -128,9 +135,21 @@ export function holdsConfirmationGrant(
 	});
 }
 
+/** Whether their PDS lists the members spaces they wrote in (`CONFIRMED_GROUPS_SCOPE`): a grant for
+ *  any group's members space at any key that reads, all of it or their own. */
+export function holdsConfirmedGroups(scope: string): boolean {
+	return personSpaceGrants(scope, MEMBERS_SPACE_TYPE).some(
+		(p) =>
+			(p.get('skey') ?? '*') === '*' &&
+			actionsOf(p).some((action) => action === 'read' || action === 'read_self')
+	);
+}
+
 /** Whether the person's sign-in holds all a group page asks of it: the spec's set as a PDS hands it
  *  back expanded, or the same grants one by one, with "your groups" and their own request read
- *  back. */
+ *  back. Their PDS's list of the groups they confirmed in is left out, so a sign-in granted before
+ *  it was asked is not sent back to their server for it: "Your groups" goes by the hosts' lists,
+ *  and the next ask brings it. */
 export function holdsParticipate(scope: string): boolean {
 	return (
 		holdsMetaRead(scope) &&

@@ -54,9 +54,9 @@ export async function load({ locals, url, setHeaders }) {
 		person ? yourGroups(person) : null,
 		firstPage && locals.did ? browseLinked(locals.did) : []
 	]);
-	const yours = Array.isArray(own) ? own : null;
+	const yours = own === 'unavailable' ? null : own;
 	// A group in "Your groups" is shown there only.
-	const ownDids = new Set((yours ?? []).map((group) => group.did));
+	const ownDids = new Set((yours?.groups ?? []).map((group) => group.did));
 	const access = person && !holdsParticipate(person.scope) ? groupAccess(url, person.did) : null;
 	const host = server ? new URL(server).host : null;
 	const link = url.searchParams.get('link');
@@ -80,10 +80,12 @@ export async function load({ locals, url, setHeaders }) {
 		newGroupUrl: newGroupUrl(),
 		signedIn: Boolean(locals.did),
 		you: locals.did,
-		/** The groups the caller is in, at this site's group host; null when not asked, or not
-		 *  listed. */
-		yourGroups: yours,
-		/** Asked, but the group host did not answer. */
+		/** The groups the caller is in, at any group host this site learns of; null when not
+		 *  asked, or no list came. */
+		yourGroups: yours?.groups ?? null,
+		/** How many of the caller's groups it leaves out, listed at a host but not checked. */
+		yourGroupsNotShown: yours?.notShown ?? 0,
+		/** Asked, but no list came. */
 		yourGroupsUnavailable: own === 'unavailable',
 		/** The groups the caller has linked, by this site's record of their links, private and
 		 *  unlisted ones too, but for those in yourGroups. */

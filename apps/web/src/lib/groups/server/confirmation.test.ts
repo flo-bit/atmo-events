@@ -9,6 +9,7 @@ import {
 	hasConfirmation,
 	joinRequested,
 	rememberJoinRequest,
+	requestedGroups,
 	withdrawConfirmation,
 	writeConfirmation
 } from './confirmation';
@@ -78,6 +79,16 @@ describe('a request to join made here', () => {
 			)
 		).toBe(false);
 		expect(await joinRequested(ALICE, GROUP)).toBe(true);
+	});
+});
+
+describe('the requests to join noted for a person', () => {
+	it('lists the groups of theirs alone, by DID', async () => {
+		await rememberJoinRequest(ALICE, GROUP);
+		await rememberJoinRequest(ALICE, 'did:plc:other');
+		await rememberJoinRequest('did:plc:alicea', 'did:plc:not-hers');
+		expect((await requestedGroups(ALICE)).sort()).toEqual(['did:plc:group', 'did:plc:other']);
+		expect(await requestedGroups('did:plc:bob')).toEqual([]);
 	});
 });
 

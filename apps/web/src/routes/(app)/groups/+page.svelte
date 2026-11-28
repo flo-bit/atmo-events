@@ -140,17 +140,24 @@
 									<span class="text-base-900 dark:text-base-50 block truncate font-medium"
 										>{group.name}</span
 									>
-									<span class="text-base-600 dark:text-base-400 block truncate text-sm"
-										>@{group.handle}</span
-									>
+									{#if group.handle}
+										<span class="text-base-600 dark:text-base-400 block truncate text-sm"
+											>@{group.handle}</span
+										>
+									{/if}
 								</span>
 							</a>
 						</li>
 					{/each}
 				</ul>
-			{:else if data.yourGroups}
+			{:else if data.yourGroups && !data.yourGroupsNotShown}
 				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
-					You aren't in any group at this site's group host yet.
+					atmo doesn't know of any group you're in yet.
+				</p>
+			{/if}
+			{#if data.yourGroupsNotShown}
+				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
+					{count(data.yourGroupsNotShown, "more group isn't shown", "more groups aren't shown")}.
 				</p>
 			{:else if data.yourGroupsUnavailable}
 				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
@@ -188,9 +195,11 @@
 									<Badge>You post for it</Badge>
 								</span>
 								{#if group.handle}
-									<span class="text-base-600 dark:text-base-400 block truncate text-sm"
-										>@{group.handle}</span
-									>
+									{#if group.handle}
+										<span class="text-base-600 dark:text-base-400 block truncate text-sm"
+											>@{group.handle}</span
+										>
+									{/if}
 								{/if}
 							</span>
 						</a>
@@ -292,9 +301,11 @@
 									>{group.name}</span
 								>
 								{#if group.handle}
-									<span class="text-base-600 dark:text-base-400 block truncate text-sm"
-										>@{group.handle}</span
-									>
+									{#if group.handle}
+										<span class="text-base-600 dark:text-base-400 block truncate text-sm"
+											>@{group.handle}</span
+										>
+									{/if}
 								{/if}
 								{#if group.description}
 									<span class="text-base-600 dark:text-base-400 mt-1 line-clamp-2 block text-sm"
