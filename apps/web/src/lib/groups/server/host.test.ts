@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
 import type { GroupHostInfo } from './host-api';
 import type { XrpcHandle } from './xrpc';
 
@@ -32,8 +33,7 @@ const ALICE = 'did:plc:alice';
 const GROUP = 'did:plc:group';
 const HOST: GroupHostInfo = {
 	origin: 'https://host.example',
-	did: 'did:web:host.example',
-	domain: '.groups.example'
+	did: 'did:web:host.example'
 };
 
 /** The person's own session at their PDS, which answers getServiceAuth. */
@@ -51,6 +51,7 @@ const refusal = (error: string) => () => Response.json({ error }, { status: 400 
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	mocks.groupHostInfo.mockResolvedValue(HOST);
 	mocks.withdrawConfirmation.mockResolvedValue(undefined);
 });

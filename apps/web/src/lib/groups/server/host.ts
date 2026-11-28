@@ -11,8 +11,9 @@ import {
 	REQUEST_JOIN_NSID
 } from '../scopes';
 import { withdrawConfirmation } from './confirmation';
+import { groupHostUrl } from './enabled';
 import { groupHostInfo } from './host-api';
-import { answerError, readXrpc, XrpcError } from './xrpc';
+import { ANSWER_LIMIT_BYTES, answerError, readXrpc, XrpcError } from './xrpc';
 
 const GET_SERVICE_AUTH = 'com.atproto.server.getServiceAuth';
 
@@ -59,7 +60,9 @@ async function asPerson(
 	nsid: string,
 	request: HostRequest
 ): Promise<Record<string, unknown>> {
-	const host = await groupHostInfo();
+	const origin = groupHostUrl()?.origin;
+	if (!origin) throw new Error('no group host is set');
+	const host = await groupHostInfo(origin);
 	const auth = await caller
 		.handle(`/xrpc/${GET_SERVICE_AUTH}?${new URLSearchParams({ aud: host.did, lxm: nsid })}`, {
 			method: 'GET'
@@ -89,7 +92,7 @@ async function asPerson(
 					headers: { authorization, 'content-type': 'application/json' },
 					body: JSON.stringify(request.body)
 				});
-	const answer = await readXrpc(res);
+	const answer = await readXrpc(res, { limit: ANSWER_LIMIT_BYTES });
 	if (answer.ok) return answer.data;
 	const reason = answer.error ? REFUSALS[answer.error] : undefined;
 	if (reason) throw new GroupActionRefused(reason);
