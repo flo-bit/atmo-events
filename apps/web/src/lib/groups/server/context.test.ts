@@ -3,6 +3,7 @@ import { env, waitUntil } from 'cloudflare:workers';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
 import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import { memoryKV, type MemoryKV } from './__fixtures__/kv';
+import { HostLacksMethod } from './host';
 import { clearRoleDropNote } from './role-note';
 import { XrpcError } from './xrpc';
 
@@ -57,7 +58,11 @@ vi.mock('./person', async (actual) => ({
 	readMetaAsPerson: mocks.readMetaAsPerson,
 	isMemberAsPerson: mocks.isMemberAsPerson
 }));
-vi.mock('./host', () => ({ actorGroups: mocks.actorGroups, ownJoinRequest: mocks.ownJoinRequest }));
+vi.mock('./host', async (actual) => ({
+	HostLacksMethod: (await actual<typeof import('./host')>()).HostLacksMethod,
+	actorGroups: mocks.actorGroups,
+	ownJoinRequest: mocks.ownJoinRequest
+}));
 vi.mock('./confirmation', () => ({
 	confirmAdmitted: mocks.confirmAdmitted,
 	hasConfirmation: mocks.hasConfirmation,
@@ -877,6 +882,19 @@ describe('groupView for a person with their own group permissions', () => {
 			});
 			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
 		});
+
+		it('goes by the note alone, and says nothing of it, at a host without getJoinRequest', async () => {
+			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			mocks.ownJoinRequest.mockRejectedValue(
+				new HostLacksMethod('https://host.example', 'org.atgrp.internal.getJoinRequest')
+			);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				requested: true,
+				requestGone: false
+			});
+			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
+			expect(warned).not.toHaveBeenCalled();
+		});
 	});
 
 	it('writes no confirmation for a member whose sign-in cannot write it', async () => {
@@ -1053,6 +1071,44 @@ describe('groupView for a person with their own group permissions', () => {
 			.filter((token) => !token.includes('getActorGroups'))
 			.join(' ');
 		await expect(groupView(GROUP, ALICE, person(scope))).rejects.toMatchObject({ status: 404 });
+	});
+
+	describe('at a host without getActorGroups', () => {
+		const lacks = () =>
+			new HostLacksMethod('https://host.example', 'org.atgrp.internal.getActorGroups');
+
+		it("shows a visitor's view of a declared group, not a 503, when its answer is unclear", async () => {
+			mocks.isDeclared.mockResolvedValue(true);
+			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+			mocks.actorGroups.mockRejectedValue(lacks());
+			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				personal: null,
+				member: null
+			});
+			expect(warned).not.toHaveBeenCalled();
+		});
+
+		it('is the same 404 as anywhere for an undeclared group it keeps unclear, not a 503', async () => {
+			mocks.isDeclared.mockResolvedValue(false);
+			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+			mocks.actorGroups.mockRejectedValue(lacks());
+			await expect(groupView(GROUP, ALICE, person())).rejects.toMatchObject({
+				status: 404,
+				body: { message: GROUP_NOT_FOUND }
+			});
+		});
+
+		it("shows a member's view, saying it could not tell, when the members read is unclear", async () => {
+			mocks.isDeclared.mockResolvedValue(true);
+			mocks.isMemberAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+			mocks.actorGroups.mockRejectedValue(lacks());
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				name: 'Knitters',
+				personal: { public: true },
+				member: null
+			});
+		});
 	});
 
 	it('asks for the permissions a sign-in lacks, and reads nothing with it', async () => {

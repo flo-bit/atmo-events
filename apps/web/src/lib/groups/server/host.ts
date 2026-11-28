@@ -55,6 +55,57 @@ const REFUSALS: Record<string, GroupActionRefusal> = {
 
 type HostRequest = { body: Record<string, unknown> } | { query: Record<string, string> };
 
+/** The group's host does not have `nsid`, one of the reference host's own methods outside the spec:
+ *  a host that cannot tell, not one that failed. */
+export class HostLacksMethod extends Error {
+	constructor(
+		readonly origin: string,
+		readonly nsid: string
+	) {
+		super(`${origin} does not have ${nsid}`);
+		this.name = 'HostLacksMethod';
+	}
+}
+
+/** The reference host's own methods, which the spec does not ask every host to have. */
+const OWN_METHOD_PREFIX = 'org.atgrp.internal.';
+/** How long a host is taken to lack one of them, before it is asked again. */
+const LACKING_TTL_MS = 60 * 60 * 1000;
+/** Hosts and methods kept at most; the one noted longest ago goes first. */
+const LACKING_KEPT = 256;
+const lacking = new Map<string, number>();
+
+const lackingKey = (origin: string, nsid: string) => `${origin} ${nsid}`;
+
+/** Whether the host at `origin` was found, within the hour, to lack `nsid`. */
+export function hostLacks(origin: string, nsid: string): boolean {
+	const until = lacking.get(lackingKey(origin, nsid));
+	if (until === undefined) return false;
+	if (until > Date.now()) return true;
+	lacking.delete(lackingKey(origin, nsid));
+	return false;
+}
+
+function noteLacking(origin: string, nsid: string): void {
+	const key = lackingKey(origin, nsid);
+	lacking.delete(key);
+	lacking.set(key, Date.now() + LACKING_TTL_MS);
+	while (lacking.size > LACKING_KEPT) lacking.delete(lacking.keys().next().value!);
+}
+
+/** For tests. */
+export function forgetLackingMethods(): void {
+	lacking.clear();
+}
+
+/** How a server says it has no such method: XRPC's 501 `MethodNotImplemented` (the reference PDS's
+ *  answer), or a 404 that names nothing else, bare as a router without the route sends it, or as
+ *  `XRPCNotSupported`, the name the protocol's client gives a bare 404. */
+function isNotImplemented(answer: { status: number; error: string | null }): boolean {
+	if (answer.status === 501 || answer.error === 'MethodNotImplemented') return true;
+	return answer.status === 404 && (answer.error === null || answer.error === 'XRPCNotSupported');
+}
+
 /** A group as its DID document names its host. */
 export type GroupAt = Pick<ResolvedGroup, 'did' | 'pds'>;
 
@@ -67,14 +118,17 @@ async function hostOf(group: GroupAt): Promise<GroupHostInfo> {
 }
 
 /** Calls `nsid` at the group host `host` as the person: the pass is for its checked DID, and the
- *  call goes to its origin alone. A refusal the person can act on throws `GroupActionRefused`; any
- *  other failure an `XrpcError`. */
+ *  call goes to its origin alone. A refusal the person can act on throws `GroupActionRefused`; one
+ *  of the reference host's own methods that the host lacks, `HostLacksMethod`, remembered for an
+ *  hour, in which it is not asked again; any other failure an `XrpcError`. */
 async function asPerson(
 	caller: CallerSession,
 	host: GroupHostInfo,
 	nsid: string,
 	request: HostRequest
 ): Promise<Record<string, unknown>> {
+	const optional = nsid.startsWith(OWN_METHOD_PREFIX);
+	if (optional && hostLacks(host.origin, nsid)) throw new HostLacksMethod(host.origin, nsid);
 	const auth = await caller
 		.handle(`/xrpc/${GET_SERVICE_AUTH}?${new URLSearchParams({ aud: host.did, lxm: nsid })}`, {
 			method: 'GET'
@@ -106,6 +160,11 @@ async function asPerson(
 				});
 	const answer = await readXrpc(res, { limit: ANSWER_LIMIT_BYTES });
 	if (answer.ok) return answer.data;
+	if (optional && isNotImplemented(answer)) {
+		console.info(`[groups] ${host.origin} does not have ${nsid}: ${answer.status}`);
+		noteLacking(host.origin, nsid);
+		throw new HostLacksMethod(host.origin, nsid);
+	}
 	const reason = answer.error ? REFUSALS[answer.error] : undefined;
 	if (reason) throw new GroupActionRefused(reason);
 	throw answerError(nsid, answer);
@@ -148,7 +207,7 @@ export async function cancelJoinRequest(
 
 /** Whether the person's own request to join still waits, by the host's own
  *  `org.atgrp.internal.getJoinRequest`. The host answers with none once its admins decided it,
- *  either way, or it was withdrawn, and never says which. */
+ *  either way, or it was withdrawn, and never says which. `HostLacksMethod` at a host without it. */
 export async function ownJoinRequest(caller: CallerSession, group: GroupAt): Promise<boolean> {
 	const answer = await asPerson(caller, await hostOf(group), JOIN_REQUEST_NSID, {
 		query: { group: group.did }
@@ -188,7 +247,8 @@ export interface ActorGroups {
 }
 
 /** The groups the person is in at the group host at `origin`. The spec has no way to list them, so
- *  this is the host's own `org.atgrp.internal.getActorGroups`, and the one place that calls it. */
+ *  this is the host's own `org.atgrp.internal.getActorGroups`, and the one place that calls it.
+ *  `HostLacksMethod` at a host without it. */
 export async function actorGroups(caller: CallerSession, origin: string): Promise<ActorGroups> {
 	const host = await groupHostInfo(origin);
 	const groups: ActorGroup[] = [];

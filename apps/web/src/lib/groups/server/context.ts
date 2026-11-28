@@ -36,7 +36,7 @@ import {
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
-import { actorGroups, ownJoinRequest } from './host';
+import { actorGroups, HostLacksMethod, ownJoinRequest } from './host';
 import {
 	isMemberAsPerson,
 	isPermissionRefusal,
@@ -204,32 +204,39 @@ async function readLinked(
 
 /** Whether the person's groups at the group's own host include it, by that host's own list; null
  *  when their sign-in can't ask for it, the host did not answer, or the list was cut off without
- *  it. */
+ *  it; `no-list` when the host has no such list, which is not the spec's. */
 async function hostListsGroup(
 	caller: CallerSession,
 	groupDid: string,
 	hostOrigin: string
-): Promise<boolean | null> {
+): Promise<boolean | null | 'no-list'> {
 	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
 		const { groups, cutOff } = await actorGroups(caller, hostOrigin);
 		if (groups.some((group) => group.did === groupDid)) return true;
 		return cutOff ? null : false;
 	} catch (e) {
+		if (e instanceof HostLacksMethod) return 'no-list';
 		console.warn(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
 		return null;
 	}
 }
 
 /** Listed, or a list their sign-in may ask for that did not come: only the host's answer that
- *  leaves the group out says no. */
-const knowsGroup = async (caller: CallerSession, groupDid: string, hostOrigin: string) =>
-	holdsRpc(caller.scope, ACTOR_GROUPS_NSID) &&
-	(await hostListsGroup(caller, groupDid, hostOrigin)) !== false;
+ *  leaves the group out says no. A host with no list cannot say they are in it, so it is no. */
+async function knowsGroup(
+	caller: CallerSession,
+	groupDid: string,
+	hostOrigin: string
+): Promise<boolean> {
+	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return false;
+	const listed = await hostListsGroup(caller, groupDid, hostOrigin);
+	return listed === true || listed === null;
+}
 
 /** Whether the person is a member. An ambiguous refusal of the members space is settled by the
  *  host's own list of their groups, so a brief failure never shows a member a Join button: null,
- *  could not tell, unless the list says they are not in it. */
+ *  could not tell, unless the list says they are not in it, as at a host with no such list. */
 async function membershipOf(
 	caller: CallerSession,
 	reader: SpaceReader,
@@ -297,6 +304,8 @@ async function requestState(
 	if (!(await joinRequested(caller.did, group.did))) return 'none';
 	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
 	const waiting = await ownJoinRequest(caller, group).catch((e) => {
+		// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
+		if (e instanceof HostLacksMethod) return null;
 		console.warn(
 			`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
 		);

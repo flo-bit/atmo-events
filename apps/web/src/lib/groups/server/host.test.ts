@@ -24,7 +24,10 @@ vi.mock('./confirmation', () => ({ withdrawConfirmation: mocks.withdrawConfirmat
 import {
 	actorGroups,
 	cancelJoinRequest,
+	forgetLackingMethods,
 	GroupActionRefused,
+	HostLacksMethod,
+	hostLacks,
 	leaveGroup,
 	OwnServerFailed,
 	ownJoinRequest,
@@ -60,6 +63,8 @@ beforeEach(() => {
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	forgetGroupHostInfo();
+	forgetLackingMethods();
+	vi.useRealTimers();
 	mocks.groupHostInfo.mockResolvedValue(HOST);
 	mocks.withdrawConfirmation.mockResolvedValue(undefined);
 });
@@ -354,5 +359,58 @@ describe("each group's own host", () => {
 		await expect(requestJoin(caller(), GROUP, null)).rejects.toEqual(
 			new XrpcError('org.atgrp.requestJoin', 400, 'MembersFull')
 		);
+	});
+});
+
+describe("a host without the reference host's own methods", () => {
+	it.each([
+		['a 501', () => Response.json({ error: 'MethodNotImplemented' }, { status: 501 })],
+		['a bare 501', () => new Response('', { status: 501 })],
+		[
+			'MethodNotImplemented',
+			() => Response.json({ error: 'MethodNotImplemented' }, { status: 400 })
+		],
+		['a plain 404', () => new Response('Not Found', { status: 404 })],
+		['XRPCNotSupported', () => Response.json({ error: 'XRPCNotSupported' }, { status: 404 })]
+	])('takes %s as a method it lacks, and asks no more for an hour', async (_why, answer) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		hostAnswers(answer);
+		const person = caller();
+		await expect(actorGroups(person, HOST.origin)).rejects.toBeInstanceOf(HostLacksMethod);
+		expect(hostLacks(HOST.origin, 'org.atgrp.internal.getActorGroups')).toBe(true);
+		await expect(actorGroups(person, HOST.origin)).rejects.toBeInstanceOf(HostLacksMethod);
+		// Not even a pass is asked for again.
+		expect(person.handle).toHaveBeenCalledOnce();
+		expect(mocks.networkFetch).toHaveBeenCalledOnce();
+
+		vi.advanceTimersByTime(61 * 60 * 1000);
+		expect(hostLacks(HOST.origin, 'org.atgrp.internal.getActorGroups')).toBe(false);
+		hostAnswers(() => Response.json({ groups: [] }));
+		expect(await actorGroups(person, HOST.origin)).toEqual({ groups: [], cutOff: false });
+	});
+
+	it('remembers it for that host and that method alone', async () => {
+		hostAnswers(() => new Response('', { status: 501 }));
+		await expect(ownJoinRequest(caller(), GROUP)).rejects.toBeInstanceOf(HostLacksMethod);
+		expect(hostLacks(HOST.origin, 'org.atgrp.internal.getJoinRequest')).toBe(true);
+		expect(hostLacks(HOST.origin, 'org.atgrp.internal.getActorGroups')).toBe(false);
+		expect(hostLacks('https://b.example', 'org.atgrp.internal.getJoinRequest')).toBe(false);
+	});
+
+	it('takes a 404 that names something else, or an outage, as no answer about the method', async () => {
+		for (const answer of [
+			() => Response.json({ error: 'GroupNotFound' }, { status: 404 }),
+			() => new Response('', { status: 502 })
+		]) {
+			hostAnswers(answer);
+			await expect(ownJoinRequest(caller(), GROUP)).rejects.not.toBeInstanceOf(HostLacksMethod);
+		}
+		expect(hostLacks(HOST.origin, 'org.atgrp.internal.getJoinRequest')).toBe(false);
+	});
+
+	it("never takes the spec's own methods as lacking", async () => {
+		hostAnswers(() => new Response('', { status: 501 }));
+		await expect(requestJoin(caller(), GROUP, null)).rejects.toBeInstanceOf(XrpcError);
+		expect(hostLacks(HOST.origin, 'org.atgrp.requestJoin')).toBe(false);
 	});
 });
