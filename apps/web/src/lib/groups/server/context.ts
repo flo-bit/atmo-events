@@ -21,7 +21,6 @@ import {
 	type GroupAbilities
 } from '../scopes';
 import {
-	atGroupHost,
 	isDeclared,
 	linkSpaces,
 	linkStillAtHost,
@@ -31,7 +30,8 @@ import {
 	resolveGroup,
 	storeCachedProfile,
 	syncDeclarationIndex,
-	type LinkedMeta
+	type LinkedMeta,
+	type ResolvedGroup
 } from './group';
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin } from './host-api';
@@ -71,10 +71,8 @@ export interface GroupView {
 	home: string | null;
 	/** Its group host's own site: the origin of the PDS its DID document names. */
 	hostSite: GroupHostSite | null;
-	/** Whether joining it, and reading it with the caller's own access, are offered: the group is
-	 *  at the group host this site names. */
-	atHost: boolean;
-	/** Whether this site may act for it, approved to post at its group host: any host it asks. */
+	/** Whether this site acts at its group host at all, any host it asks (`allowedHostOrigin`):
+	 *  joining it, reading it with the caller's own access, and posting for it through a link. */
 	canAct: boolean;
 	/** Present when the caller linked the group and the session still works. */
 	linked: LinkedGroup | null;
@@ -117,7 +115,7 @@ export interface GroupView {
 	/** A request made here that the host no longer has waiting, its note forgotten on this view:
 	 *  turned down, or withdrawn elsewhere, which the host does not tell apart. */
 	requestGone: boolean;
-	/** Signed in, at a group at this site's host, without the group permissions their own sign-in
+	/** Signed in, at a group whose host this site acts at, without the group permissions their own sign-in
 	 *  needs to join it or see it as a member, or with them refused by their server or the host. */
 	askAccess: boolean;
 }
@@ -203,12 +201,17 @@ async function readLinked(
 	}
 }
 
-/** Whether the person's groups at the host include this one, by the host's own list; null when
- *  their sign-in can't ask for it, the host did not answer, or the list was cut off without it. */
-async function hostListsGroup(caller: CallerSession, groupDid: string): Promise<boolean | null> {
+/** Whether the person's groups at the group's own host include it, by that host's own list; null
+ *  when their sign-in can't ask for it, the host did not answer, or the list was cut off without
+ *  it. */
+async function hostListsGroup(
+	caller: CallerSession,
+	groupDid: string,
+	hostOrigin: string
+): Promise<boolean | null> {
 	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
-		const { groups, cutOff } = await actorGroups(caller);
+		const { groups, cutOff } = await actorGroups(caller, hostOrigin);
 		if (groups.some((group) => group.did === groupDid)) return true;
 		return cutOff ? null : false;
 	} catch (e) {
@@ -219,8 +222,9 @@ async function hostListsGroup(caller: CallerSession, groupDid: string): Promise<
 
 /** Listed, or a list their sign-in may ask for that did not come: only the host's answer that
  *  leaves the group out says no. */
-const knowsGroup = async (caller: CallerSession, groupDid: string) =>
-	holdsRpc(caller.scope, ACTOR_GROUPS_NSID) && (await hostListsGroup(caller, groupDid)) !== false;
+const knowsGroup = async (caller: CallerSession, groupDid: string, hostOrigin: string) =>
+	holdsRpc(caller.scope, ACTOR_GROUPS_NSID) &&
+	(await hostListsGroup(caller, groupDid, hostOrigin)) !== false;
 
 /** Whether the person is a member. An ambiguous refusal of the members space is settled by the
  *  host's own list of their groups, so a brief failure never shows a member a Join button: null,
@@ -228,14 +232,15 @@ const knowsGroup = async (caller: CallerSession, groupDid: string) =>
 async function membershipOf(
 	caller: CallerSession,
 	reader: SpaceReader,
-	groupDid: string
+	groupDid: string,
+	hostOrigin: string
 ): Promise<boolean | null | 'no-permission'> {
 	try {
 		return await isMemberAsPerson(reader, groupDid, caller.did);
 	} catch (e) {
 		if (isPermissionRefusal(e)) return 'no-permission';
 		if (isSpaceAccessDenied(e) && isAmbiguousDenial(e)) {
-			return (await hostListsGroup(caller, groupDid)) === false ? false : null;
+			return (await hostListsGroup(caller, groupDid, hostOrigin)) === false ? false : null;
 		}
 		console.warn(`[groups] ${groupDid}: ${caller.did}'s membership could not be read:`, e);
 		return null;
@@ -286,31 +291,35 @@ async function ownConfirmation(
  *  stays, for the sign-ins that may not ask. */
 async function requestState(
 	caller: CallerSession,
-	groupDid: string
+	group: ResolvedGroup
 ): Promise<'none' | 'waiting' | 'gone'> {
-	if (!(await joinRequested(caller.did, groupDid))) return 'none';
+	if (!(await joinRequested(caller.did, group.did))) return 'none';
 	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
-	const waiting = await ownJoinRequest(caller, groupDid).catch((e) => {
+	const waiting = await ownJoinRequest(caller, group).catch((e) => {
 		console.warn(
-			`[groups] ${caller.did}'s request to ${groupDid} was not read back: ${errorKind(e)}`
+			`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
 		);
 		return null;
 	});
 	if (waiting !== false) return 'waiting';
-	await forgetJoinRequest(caller.did, groupDid);
+	await forgetJoinRequest(caller.did, group.did);
 	return 'gone';
 }
 
-/** The group read with the caller's own access, whether they are a member, and, for a member,
- *  whether they confirmed it. */
-async function personalRead(caller: CallerSession, groupDid: string): Promise<PersonalRead> {
-	const reader = personReader(caller);
+/** The group read with the caller's own access, at its host's checked origin, whether they are a
+ *  member, and, for a member, whether they confirmed it. */
+async function personalRead(
+	caller: CallerSession,
+	groupDid: string,
+	hostOrigin: string
+): Promise<PersonalRead> {
+	const reader = personReader(caller, { did: groupDid, origin: hostOrigin });
 	let meta: PersonalMeta;
 	try {
 		meta = await readMetaAsPerson(reader, groupDid);
 	} catch (e) {
 		if (isSpaceAccessDenied(e)) {
-			const unsure = isAmbiguousDenial(e) && (await knowsGroup(caller, groupDid));
+			const unsure = isAmbiguousDenial(e) && (await knowsGroup(caller, groupDid, hostOrigin));
 			return {
 				meta: null,
 				member: null,
@@ -330,7 +339,7 @@ async function personalRead(caller: CallerSession, groupDid: string): Promise<Pe
 			unsure: true
 		};
 	}
-	const membership = await membershipOf(caller, reader, groupDid);
+	const membership = await membershipOf(caller, reader, groupDid, hostOrigin);
 	const member = membership === 'no-permission' ? null : membership;
 	const own =
 		member && holdsConfirmationGrant(caller.scope, 'create', groupDid)
@@ -355,7 +364,6 @@ export async function groupView(
 	requireGroupsEnabled();
 	const group = await resolveGroup(actor);
 	if (!group) error(404, GROUP_NOT_FOUND);
-	const atHost = atGroupHost(group);
 	/** Its group host, when it is one this site asks at all. */
 	const hostOrigin = allowedHostOrigin(group.pds);
 
@@ -416,8 +424,8 @@ export async function groupView(
 		}
 	}
 
-	// Only for a group at this site's host: elsewhere a DID's PDS answers whatever it likes, and
-	// such a group shows only through its declaration.
+	// Only for a group at a host this site asks, and read at that host's origin: a group anywhere
+	// else shows only through its declaration.
 	const caller = person && person.did === callerDid ? person : null;
 	let personal: PersonalRead = {
 		meta: null,
@@ -427,8 +435,8 @@ export async function groupView(
 		refused: false,
 		unsure: false
 	};
-	if (atHost && caller && holdsMetaRead(caller.scope)) {
-		personal = await personalRead(caller, group.did);
+	if (hostOrigin !== null && caller && holdsMetaRead(caller.scope)) {
+		personal = await personalRead(caller, group.did, hostOrigin);
 		if (personal.meta && !linked) {
 			await storeCachedProfile(group, personal.meta).catch((e) => {
 				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
@@ -460,7 +468,7 @@ export async function groupView(
 
 	const request =
 		personal.member === false && caller !== null
-			? await requestState(caller, group.did)
+			? await requestState(caller, group)
 			: ('none' as const);
 	const read = linked?.meta.profile ?? personal.meta?.profile;
 	const cached = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
@@ -473,7 +481,6 @@ export async function groupView(
 		website: profile?.website ?? null,
 		home: groupHome(group.handle),
 		hostSite: groupHostSite(group.pds),
-		atHost: groupSignInAvailable() && atHost,
 		canAct: groupSignInAvailable() && hostOrigin !== null,
 		linked,
 		relink,
@@ -489,7 +496,10 @@ export async function groupView(
 		admitted: personal.admitted,
 		requested: request === 'waiting',
 		requestGone: request === 'gone',
-		askAccess: atHost && caller !== null && (!holdsParticipate(caller.scope) || personal.refused)
+		askAccess:
+			hostOrigin !== null &&
+			caller !== null &&
+			(!holdsParticipate(caller.scope) || personal.refused)
 	};
 }
 

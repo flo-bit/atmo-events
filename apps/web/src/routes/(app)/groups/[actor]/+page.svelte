@@ -51,7 +51,7 @@
 	 *  group, nor to one whose server just said no, who is told why instead. */
 	let joinFirst = $derived(
 		!group.personal &&
-			group.atHost &&
+			group.canAct &&
 			!group.hasLink &&
 			(!data.signedIn || (group.askAccess && data.access !== 'refused'))
 	);

@@ -1,5 +1,5 @@
-// A person's own membership: join, ask to join, cancel the request, leave. Each goes to the group
-// host as the person (./server/host.ts).
+// A person's own membership: join, ask to join, cancel the request, leave. Each goes to the group's
+// own host as the person (./server/host.ts).
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
@@ -14,17 +14,19 @@ import {
 } from './server/confirmation';
 import { GROUP_NOT_FOUND } from './server/context';
 import { requireGroupsEnabled } from './server/enabled';
-import { atGroupHost, resolveGroup } from './server/group';
+import { resolveGroup } from './server/group';
 import {
 	cancelJoinRequest,
 	GroupActionRefused,
 	leaveGroup,
 	OwnServerFailed,
 	requestJoin,
-	type GroupActionRefusal
+	type GroupActionRefusal,
+	type GroupAt
 } from './server/host';
+import { allowedHostOrigin, NotAGroupHost } from './server/host-api';
 import { isMemberAsPerson, isPermissionRefusal, personReader } from './server/person';
-import { errorKind } from './server/xrpc';
+import { errorKind, XrpcError } from './server/xrpc';
 
 const didSchema = v.pipe(v.string(), v.regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]{1,2048}$/));
 
@@ -49,24 +51,46 @@ async function person(): Promise<CallerSession> {
 	return caller;
 }
 
-/** The person, for an act in a group at this site's group host: anywhere else, nothing is done,
- *  their own confirmation included, and it is the same 404 as a group they may not see. */
-async function personIn(groupDid: string): Promise<CallerSession> {
+/** A refusal by the group's host that this site has no words of its own for. */
+const HOST_REFUSED = "The group's host refused, so nothing changed.";
+
+const isNamedRefusal = (e: unknown): e is XrpcError =>
+	e instanceof XrpcError &&
+	e.nsid.startsWith('org.atgrp.') &&
+	e.status >= 400 &&
+	e.status < 500 &&
+	e.error !== null;
+
+/** The person and the group, for an act in a group at a group host this site asks: at any other,
+ *  a blocked one among them, nothing is done, their own confirmation included, and it is the same
+ *  404 as a group they may not see. */
+async function personIn(groupDid: string): Promise<{ caller: CallerSession; group: GroupAt }> {
 	const caller = await person();
 	const group = await resolveGroup(groupDid);
-	if (!group || !atGroupHost(group)) error(404, GROUP_NOT_FOUND);
-	return caller;
+	if (!group || !allowedHostOrigin(group.pds)) error(404, GROUP_NOT_FOUND);
+	return { caller, group };
 }
 
-/** A refusal the host gave, in words the page shows; a failure of the person's own server or
- *  session a 502 that names it; any other failure a 502 that says nothing of what the host
- *  answered. */
-async function atHost<T>(groupDid: string, run: () => Promise<T>): Promise<T> {
+/** A refusal the host gave, in words the page shows, or in plain words for one this site does not
+ *  know; a server that is no group host the same 404 as a group not found; a failure of the
+ *  person's own server or session a 502 that names it; any other failure a 502 that says nothing
+ *  of what the host answered. */
+async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise<T> {
 	try {
 		return await run();
 	} catch (e) {
 		if (e instanceof GroupActionRefused) error(...REFUSED[e.reason]);
 		if (isPermissionRefusal(e)) error(...REFUSED['no-permission']);
+		if (e instanceof NotAGroupHost) {
+			console.error(`[groups] ${groupDid}: not asked as a group host: ${e.message}`);
+			error(404, GROUP_NOT_FOUND);
+		}
+		// A refusal of one of the group's own methods by name, which a host may make in words of
+		// its own: not an outage, and not the person's own server.
+		if (isNamedRefusal(e)) {
+			console.warn(`[groups] ${groupDid}: the group's host refused: ${e.error}`);
+			error(409, HOST_REFUSED);
+		}
 		if (e instanceof OwnServerFailed) {
 			console.error(`[groups] ${groupDid}: a member's own server failed: ${errorKind(e.cause)}`);
 			error(502, 'Your own server did not answer for you. Try again shortly, or sign in again.');
@@ -87,9 +111,9 @@ export const joinGroup = command(
 		message: v.optional(v.pipe(v.string(), v.maxLength(JOIN_MESSAGE_MAX)))
 	}),
 	async ({ groupDid, message }) => {
-		const caller = await personIn(groupDid);
-		const outcome = await atHost(groupDid, () =>
-			requestJoin(caller, groupDid, message?.trim() || null)
+		const { caller, group } = await personIn(groupDid);
+		const outcome = await atGroupsHost(groupDid, () =>
+			requestJoin(caller, group, message?.trim() || null)
 		);
 		if (outcome === 'joined') await confirmMembership(caller, groupDid);
 		else {
@@ -106,8 +130,8 @@ export const joinGroup = command(
  *  to save it; `not-waiting`, not a member, so turned down or withdrawn elsewhere, which the host does
  *  not tell apart; `unknown` when their membership could not be read. */
 export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
-	const caller = await personIn(groupDid);
-	const cancelled = await atHost(groupDid, () => cancelJoinRequest(caller, groupDid));
+	const { caller, group } = await personIn(groupDid);
+	const cancelled = await atGroupsHost(groupDid, () => cancelJoinRequest(caller, group));
 	if (cancelled === 'not-waiting') {
 		const member = await isMemberAsPerson(personReader(caller), groupDid, caller.did).catch((e) => {
 			console.warn(`[groups] ${groupDid}: ${caller.did}'s membership unread: ${errorKind(e)}`);
@@ -125,8 +149,8 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
 });
 
 export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
-	const caller = await personIn(groupDid);
-	await atHost(groupDid, () => leaveGroup(caller, groupDid));
+	const { caller, group } = await personIn(groupDid);
+	await atGroupsHost(groupDid, () => leaveGroup(caller, group));
 	await forgetJoinRequest(caller.did, groupDid);
 	return { ok: true };
 });
@@ -137,13 +161,13 @@ const NOT_A_MEMBER = 'The group host does not count you a member of this group.'
  *  records say they are a member, since a write the host would not count still lands in their
  *  own repo. */
 export const confirmMember = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
-	const caller = await personIn(groupDid);
-	const member = await atHost(groupDid, () =>
+	const { caller } = await personIn(groupDid);
+	const member = await atGroupsHost(groupDid, () =>
 		isMemberAsPerson(personReader(caller), groupDid, caller.did)
 	);
 	if (!member) error(409, NOT_A_MEMBER);
 	// Written through their own server, so a failure there is named as theirs, not the host's.
-	const written = await atHost(groupDid, () =>
+	const written = await atGroupsHost(groupDid, () =>
 		writeConfirmation(caller, groupDid).catch((e) => {
 			throw new OwnServerFailed(e);
 		})

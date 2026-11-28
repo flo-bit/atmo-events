@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { parseGroupHostUrl } from '../host-url';
 import { groupHostUrl, groupsEnabled } from './enabled';
-import { atGroupHost, groupHostOrigin } from './group';
+import { groupHostOrigin } from './group';
 import { newGroupUrl } from './host-api';
 
 afterEach(() => {
@@ -24,7 +24,6 @@ describe('the groups switch', () => {
 			Object.assign(env, { GROUP_HOST_URL: value });
 			expect(groupsEnabled(), value).toBe(false);
 			expect(groupHostOrigin(), value).toBeNull();
-			expect(atGroupHost({ pds: 'https://host.example' }), value).toBe(false);
 			expect(groupHostUrl(), value).toBeNull();
 		}
 		// Once for each value, however often it is read.

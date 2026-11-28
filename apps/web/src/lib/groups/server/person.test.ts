@@ -1,7 +1,16 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
 import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import type { SpaceReader } from '#lib/spaces/server/space-read.js';
-import { isMemberAsPerson, readMetaAsPerson } from './person';
+
+const mocks = vi.hoisted(() => ({ pds: vi.fn(), kemKey: vi.fn() }));
+vi.mock('#lib/spaces/server/space-credential.js', async (importActual) => ({
+	...(await importActual<typeof import('#lib/spaces/server/space-credential.js')>()),
+	didSpaceHosts: { repoHost: mocks.pds, kemKey: mocks.kemKey }
+}));
+
+import { NotAGroupHost } from './host-api';
+import { isMemberAsPerson, personSpaces, readMetaAsPerson } from './person';
 
 const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
@@ -99,5 +108,43 @@ describe('whether the person is a member', () => {
 	it('is not a member when their account is refused', async () => {
 		const denied = new SpaceAccessDenied(MEMBERS, '403 AccountNotAuthorized');
 		expect(await isMemberAsPerson(reader({}, { [MEMBERS]: denied }), GROUP, ALICE)).toBe(false);
+	});
+});
+
+describe('where a person’s reads of group spaces go', () => {
+	const PDS: Record<string, string> = {
+		[ALICE]: 'http://localhost:2583',
+		[GROUP]: 'https://b.example/',
+		'did:plc:local': 'https://10.0.0.7',
+		'did:plc:blocked': 'https://bad.example'
+	};
+
+	beforeEach(() => {
+		vi.resetAllMocks();
+		Object.assign(env, {
+			GROUP_HOST_URL: 'https://host.example',
+			GROUP_HOSTS_BLOCKED: 'bad.example'
+		});
+		mocks.pds.mockImplementation(async (did: string) => PDS[did]);
+		mocks.kemKey.mockResolvedValue('did:key:zKem');
+	});
+
+	it('reads their own repo at their own PDS, whatever its address', async () => {
+		expect(await personSpaces(ALICE).repoHost(ALICE)).toBe('http://localhost:2583');
+	});
+
+	it("reads a group's at its host's origin, only a host this site asks", async () => {
+		const hosts = personSpaces(ALICE);
+		expect(await hosts.repoHost(GROUP)).toBe('https://b.example');
+		await expect(hosts.repoHost('did:plc:local')).rejects.toBeInstanceOf(NotAGroupHost);
+		await expect(hosts.repoHost('did:plc:blocked')).rejects.toBeInstanceOf(NotAGroupHost);
+		expect(await hosts.kemKey(GROUP)).toBe('did:key:zKem');
+	});
+
+	it('reads a pinned group at the checked origin, with no lookup that could send it elsewhere', async () => {
+		const hosts = personSpaces(ALICE, { did: GROUP, origin: 'https://b.example' });
+		mocks.pds.mockResolvedValue('https://elsewhere.example');
+		expect(await hosts.repoHost(GROUP)).toBe('https://b.example');
+		expect(mocks.pds).not.toHaveBeenCalled();
 	});
 });

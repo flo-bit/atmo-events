@@ -19,6 +19,15 @@ export interface GroupHostInfo {
 
 const DESCRIBE_SERVER = 'com.atproto.server.describeServer';
 
+/** A server this site asks nothing of as a group host: one `allowedHostOrigin` refuses, or one that
+ *  names no DID of its own. Not an outage, so a page treats it as it would a group it cannot find. */
+export class NotAGroupHost extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'NotAGroupHost';
+	}
+}
+
 /** The path of the page for making a group in bluesky-social/group-host's console, which that host
  *  serves at its own address. It is that host's own path: the spec names no such page. */
 export const NEW_GROUP_PATH = '/new';
@@ -145,24 +154,25 @@ async function describe(origin: string): Promise<GroupHostInfo> {
 	if (!answer.ok) throw answerError(DESCRIBE_SERVER, answer);
 	const { did } = answer.data;
 	if (typeof did !== 'string' || !did.startsWith('did:')) {
-		throw new Error(`${DESCRIBE_SERVER} at ${origin} names no DID`);
+		throw new NotAGroupHost(`${DESCRIBE_SERVER} at ${origin} names no DID`);
 	}
 	const own = groupHostDid(new URL(origin));
 	if (did.toLowerCase() === own.toLowerCase()) return { origin, did: own };
 	if (await namesServiceAt(did, origin)) return { origin, did };
 	const message = `${DESCRIBE_SERVER} at ${origin} names ${did}, which is neither ${own} nor a DID whose document names an #atgrp service there: nothing is asked of it`;
 	console.error(`[groups] ${message}`);
-	throw new Error(message);
+	throw new NotAGroupHost(message);
 }
 
 /** The group host at `origin`, with its checked DID: the did:web of that origin, or a DID whose
  *  document names an `#atgrp` service at that same origin. Kept ten minutes per origin; a failure,
- *  one minute. Throws, with no request made, for an origin `allowedHostOrigin` does not take; and
- *  when the host does not answer as one, or names a DID that is not its own. */
+ *  one minute. Throws `NotAGroupHost`, with no request made, for an origin `allowedHostOrigin` does
+ *  not take, and for a host that names a DID that is not its own; any other error when it does not
+ *  answer as one. */
 export async function groupHostInfo(origin: string): Promise<GroupHostInfo> {
 	const refusal = hostRefusal(origin);
-	if (refusal) throw new Error(`not asked as a group host: ${refusal}`);
-	if (new URL(origin).origin !== origin) throw new Error(`not an origin: ${origin}`);
+	if (refusal) throw new NotAGroupHost(`not asked as a group host: ${refusal}`);
+	if (new URL(origin).origin !== origin) throw new NotAGroupHost(`not an origin: ${origin}`);
 	const kept = described.get(origin);
 	if (kept && kept.until > Date.now()) {
 		if ('failure' in kept) throw kept.failure;

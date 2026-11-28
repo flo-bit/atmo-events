@@ -11,6 +11,7 @@ import { serverOrigin } from './declared';
 import {
 	listDeclaredGroups,
 	listGroupServers,
+	groupHostOrigin,
 	listUpcomingGroups,
 	readGroupLabels,
 	resolveGroup
@@ -170,14 +171,15 @@ export interface OwnGroup {
 }
 
 /** "Your groups": the groups the person is in at this site's group host, by the host's own list,
- *  named as the host shows them to a member. Null when their sign-in cannot ask for it;
- *  `unavailable` when the host did not answer, which the page says. */
+ *  named as the host shows them to a member. Null when their sign-in cannot ask for it, or no
+ *  group host is preferred; `unavailable` when the host did not answer, which the page says. */
 export async function yourGroups(
 	caller: CallerSession
 ): Promise<OwnGroup[] | 'unavailable' | null> {
-	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
+	const origin = groupHostOrigin();
+	if (!origin || !holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
-		const { groups } = await actorGroups(caller);
+		const { groups } = await actorGroups(caller, origin);
 		return groups.map(({ did, handle, displayName }) => ({
 			did,
 			name: displayName ?? handle,

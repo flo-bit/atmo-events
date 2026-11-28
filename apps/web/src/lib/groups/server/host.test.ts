@@ -15,7 +15,10 @@ vi.mock('#lib/atproto/network.js', () => ({
 		assertUrl: () => {}
 	})
 }));
-vi.mock('./host-api', () => ({ groupHostInfo: mocks.groupHostInfo }));
+vi.mock('./host-api', async (importActual) => ({
+	...(await importActual<typeof import('./host-api')>()),
+	groupHostInfo: mocks.groupHostInfo
+}));
 vi.mock('./confirmation', () => ({ withdrawConfirmation: mocks.withdrawConfirmation }));
 
 import {
@@ -27,10 +30,13 @@ import {
 	ownJoinRequest,
 	requestJoin
 } from './host';
+import { forgetGroupHostInfo, NotAGroupHost } from './host-api';
 import { XrpcError } from './xrpc';
 
 const ALICE = 'did:plc:alice';
-const GROUP = 'did:plc:group';
+const GROUP_DID = 'did:plc:group';
+/** A group at the host the site names. */
+const GROUP = { did: GROUP_DID, pds: 'https://host.example' };
 const HOST: GroupHostInfo = {
 	origin: 'https://host.example',
 	did: 'did:web:host.example'
@@ -52,6 +58,8 @@ const refusal = (error: string) => () => Response.json({ error }, { status: 400 
 beforeEach(() => {
 	vi.resetAllMocks();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
+	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+	forgetGroupHostInfo();
 	mocks.groupHostInfo.mockResolvedValue(HOST);
 	mocks.withdrawConfirmation.mockResolvedValue(undefined);
 });
@@ -72,7 +80,7 @@ describe('joining a group', () => {
 		expect(String(url)).toBe('https://host.example/xrpc/org.atgrp.requestJoin');
 		expect(init?.method).toBe('POST');
 		expect(new Headers(init?.headers).get('authorization')).toBe('Bearer service-jwt');
-		expect(JSON.parse(String(init?.body))).toEqual({ group: GROUP });
+		expect(JSON.parse(String(init?.body))).toEqual({ group: GROUP_DID });
 	});
 
 	it('sends the message with a request, which waits for the admins', async () => {
@@ -81,7 +89,7 @@ describe('joining a group', () => {
 		);
 		expect(await requestJoin(caller(), GROUP, 'I knit.')).toBe('pending');
 		expect(JSON.parse(String(mocks.networkFetch.mock.calls[0][1]?.body))).toEqual({
-			group: GROUP,
+			group: GROUP_DID,
 			message: 'I knit.'
 		});
 	});
@@ -147,7 +155,7 @@ describe('leaving a group', () => {
 		});
 		const person = caller();
 		await leaveGroup(person, GROUP);
-		expect(mocks.withdrawConfirmation).toHaveBeenCalledWith(person, GROUP);
+		expect(mocks.withdrawConfirmation).toHaveBeenCalledWith(person, GROUP_DID);
 		expect(order).toEqual(['/xrpc/org.atgrp.leaveGroup', 'confirmation']);
 		expect(person.handle.mock.calls[0][0]).toContain('lxm=org.atgrp.leaveGroup');
 	});
@@ -197,16 +205,16 @@ describe("the person's groups", () => {
 				? Response.json({ groups: [{ did: 'did:plc:two', handle: 'two.groups.example' }] })
 				: Response.json({
 						groups: [
-							{ did: GROUP, handle: 'knit.groups.example', displayName: 'Knitters' },
+							{ did: GROUP_DID, handle: 'knit.groups.example', displayName: 'Knitters' },
 							{ handle: 'no-did.groups.example' }
 						],
-						cursor: GROUP
+						cursor: GROUP_DID
 					})
 		);
 		const person = caller();
-		expect(await actorGroups(person)).toEqual({
+		expect(await actorGroups(person, HOST.origin)).toEqual({
 			groups: [
-				{ did: GROUP, handle: 'knit.groups.example', displayName: 'Knitters' },
+				{ did: GROUP_DID, handle: 'knit.groups.example', displayName: 'Knitters' },
 				{ did: 'did:plc:two', handle: 'two.groups.example', displayName: null }
 			],
 			cutOff: false
@@ -219,8 +227,9 @@ describe("the person's groups", () => {
 		expect(init?.method).toBe('GET');
 		expect(new Headers(init?.headers).get('authorization')).toBe('Bearer service-jwt');
 		expect(new URL(String(mocks.networkFetch.mock.calls[1][0])).searchParams.get('cursor')).toBe(
-			GROUP
+			GROUP_DID
 		);
+		expect(mocks.groupHostInfo).toHaveBeenCalledWith(HOST.origin);
 	});
 
 	it('says so when it stopped with more pages left, and not when the last page it read was the end', async () => {
@@ -231,7 +240,7 @@ describe("the person's groups", () => {
 				cursor: `c${pages}`
 			})
 		);
-		const cut = await actorGroups(caller());
+		const cut = await actorGroups(caller(), HOST.origin);
 		expect(cut.groups).toHaveLength(5);
 		expect(cut.cutOff).toBe(true);
 
@@ -243,7 +252,7 @@ describe("the person's groups", () => {
 					: { groups: [{ did: `did:plc:g${pages}`, handle: 'g.example' }] }
 			)
 		);
-		const whole = await actorGroups(caller());
+		const whole = await actorGroups(caller(), HOST.origin);
 		expect(whole.groups).toHaveLength(5);
 		expect(whole.cutOff).toBe(false);
 	});
@@ -257,7 +266,7 @@ describe("the person's groups", () => {
 				cursor: 'same'
 			})
 		);
-		const listed = await actorGroups(caller());
+		const listed = await actorGroups(caller(), HOST.origin);
 		expect(listed.groups).toHaveLength(2);
 		expect(listed.cutOff).toBe(true);
 	});
@@ -267,11 +276,83 @@ describe("the person's groups", () => {
 			Response.json(
 				url.searchParams.get('cursor')
 					? { groups: [], cursor: 'c2' }
-					: { groups: [{ did: GROUP, handle: 'knit.groups.example' }], cursor: 'c1' }
+					: { groups: [{ did: GROUP_DID, handle: 'knit.groups.example' }], cursor: 'c1' }
 			)
 		);
-		const listed = await actorGroups(caller());
+		const listed = await actorGroups(caller(), HOST.origin);
 		expect(listed.groups).toHaveLength(1);
 		expect(listed.cutOff).toBe(true);
+	});
+});
+
+describe("each group's own host", () => {
+	const B = { did: 'did:plc:knitb', pds: 'https://b.example/' };
+	const B_HOST: GroupHostInfo = { origin: 'https://b.example', did: 'did:plc:hostb' };
+
+	it("goes to the host the group's DID document names, signed for that host's checked DID", async () => {
+		mocks.groupHostInfo.mockResolvedValue(B_HOST);
+		const person = caller();
+		hostAnswers(() => Response.json({ status: 'admitted' }));
+		expect(await requestJoin(person, B, null)).toBe('joined');
+		hostAnswers(() => Response.json({}));
+		await cancelJoinRequest(person, B);
+		await leaveGroup(person, B);
+		hostAnswers(() => Response.json({ request: null }));
+		expect(await ownJoinRequest(person, B)).toBe(false);
+
+		expect(mocks.groupHostInfo.mock.calls.every(([origin]) => origin === B_HOST.origin)).toBe(true);
+		for (const [path] of person.handle.mock.calls) {
+			expect(new URLSearchParams(String(path).split('?')[1]).get('aud')).toBe('did:plc:hostb');
+		}
+		const sentTo = mocks.networkFetch.mock.calls.map(([url]) => new URL(String(url)).origin);
+		expect(sentTo).toHaveLength(4);
+		expect(new Set(sentTo)).toEqual(new Set([B_HOST.origin]));
+	});
+
+	it.each([
+		['blocked', { GROUP_HOSTS_BLOCKED: 'b.example' }, 'https://b.example'],
+		['plain http', {}, 'http://b.example'],
+		['an IP address', {}, 'https://10.0.0.5'],
+		['localhost', {}, 'https://localhost'],
+		['not an address', {}, 'nowhere']
+	])('refuses a group whose host is %s, before any request', async (_why, settings, pds) => {
+		Object.assign(env, settings);
+		const person = caller();
+		await expect(requestJoin(person, { did: B.did, pds }, null)).rejects.toBeInstanceOf(
+			NotAGroupHost
+		);
+		await expect(leaveGroup(person, { did: B.did, pds })).rejects.toBeInstanceOf(NotAGroupHost);
+		expect(mocks.groupHostInfo).not.toHaveBeenCalled();
+		expect(person.handle).not.toHaveBeenCalled();
+		expect(mocks.networkFetch).not.toHaveBeenCalled();
+	});
+
+	it('asks for no pass at all for a host whose DID fails the check', async () => {
+		const actual = await vi.importActual<typeof import('./host-api')>('./host-api');
+		mocks.groupHostInfo.mockImplementation(actual.groupHostInfo);
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		// It names a DID that is not its own: not the did:web of its origin, nor one whose
+		// document could name it.
+		hostAnswers(() => Response.json({ did: 'did:key:z6MkHost' }));
+		const person = caller();
+		await expect(requestJoin(person, B, null)).rejects.toBeInstanceOf(NotAGroupHost);
+		expect(person.handle).not.toHaveBeenCalled();
+		expect(mocks.networkFetch.mock.calls.map(([url]) => String(url))).toEqual([
+			'https://b.example/xrpc/com.atproto.server.describeServer'
+		]);
+	});
+
+	it('asks for no pass for a host that does not answer', async () => {
+		mocks.groupHostInfo.mockRejectedValue(new TypeError('fetch failed'));
+		const person = caller();
+		await expect(requestJoin(person, B, null)).rejects.toThrow('fetch failed');
+		expect(person.handle).not.toHaveBeenCalled();
+	});
+
+	it('throws a refusal it has no words for as the XRPC error it is', async () => {
+		hostAnswers(() => Response.json({ error: 'MembersFull' }, { status: 400 }));
+		await expect(requestJoin(caller(), GROUP, null)).rejects.toEqual(
+			new XrpcError('org.atgrp.requestJoin', 400, 'MembersFull')
+		);
 	});
 });

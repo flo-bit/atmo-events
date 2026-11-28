@@ -22,7 +22,8 @@ import {
 	forgetGroupHostInfo,
 	groupHostInfo,
 	HOST_INFO_ORIGINS_KEPT,
-	newGroupUrl
+	newGroupUrl,
+	NotAGroupHost
 } from './host-api';
 
 const HOST = 'https://host.example';
@@ -129,6 +130,7 @@ describe('a group host, as it describes itself', () => {
 		if (doc) mocks.resolveDid.mockResolvedValue(doc);
 		else mocks.resolveDid.mockRejectedValue(new Error('not found'));
 		await expect(groupHostInfo('https://other.example')).rejects.toThrow(did);
+		await expect(groupHostInfo('https://other.example')).rejects.toBeInstanceOf(NotAGroupHost);
 		expect(String(logged.mock.calls[0]?.[0])).toContain(did);
 	});
 
@@ -158,6 +160,8 @@ describe('a group host, as it describes itself', () => {
 			'com.atproto.server.describeServer failed: 502'
 		);
 		await expect(groupHostInfo(HOST)).rejects.toThrow('502');
+		// Down, not a server that is no group host.
+		await expect(groupHostInfo(HOST)).rejects.not.toBeInstanceOf(NotAGroupHost);
 		expect(mocks.networkFetch).toHaveBeenCalledOnce();
 		described({ did: 'did:web:host.example' });
 		vi.advanceTimersByTime(61_000);
@@ -235,7 +239,7 @@ describe('which hosts are asked at all', () => {
 		['no address', 'not a url']
 	])('refuses %s, before any request', async (_why, address) => {
 		expect(allowedHostOrigin(address)).toBeNull();
-		await expect(groupHostInfo(address)).rejects.toThrow();
+		await expect(groupHostInfo(address)).rejects.toBeInstanceOf(NotAGroupHost);
 		expect(mocks.networkFetch).not.toHaveBeenCalled();
 		expect(mocks.resolveDid).not.toHaveBeenCalled();
 	});

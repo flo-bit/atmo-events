@@ -44,7 +44,6 @@ vi.mock('@svelte-atproto/oauth/network', () => ({
 }));
 
 import {
-	atGroupHost,
 	forgetHeldAtGroupHost,
 	heldAtGroupHost,
 	homeFor,
@@ -135,16 +134,6 @@ describe('linkStillAtHost', () => {
 		vi.mocked(unreadable.getTokenInfo).mockRejectedValue(new Error('gone'));
 		expect(await linkStillAtHost(unreadable, { pds: HOST })).toBeNull();
 		expect(mocks.networkFetch).not.toHaveBeenCalled();
-	});
-});
-
-describe('atGroupHost', () => {
-	it('is true only for a PDS at the configured host', () => {
-		expect(atGroupHost({ pds: 'https://host.example' })).toBe(true);
-		expect(atGroupHost({ pds: 'https://elsewhere.example' })).toBe(false);
-		expect(atGroupHost({ pds: 'not a url' })).toBe(false);
-		Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-		expect(atGroupHost({ pds: 'https://host.example' })).toBe(false);
 	});
 });
 

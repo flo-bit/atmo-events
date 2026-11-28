@@ -66,17 +66,6 @@ export function groupHostOrigin(): string | null {
 	return groupHostUrl()?.origin ?? null;
 }
 
-/** Whether the group's PDS is the group host this site names. Joining is offered only there. */
-export function atGroupHost(group: Pick<ResolvedGroup, 'pds'>): boolean {
-	const origin = groupHostOrigin();
-	if (origin === null) return false;
-	try {
-		return new URL(group.pds).origin === origin;
-	} catch {
-		return false;
-	}
-}
-
 type LinkSession = Pick<OAuthSession, 'getTokenInfo'>;
 
 /** The host a link was approved at: the origin its token is for (`aud`), kept with the session, so

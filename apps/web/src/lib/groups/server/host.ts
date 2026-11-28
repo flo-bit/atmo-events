@@ -1,6 +1,8 @@
-// A person's own acts at the group host: join, cancel a request, leave, the list of their groups,
-// and their own request read back. Each goes to the host as the person, by service auth their PDS signs for the host's DID
-// and the exact method. The host decides every one: there is no check here it does not also make.
+// A person's own acts at a group's host: join, cancel a request, leave, the list of their groups,
+// and their own request read back. Each goes to the group's own host, the PDS its DID document
+// names, as the person, by service auth their PDS signs for that host's checked DID and the exact
+// method. A host this site does not ask, or whose DID is not its own, is refused before any pass is
+// asked for. The host decides every act: there is no check here it does not also make.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
 import {
@@ -11,8 +13,8 @@ import {
 	REQUEST_JOIN_NSID
 } from '../scopes';
 import { withdrawConfirmation } from './confirmation';
-import { groupHostUrl } from './enabled';
-import { groupHostInfo } from './host-api';
+import type { ResolvedGroup } from './group';
+import { allowedHostOrigin, groupHostInfo, NotAGroupHost, type GroupHostInfo } from './host-api';
 import { ANSWER_LIMIT_BYTES, answerError, readXrpc, XrpcError } from './xrpc';
 
 const GET_SERVICE_AUTH = 'com.atproto.server.getServiceAuth';
@@ -53,16 +55,26 @@ const REFUSALS: Record<string, GroupActionRefusal> = {
 
 type HostRequest = { body: Record<string, unknown> } | { query: Record<string, string> };
 
-/** Calls `nsid` at the group host as the person. A refusal the person can act on throws
- *  `GroupActionRefused`; any other failure an `XrpcError`. */
+/** A group as its DID document names its host. */
+export type GroupAt = Pick<ResolvedGroup, 'did' | 'pds'>;
+
+/** The group's own host, checked: `NotAGroupHost`, with no request made, for one this site does not
+ *  ask, and for one whose DID is not its own. */
+async function hostOf(group: GroupAt): Promise<GroupHostInfo> {
+	const origin = allowedHostOrigin(group.pds);
+	if (!origin) throw new NotAGroupHost(`${group.did}'s host is not one this site asks`);
+	return groupHostInfo(origin);
+}
+
+/** Calls `nsid` at the group host `host` as the person: the pass is for its checked DID, and the
+ *  call goes to its origin alone. A refusal the person can act on throws `GroupActionRefused`; any
+ *  other failure an `XrpcError`. */
 async function asPerson(
 	caller: CallerSession,
+	host: GroupHostInfo,
 	nsid: string,
 	request: HostRequest
 ): Promise<Record<string, unknown>> {
-	const origin = groupHostUrl()?.origin;
-	if (!origin) throw new Error('no group host is set');
-	const host = await groupHostInfo(origin);
 	const auth = await caller
 		.handle(`/xrpc/${GET_SERVICE_AUTH}?${new URLSearchParams({ aud: host.did, lxm: nsid })}`, {
 			method: 'GET'
@@ -106,11 +118,11 @@ export type JoinOutcome = 'joined' | 'pending';
  *  The confirmation is the caller's to write (../members.remote.ts). */
 export async function requestJoin(
 	caller: CallerSession,
-	groupDid: string,
+	group: GroupAt,
 	message: string | null
 ): Promise<JoinOutcome> {
-	const answer = await asPerson(caller, REQUEST_JOIN_NSID, {
-		body: { group: groupDid, ...(message ? { message } : {}) }
+	const answer = await asPerson(caller, await hostOf(group), REQUEST_JOIN_NSID, {
+		body: { group: group.did, ...(message ? { message } : {}) }
 	});
 	if (answer.status === 'admitted') return 'joined';
 	if (answer.status === 'pending') return 'pending';
@@ -122,10 +134,11 @@ export async function requestJoin(
  *  elsewhere: the caller looks into which. */
 export async function cancelJoinRequest(
 	caller: CallerSession,
-	groupDid: string
+	group: GroupAt
 ): Promise<'cancelled' | 'not-waiting'> {
+	const host = await hostOf(group);
 	try {
-		await asPerson(caller, CANCEL_JOIN_REQUEST_NSID, { body: { group: groupDid } });
+		await asPerson(caller, host, CANCEL_JOIN_REQUEST_NSID, { body: { group: group.did } });
 		return 'cancelled';
 	} catch (e) {
 		if (e instanceof XrpcError && e.error === 'JoinRequestNotFound') return 'not-waiting';
@@ -136,8 +149,10 @@ export async function cancelJoinRequest(
 /** Whether the person's own request to join still waits, by the host's own
  *  `org.atgrp.internal.getJoinRequest`. The host answers with none once its admins decided it,
  *  either way, or it was withdrawn, and never says which. */
-export async function ownJoinRequest(caller: CallerSession, groupDid: string): Promise<boolean> {
-	const answer = await asPerson(caller, JOIN_REQUEST_NSID, { query: { group: groupDid } });
+export async function ownJoinRequest(caller: CallerSession, group: GroupAt): Promise<boolean> {
+	const answer = await asPerson(caller, await hostOf(group), JOIN_REQUEST_NSID, {
+		query: { group: group.did }
+	});
 	return answer.request !== undefined && answer.request !== null;
 }
 
@@ -145,13 +160,14 @@ export async function ownJoinRequest(caller: CallerSession, groupDid: string): P
  *  once the host has taken the leave, so a leave it refuses, such as the last admin's, or one that
  *  fails, leaves them a member who is still confirmed. Not a member already (the host's own
  *  `NotAMember`) is what they asked for, and their confirmation goes as well. */
-export async function leaveGroup(caller: CallerSession, groupDid: string): Promise<void> {
+export async function leaveGroup(caller: CallerSession, group: GroupAt): Promise<void> {
+	const host = await hostOf(group);
 	try {
-		await asPerson(caller, LEAVE_GROUP_NSID, { body: { group: groupDid } });
+		await asPerson(caller, host, LEAVE_GROUP_NSID, { body: { group: group.did } });
 	} catch (e) {
 		if (!(e instanceof XrpcError && e.error === 'NotAMember')) throw e;
 	}
-	await withdrawConfirmation(caller, groupDid);
+	await withdrawConfirmation(caller, group.did);
 }
 
 export interface ActorGroup {
@@ -171,14 +187,15 @@ export interface ActorGroups {
 	cutOff: boolean;
 }
 
-/** The groups the person is in at the group host. The spec has no way to list them, so this is the
- *  host's own `org.atgrp.internal.getActorGroups`, and the one place that calls it. */
-export async function actorGroups(caller: CallerSession): Promise<ActorGroups> {
+/** The groups the person is in at the group host at `origin`. The spec has no way to list them, so
+ *  this is the host's own `org.atgrp.internal.getActorGroups`, and the one place that calls it. */
+export async function actorGroups(caller: CallerSession, origin: string): Promise<ActorGroups> {
+	const host = await groupHostInfo(origin);
 	const groups: ActorGroup[] = [];
 	let cursor: string | undefined;
 	let cutOff = false;
 	for (let page = 0; page < MAX_ACTOR_GROUP_PAGES; page++) {
-		const answer = await asPerson(caller, ACTOR_GROUPS_NSID, {
+		const answer = await asPerson(caller, host, ACTOR_GROUPS_NSID, {
 			query: { actor: caller.did, limit: String(ACTOR_GROUPS_LIMIT), ...(cursor ? { cursor } : {}) }
 		});
 		const listed = Array.isArray(answer.groups) ? answer.groups : [];

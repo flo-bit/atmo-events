@@ -14,7 +14,8 @@ vi.mock('./group', () => ({
 	listGroupServers: mocks.listGroupServers,
 	listDeclaredGroups: mocks.listDeclaredGroups,
 	readGroupLabels: mocks.readGroupLabels,
-	resolveGroup: mocks.resolveGroup
+	resolveGroup: mocks.resolveGroup,
+	groupHostOrigin: () => 'https://host.example'
 }));
 vi.mock('./host', () => ({ actorGroups: mocks.actorGroups }));
 vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));

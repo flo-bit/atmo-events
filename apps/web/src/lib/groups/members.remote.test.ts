@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import { memoryKV } from './server/__fixtures__/kv';
 import { GroupActionRefused, OwnServerFailed } from './server/host';
+import { NotAGroupHost } from './server/host-api';
+import { XrpcError } from './server/xrpc';
 
 const mocks = vi.hoisted(() => ({
 	getRequestEvent: vi.fn(),
@@ -19,10 +21,7 @@ const mocks = vi.hoisted(() => ({
 	isMemberAsPerson: vi.fn(),
 	resolveGroup: vi.fn()
 }));
-vi.mock('./server/group', () => ({
-	resolveGroup: mocks.resolveGroup,
-	atGroupHost: ({ pds }: { pds: string }) => pds === 'https://host.example'
-}));
+vi.mock('./server/group', () => ({ resolveGroup: mocks.resolveGroup }));
 vi.mock('./server/confirmation', () => ({
 	confirmMembership: mocks.confirmMembership,
 	confirmAdmitted: mocks.confirmAdmitted,
@@ -59,14 +58,16 @@ import { cancelJoin, confirmMember, joinGroup, leave } from './members.remote';
 const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
 const caller = { did: ALICE, scope: 'atproto', handle: vi.fn() };
+const AT_HOST = { did: GROUP, handle: null, pds: 'https://host.example' };
 
 beforeEach(() => {
 	vi.resetAllMocks();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
+	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.getRequestEvent.mockReturnValue({ locals: { did: ALICE, session: {} } });
 	mocks.callerSession.mockResolvedValue(caller);
 	mocks.rememberJoinRequest.mockResolvedValue(undefined);
-	mocks.resolveGroup.mockResolvedValue({ did: GROUP, handle: null, pds: 'https://host.example' });
+	mocks.resolveGroup.mockResolvedValue(AT_HOST);
 });
 
 describe("a person's own membership", () => {
@@ -75,19 +76,19 @@ describe("a person's own membership", () => {
 		expect(await joinGroup({ groupDid: GROUP, message: '  I knit.  ' })).toEqual({
 			outcome: 'pending'
 		});
-		expect(mocks.requestJoin).toHaveBeenCalledWith(caller, GROUP, 'I knit.');
+		expect(mocks.requestJoin).toHaveBeenCalledWith(caller, AT_HOST, 'I knit.');
 
 		mocks.requestJoin.mockResolvedValue('joined');
 		expect(await joinGroup({ groupDid: GROUP, message: '   ' })).toEqual({ outcome: 'joined' });
-		expect(mocks.requestJoin).toHaveBeenLastCalledWith(caller, GROUP, null);
+		expect(mocks.requestJoin).toHaveBeenLastCalledWith(caller, AT_HOST, null);
 	});
 
 	it('cancels a request and leaves, as the person, forgetting any request made here', async () => {
 		mocks.cancelJoinRequest.mockResolvedValue('cancelled');
 		expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome: 'cancelled' });
-		expect(mocks.cancelJoinRequest).toHaveBeenCalledWith(caller, GROUP);
+		expect(mocks.cancelJoinRequest).toHaveBeenCalledWith(caller, AT_HOST);
 		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true });
-		expect(mocks.leaveGroup).toHaveBeenCalledWith(caller, GROUP);
+		expect(mocks.leaveGroup).toHaveBeenCalledWith(caller, AT_HOST);
 		expect(mocks.forgetCancelledRequest).toHaveBeenCalledWith(ALICE, GROUP);
 		expect(mocks.forgetJoinRequest).toHaveBeenCalledTimes(1);
 		expect(mocks.forgetJoinRequest).toHaveBeenCalledWith(ALICE, GROUP);
@@ -184,37 +185,72 @@ describe("a person's own membership", () => {
 		expect(mocks.writeConfirmation).not.toHaveBeenCalled();
 	});
 
-	it('does nothing in a group at another host, its confirmation included: the same 404', async () => {
-		mocks.resolveGroup.mockResolvedValue({
-			did: GROUP,
-			handle: null,
-			pds: 'https://elsewhere.example'
+	it("acts in a group at another group host, at that group's own host", async () => {
+		const atB = { did: GROUP, handle: null, pds: 'https://b.example' };
+		mocks.resolveGroup.mockResolvedValue(atB);
+		mocks.requestJoin.mockResolvedValue('pending');
+		expect(await joinGroup({ groupDid: GROUP })).toEqual({ outcome: 'pending' });
+		expect(mocks.requestJoin).toHaveBeenCalledWith(caller, atB, null);
+		await leave({ groupDid: GROUP });
+		expect(mocks.leaveGroup).toHaveBeenCalledWith(caller, atB);
+	});
+
+	it.each([
+		['is blocked', { GROUP_HOSTS_BLOCKED: 'https://b.example' }, 'https://b.example'],
+		['is not https', {}, 'http://b.example'],
+		['is an IP address', {}, 'https://192.168.1.4']
+	])(
+		'does nothing in a group whose host %s, its confirmation included: the same 404',
+		async (_why, settings, pds) => {
+			Object.assign(env, settings);
+			mocks.resolveGroup.mockResolvedValue({ did: GROUP, handle: null, pds });
+			for (const act of [
+				() => joinGroup({ groupDid: GROUP }),
+				() => cancelJoin({ groupDid: GROUP }),
+				() => leave({ groupDid: GROUP }),
+				() => confirmMember({ groupDid: GROUP })
+			]) {
+				await expect(act()).rejects.toMatchObject({
+					status: 404,
+					body: { message: 'Group not found' }
+				});
+			}
+			mocks.resolveGroup.mockResolvedValue(null);
+			await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({ status: 404 });
+			for (const touched of [
+				mocks.requestJoin,
+				mocks.cancelJoinRequest,
+				mocks.leaveGroup,
+				mocks.isMemberAsPerson,
+				mocks.writeConfirmation,
+				mocks.confirmMembership,
+				mocks.forgetJoinRequest,
+				mocks.forgetCancelledRequest,
+				mocks.rememberJoinRequest
+			]) {
+				expect(touched).not.toHaveBeenCalled();
+			}
+		}
+	);
+
+	it('answers a server that is no group host, or names a DID not its own, as a group not found', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.requestJoin.mockRejectedValue(new NotAGroupHost('names did:web:other.example'));
+		await expect(joinGroup({ groupDid: GROUP })).rejects.toMatchObject({
+			status: 404,
+			body: { message: 'Group not found' }
 		});
-		for (const act of [
-			() => joinGroup({ groupDid: GROUP }),
-			() => cancelJoin({ groupDid: GROUP }),
-			() => leave({ groupDid: GROUP }),
-			() => confirmMember({ groupDid: GROUP })
-		]) {
-			await expect(act()).rejects.toMatchObject({
-				status: 404,
-				body: { message: 'Group not found' }
-			});
-		}
-		mocks.resolveGroup.mockResolvedValue(null);
-		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({ status: 404 });
-		for (const touched of [
-			mocks.requestJoin,
-			mocks.cancelJoinRequest,
-			mocks.leaveGroup,
-			mocks.writeConfirmation,
-			mocks.confirmMembership,
-			mocks.forgetJoinRequest,
-			mocks.forgetCancelledRequest,
-			mocks.rememberJoinRequest
-		]) {
-			expect(touched).not.toHaveBeenCalled();
-		}
+		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
+	});
+
+	it('says plainly that the host refused, for a refusal it has no words for', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.leaveGroup.mockRejectedValue(new XrpcError('org.atgrp.leaveGroup', 400, 'MembersOnly'));
+		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({
+			status: 409,
+			body: { message: "The group's host refused, so nothing changed." }
+		});
+		expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
 	});
 
 	it('says a sign-in that cannot write the confirmation needs the permission', async () => {

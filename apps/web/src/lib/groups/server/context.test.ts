@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 	syncDeclarationIndex: vi.fn(),
 	readCachedProfiles: vi.fn(),
 	storeCachedProfile: vi.fn(),
-	atGroupHost: vi.fn(),
+	personReader: vi.fn(),
 	groupSession: vi.fn(),
 	groupSignInAvailable: vi.fn(),
 	hasGroupSession: vi.fn(),
@@ -37,8 +37,7 @@ vi.mock('./group', async (actual) => ({
 	repoHasDeclaration: mocks.repoHasDeclaration,
 	syncDeclarationIndex: mocks.syncDeclarationIndex,
 	readCachedProfiles: mocks.readCachedProfiles,
-	storeCachedProfile: mocks.storeCachedProfile,
-	atGroupHost: mocks.atGroupHost
+	storeCachedProfile: mocks.storeCachedProfile
 }));
 vi.mock('./sign-in', () => ({
 	groupSession: mocks.groupSession,
@@ -49,7 +48,7 @@ vi.mock('./sign-in', () => ({
 }));
 vi.mock('./person', async (actual) => ({
 	isPermissionRefusal: (await actual<typeof import('./person')>()).isPermissionRefusal,
-	personReader: () => ({}),
+	personReader: mocks.personReader,
 	readMetaAsPerson: mocks.readMetaAsPerson,
 	isMemberAsPerson: mocks.isMemberAsPerson
 }));
@@ -106,7 +105,7 @@ beforeEach(() => {
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
 	mocks.groupSession.mockResolvedValue(null);
 	mocks.groupSignInAvailable.mockReturnValue(true);
-	mocks.atGroupHost.mockReturnValue(true);
+	mocks.personReader.mockReturnValue({});
 });
 
 describe('groupView for a visitor', () => {
@@ -142,7 +141,6 @@ describe('groupView for a visitor', () => {
 			relink: false,
 			hasLink: false,
 			moved: false,
-			atHost: true,
 			canAct: true
 		});
 	});
@@ -573,9 +571,6 @@ describe('a link to a group at another group host', () => {
 	const OTHER = 'https://other.example';
 
 	beforeEach(() => {
-		mocks.atGroupHost.mockImplementation(
-			({ pds }: { pds: string }) => pds === 'https://host.example'
-		);
 		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: OTHER });
 		mocks.groupSession.mockResolvedValue(linkedSession(ADMIN_SCOPE, `${OTHER}/`));
 		mocks.readGroupMeta.mockResolvedValue(meta);
@@ -588,9 +583,7 @@ describe('a link to a group at another group host', () => {
 			name: 'Knitters',
 			linked: { meta: { public: true }, can: { post: true } },
 			moved: false,
-			canAct: true,
-			// Joining there is not offered yet.
-			atHost: false
+			canAct: true
 		});
 		const [, did, hosts] = mocks.readGroupMeta.mock.calls[0];
 		expect(did).toBe(GROUP);
@@ -624,10 +617,7 @@ describe('a link to a group at another group host', () => {
 });
 
 describe('a link to a group no longer at the group host', () => {
-	const atHost = ({ pds }: { pds: string }) => pds === 'https://host.example';
-
 	beforeEach(() => {
-		mocks.atGroupHost.mockImplementation(atHost);
 		mocks.isDeclared.mockResolvedValue(true);
 		mocks.readGroupMeta.mockResolvedValue(meta);
 		mocks.repoHasDeclaration.mockResolvedValue(true);
@@ -641,7 +631,6 @@ describe('a link to a group no longer at the group host', () => {
 			relink: false,
 			hasLink: true,
 			moved: true,
-			atHost: false,
 			canAct: true
 		});
 		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
@@ -834,7 +823,7 @@ describe('groupView for a person with their own group permissions', () => {
 				requested: true,
 				requestGone: false
 			});
-			expect(mocks.ownJoinRequest).toHaveBeenCalledWith(expect.anything(), GROUP);
+			expect(mocks.ownJoinRequest).toHaveBeenCalledWith(expect.anything(), resolved);
 			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
 		});
 
@@ -1047,17 +1036,57 @@ describe('groupView for a person with their own group permissions', () => {
 		expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
 	});
 
-	it("reads and asks nothing as the person for a group not at this site's host, nor for another's session", async () => {
+	it("reads a group at another group host with their own sign-in, at that host's origin", async () => {
 		mocks.isDeclared.mockResolvedValue(true);
-		mocks.atGroupHost.mockReturnValue(false);
-		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-			personal: null,
+		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: 'https://b.example/' });
+		const caller = person();
+		expect(await groupView(GROUP, ALICE, caller)).toMatchObject({
+			name: 'Knitters',
+			personal: { public: true },
+			member: false,
+			canAct: true,
 			askAccess: false
 		});
-		// Even a sign-in without the group permissions is asked for none of them there.
-		expect(await groupView(GROUP, ALICE, person('atproto'))).toMatchObject({ askAccess: false });
-		mocks.atGroupHost.mockReturnValue(true);
-		expect(await groupView(GROUP, 'did:plc:bob', person())).toMatchObject({ personal: null });
-		expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
+		expect(mocks.personReader).toHaveBeenCalledWith(caller, {
+			did: GROUP,
+			origin: 'https://b.example'
+		});
+		// A sign-in without the group permissions is asked for them there too.
+		expect(await groupView(GROUP, ALICE, person('atproto'))).toMatchObject({ askAccess: true });
 	});
+
+	it("settles an unclear answer by the person's list at the group's own host", async () => {
+		mocks.isDeclared.mockResolvedValue(false);
+		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: 'https://b.example' });
+		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+		mocks.actorGroups.mockResolvedValue({ groups: [], cutOff: false });
+		const caller = person();
+		await expect(groupView(GROUP, ALICE, caller)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.actorGroups).toHaveBeenCalledWith(caller, 'https://b.example');
+	});
+
+	it.each([
+		['is blocked', { GROUP_HOSTS_BLOCKED: 'https://b.example' }, 'https://b.example'],
+		['is not https', {}, 'http://b.example'],
+		['is at an IP address', {}, 'https://10.1.2.3']
+	])(
+		"reads and asks nothing as the person for a group whose host %s, nor for another's session",
+		async (_why, settings, pds) => {
+			Object.assign(env, settings);
+			mocks.isDeclared.mockResolvedValue(true);
+			mocks.resolveGroup.mockResolvedValue({ ...resolved, pds });
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				personal: null,
+				canAct: false,
+				askAccess: false
+			});
+			// Even a sign-in without the group permissions is asked for none of them there.
+			expect(await groupView(GROUP, ALICE, person('atproto'))).toMatchObject({ askAccess: false });
+			mocks.resolveGroup.mockResolvedValue(resolved);
+			expect(await groupView(GROUP, 'did:plc:bob', person())).toMatchObject({ personal: null });
+			expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
+			expect(mocks.personReader).not.toHaveBeenCalled();
+			expect(mocks.actorGroups).not.toHaveBeenCalled();
+		}
+	);
 });
