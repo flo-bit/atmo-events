@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
 import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { memoryKV, type MemoryKV } from './__fixtures__/kv';
+import { clearRoleDropNote } from './role-note';
 import { XrpcError } from './xrpc';
 
 const mocks = vi.hoisted(() => ({
@@ -16,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 	groupSession: vi.fn(),
 	groupSignInAvailable: vi.fn(),
 	hasGroupSession: vi.fn(),
-	postRefused: vi.fn()
+	unlinkGroup: vi.fn()
 }));
 vi.mock('./group', () => ({
 	resolveGroup: mocks.resolveGroup,
@@ -33,7 +35,7 @@ vi.mock('./sign-in', () => ({
 	groupHandle: () => vi.fn(),
 	groupSignInAvailable: mocks.groupSignInAvailable,
 	hasGroupSession: mocks.hasGroupSession,
-	postRefused: mocks.postRefused
+	unlinkGroup: mocks.unlinkGroup
 }));
 import {
 	GROUP_NOT_FOUND,
@@ -62,10 +64,17 @@ const linkedSession = (scope = ADMIN_SCOPE, aud = 'https://host.example') => ({
 });
 const resolved = { did: GROUP, handle: 'knit.example', pds: 'https://host.example' };
 const meta = { profile: { name: 'Knitters', description: 'Yarn' }, public: true };
+const BOB = 'did:plc:bob';
+/** The group's page, or the groups list, says why; the note is what makes it say so again. */
+const NOTE = `group:role-dropped:${ALICE}/${GROUP}`;
+const TO_LIST = `/groups?link=no-posting&group=${encodeURIComponent(GROUP)}`;
+
+let sessions: MemoryKV;
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
+	sessions = memoryKV();
+	Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_SESSIONS: sessions });
 	mocks.resolveGroup.mockResolvedValue(resolved);
 	mocks.readCachedProfiles.mockResolvedValue(new Map());
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
@@ -202,25 +211,19 @@ describe('groupView for someone who linked the group', () => {
 		expect(mocks.syncDeclarationIndex).toHaveBeenCalledWith(GROUP, false);
 	});
 
-	it("offers only what the session's granted scope allows", async () => {
+	it("drops a link whose granted scope doesn't let it post, and shows the group without it", async () => {
 		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
 		mocks.readGroupMeta.mockResolvedValue(meta);
-		mocks.repoHasDeclaration.mockResolvedValue(false);
-		const view = await groupView(GROUP, ALICE);
-		expect(view.linked).toMatchObject({
-			can: { post: false }
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.isDeclared.mockResolvedValue(true);
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			linked: null,
+			relink: false,
+			hasLink: false,
+			roleRefused: true
 		});
-		expect(view.relink).toBe(false);
-	});
-
-	it('stops offering posting once the host refused a post for the role, and asks no approval for it', async () => {
-		mocks.readGroupMeta.mockResolvedValue(meta);
-		mocks.repoHasDeclaration.mockResolvedValue(false);
-		mocks.postRefused.mockResolvedValue(true);
-		expect((await groupView(GROUP, ALICE)).linked).toMatchObject({
-			can: { post: false }
-		});
-		expect(mocks.postRefused).toHaveBeenCalledWith(GROUP, ALICE);
+		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
+		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
 	});
 
 	it('asks to link again when the session cannot say what it was granted', async () => {
@@ -316,39 +319,79 @@ describe('groupView for someone who linked the group', () => {
 		});
 	});
 
+	const GET_RECORD = 'com.atproto.space.getRecord';
 	it.each([
-		// Each name a refusal takes is read in xrpc.test.ts; one of each kind here.
-		['the PDS', new XrpcError('com.atproto.space.getRecord', 403, 'ScopeMissingError')],
+		['the PDS', new XrpcError(GET_RECORD, 403, 'ScopeMissingError')],
+		['the PDS', new XrpcError(GET_RECORD, 403, 'ScopeMissing')],
+		['the PDS', new XrpcError(GET_RECORD, 403, 'NotAuthorized')],
+		['the PDS', new XrpcError(GET_RECORD, 403, 'Forbidden')],
 		['the space', new SpaceAccessDenied(META, '403 ScopeMissing')],
-		// The credential it bought, refused at the read: not the session, so linking again won't help.
-		['the space', new XrpcError('com.atproto.space.getRecord', 401, 'CredentialRevoked')]
+		['the space', new SpaceAccessDenied(META, '403 ScopeMissingError')],
+		['the space', new SpaceAccessDenied(META, '403 NotAuthorized')],
+		['the space', new SpaceAccessDenied(META, '403 AccountNotAuthorized')],
+		// The credential it bought, revoked once the person's role no longer reads the space.
+		['the space', new XrpcError(GET_RECORD, 401, 'CredentialRevoked')]
 	])(
-		'shows the group without the link when its roles no longer allow reading it (%s: %s)',
+		'drops the link and shows the group without it when its roles no longer allow reading it (%s: %s)',
 		async (_from, refusal) => {
 			mocks.readGroupMeta.mockRejectedValue(refusal);
 			mocks.repoHasDeclaration.mockResolvedValue(true);
 			mocks.isDeclared.mockResolvedValue(true);
-			// Not an outage: the page says nothing of an unreachable host.
+			// Not an outage: the page says nothing of an unreachable host, and says why instead.
 			expect(await groupView(GROUP, ALICE)).toMatchObject({
 				linked: null,
 				relink: false,
-				hasLink: true,
-				unreachable: false
+				hasLink: false,
+				roleRefused: true,
+				unreachable: false,
+				hidden: false
 			});
+			expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 			expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
 		}
 	);
 
-	it('shows an undeclared group bare when the link no longer reads it, so it can be unlinked', async () => {
+	it.each([
+		['the space', new SpaceAccessDenied(META, '404 SpaceNotFound')],
+		['the space', new SpaceAccessDenied(META, '400 SpaceDeleted')],
+		['the space', new SpaceAccessDenied(META, '403 AppNotAuthorized')],
+		// A credential refused for something other than the person's role.
+		['the space', new XrpcError(GET_RECORD, 401, 'MissingJwt')],
+		['the space', new XrpcError(GET_RECORD, 401, 'BadJwtIss')],
+		['the space', new XrpcError(GET_RECORD, 401, 'BadSpaceAudience')],
+		['the space', new XrpcError(GET_RECORD, 401, null)]
+	])(
+		'keeps the link and shows what a visitor sees when the read is refused for another reason (%s: %s)',
+		async (_from, refusal) => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			mocks.readGroupMeta.mockRejectedValue(refusal);
+			mocks.repoHasDeclaration.mockResolvedValue(true);
+			mocks.isDeclared.mockResolvedValue(true);
+			expect(await groupView(GROUP, ALICE)).toMatchObject({
+				linked: null,
+				relink: false,
+				hasLink: true,
+				roleRefused: false,
+				unreachable: false,
+				hidden: true
+			});
+			expect(mocks.unlinkGroup).not.toHaveBeenCalled();
+			expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
+		}
+	);
+
+	it('sends to the groups list, which says why, a person whose link to an undeclared group was dropped', async () => {
 		mocks.readGroupMeta.mockRejectedValue(
 			new XrpcError('com.atproto.space.getRecord', 403, 'ScopeMissingError')
 		);
 		mocks.repoHasDeclaration.mockResolvedValue(false);
 		mocks.isDeclared.mockResolvedValue(false);
-		expect(await groupView(GROUP, ALICE)).toEqual(
-			expect.objectContaining({ ...bareView, relink: false, unreachable: false })
-		);
-		expect(mocks.readCachedProfiles).not.toHaveBeenCalled();
+		const toList = { status: 303, location: TO_LIST };
+		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject(toList);
+		// Nor a 503 when the index can't say: without the link the page may be a 404 to them.
+		mocks.isDeclared.mockRejectedValue(new Error('index down'));
+		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject(toList);
+		expect(mocks.unlinkGroup).toHaveBeenCalledTimes(2);
 	});
 
 	it("shows what a visitor sees, and says so, when the group's PDS is down", async () => {
@@ -364,7 +407,8 @@ describe('groupView for someone who linked the group', () => {
 			linked: null,
 			relink: false,
 			hasLink: true,
-			unreachable: true
+			unreachable: true,
+			hidden: false
 		});
 		expect(mocks.isDeclared).toHaveBeenCalledWith(GROUP);
 		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
@@ -386,6 +430,98 @@ describe('groupView for someone who linked the group', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+// A page's data is loaded when a link to it is hovered, and thrown away if it isn't clicked: the
+// drop must still be explained on the next page the person does see.
+describe('a link dropped for the role by a load nobody saw', () => {
+	beforeEach(() => {
+		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
+		mocks.readGroupMeta.mockResolvedValue(meta);
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.isDeclared.mockResolvedValue(true);
+	});
+
+	/** The drop, then the link is gone, as `unlinkGroup` leaves it. */
+	async function dropOnHover() {
+		await groupView(GROUP, ALICE);
+		mocks.groupSession.mockResolvedValue(null);
+	}
+
+	it('notes the drop for that person and that group, for 30 days', async () => {
+		await groupView(GROUP, ALICE);
+		expect(sessions.keys()).toEqual([NOTE]);
+		expect(sessions.ttlOf(NOTE)).toBe(30 * 86_400);
+	});
+
+	it('says why on the next load, and on every load until the page has shown it', async () => {
+		await dropOnHover();
+		for (let load = 0; load < 2; load++) {
+			expect(await groupView(GROUP, ALICE)).toMatchObject({
+				linked: null,
+				hasLink: false,
+				roleRefused: true
+			});
+		}
+		expect(sessions.keys()).toEqual([NOTE]);
+		// Dropped once, by the first load.
+		expect(mocks.unlinkGroup).toHaveBeenCalledTimes(1);
+		// Only to that person.
+		expect(await groupView(GROUP, BOB)).toMatchObject({ roleRefused: false });
+	});
+
+	it('counts a note that cannot be read as none, so the page still loads', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.groupSession.mockResolvedValue(null);
+		vi.spyOn(sessions, 'get').mockRejectedValue(new Error('storage down'));
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			linked: null,
+			hasLink: false,
+			roleRefused: false
+		});
+		expect(warn).toHaveBeenCalledWith(
+			expect.stringContaining('could not be read'),
+			expect.any(Error)
+		);
+	});
+
+	it('still says why on this load when the note cannot be stored', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		vi.spyOn(sessions, 'put').mockRejectedValue(new Error('storage down'));
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			linked: null,
+			hasLink: false,
+			roleRefused: true
+		});
+		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
+		expect(warn).toHaveBeenCalledWith(
+			expect.stringContaining('could not be stored'),
+			expect.any(Error)
+		);
+	});
+
+	it('says it no more once shown', async () => {
+		await dropOnHover();
+		expect(await groupView(GROUP, ALICE)).toMatchObject({ roleRefused: true });
+		await clearRoleDropNote(GROUP, ALICE);
+		expect(await groupView(GROUP, ALICE)).toMatchObject({ roleRefused: false });
+	});
+
+	it('sends to the groups list, naming the group, when the group is undeclared, until shown', async () => {
+		mocks.repoHasDeclaration.mockResolvedValue(false);
+		mocks.isDeclared.mockResolvedValue(false);
+		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({ status: 303 });
+		mocks.groupSession.mockResolvedValue(null);
+		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({
+			status: 303,
+			location: TO_LIST
+		});
+		await clearRoleDropNote(GROUP, ALICE);
+		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({
+			status: 404,
+			body: { message: GROUP_NOT_FOUND }
+		});
 	});
 });
 

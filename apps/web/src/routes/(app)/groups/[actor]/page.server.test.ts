@@ -73,14 +73,23 @@ describe('a group page', () => {
 		expect((await load(request('?link=linked', ALICE))).notice).toBeNull();
 	});
 
-	it("words the notice from what the person's link may do", async () => {
+	it('says the link is approved, to the person who holds it', async () => {
 		holder({ post: true });
 		expect((await load(request('?link=linked', ALICE))).notice).toBe(
 			'Approved. You can now post its events here.'
 		);
-		holder({});
-		expect((await load(request('?link=linked', ALICE))).notice).toBe(
-			"Approved, but your role in this group doesn't include posting events. An admin can change that at the group host."
+	});
+
+	it('says why, and what to do, to someone whose link was just dropped for their role', async () => {
+		mocks.groupView.mockResolvedValue({
+			did: GROUP,
+			name: 'Knitters',
+			linked: null,
+			hasLink: false,
+			roleRefused: true
+		});
+		expect((await load(request('', ALICE))).notice).toBe(
+			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here."
 		);
 	});
 

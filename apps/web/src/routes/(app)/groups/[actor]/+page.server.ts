@@ -6,7 +6,6 @@ import { flattenEventRecords, listAuthoredEventsFromContrail } from '#lib/contra
 import { hasEnded } from '#lib/past-events.js';
 import { getProfileCounts } from '#lib/server/profile-counts.js';
 import { groupView, type LinkedGroup } from '#lib/groups/server/context.js';
-import type { GroupAbilities } from '#lib/groups/scopes.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
 
 /** Back from the group host with nothing new approved, to someone whose link still works, which the
@@ -25,15 +24,11 @@ const NOT_POSTING_NOTICES = {
 		"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here."
 } as const;
 
-/** Back from approving at the group host, worded from what the link may do. */
-const linkedNotice = (can: GroupAbilities) =>
-	can.post
-		? 'Approved. You can now post its events here.'
-		: "Approved, but your role in this group doesn't include posting events. An admin can change that at the group host.";
+/** Back from approving at the group host. A link is kept only when it lets atmo post. */
+const LINKED_NOTICE = 'Approved. You can now post its events here.';
 
-/** After a link, only to the person who holds it and only while it works, worded from what it
- *  may do; to anyone else signed in, only what asking to post can come back with. A made-up
- *  `?link=` is no notice. */
+/** After a link, only to the person who holds it and only while it works; to anyone else signed
+ *  in, only what asking to post can come back with. A made-up `?link=` is no notice. */
 function linkNotice(
 	link: string | null,
 	linked: LinkedGroup | null,
@@ -52,7 +47,7 @@ function linkNotice(
 	if (Object.hasOwn(UNCHANGED_NOTICES, notice)) {
 		return UNCHANGED_NOTICES[notice as keyof typeof UNCHANGED_NOTICES];
 	}
-	return link === 'linked' ? linkedNotice(linked.can) : null;
+	return link === 'linked' ? LINKED_NOTICE : null;
 }
 
 /** As many of each kind of event as a person's profile shows of theirs. */
@@ -111,6 +106,9 @@ export async function load({ params, locals, url, setHeaders }) {
 		/** How many public events it has made, as a profile counts a person's. */
 		eventsCreated: eventCounts?.created ?? null,
 		signedIn: Boolean(locals.did),
-		notice: linkNotice(url.searchParams.get('link'), group.linked, Boolean(locals.did))
+		// A link just dropped for the person's role says why, as one that couldn't post when approved.
+		notice: group.roleRefused
+			? NOT_POSTING_NOTICES['no-posting']
+			: linkNotice(url.searchParams.get('link'), group.linked, Boolean(locals.did))
 	};
 }

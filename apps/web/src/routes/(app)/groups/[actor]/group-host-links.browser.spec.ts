@@ -5,7 +5,8 @@ import { render } from 'vitest-browser-svelte';
 import '../../../../app.css';
 
 vi.mock('#lib/groups/group.remote.js', () => ({
-	unlinkGroupSession: vi.fn()
+	unlinkGroupSession: vi.fn(),
+	roleDropShown: vi.fn()
 }));
 vi.mock('#lib/contrail/events.remote.js', () => ({ loadMoreEvents: vi.fn() }));
 
@@ -20,13 +21,17 @@ const CAN = {
  *  `can`. */
 const HOST_SITE = { url: 'https://host.example/', name: 'host.example' };
 
-function linkedPage(can: Partial<typeof CAN> = {}, hostSite: typeof HOST_SITE | null = HOST_SITE) {
+function linkedPage(
+	can: Partial<typeof CAN> = {},
+	hostSite: typeof HOST_SITE | null = HOST_SITE,
+	handle: string | null = 'knit.example'
+) {
 	return {
 		pageTitle: 'Knitters',
 		pageDescription: 'Events from Knitters.',
 		group: {
 			did: GROUP,
-			handle: 'knit.example',
+			handle,
 			name: 'Knitters',
 			description: null,
 			website: null,
@@ -50,38 +55,42 @@ function linkedPage(can: Partial<typeof CAN> = {}, hostSite: typeof HOST_SITE | 
 	};
 }
 
-const tools = () => page.getByRole('region', { name: 'Group tools' });
-const atHost = () => page.getByRole('link', { name: 'Group host: host.example' });
+const manage = () => page.getByRole('dialog', { name: 'Posting tools for Knitters' });
+async function openManage() {
+	await page.getByRole('button', { name: 'Posting tools', exact: true }).click();
+	await expect.element(manage()).toBeVisible();
+}
+const atHost = () => page.getByRole('link', { name: 'Manage at host.example' });
 const shown = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
 const SAID =
-	"The group's name, description and who may join are changed at its group host, host.example ↗, as are its members, requests to join and roles.";
-const SAID_UNLINKED =
-	"The group's name, description and who may join are changed at its group host, as are its members, requests to join and roles.";
+	'At the group host Members, requests to join, roles, name and description are changed there.';
 
 afterEach(() => vi.resetAllMocks());
 
 describe("the group host's own site", () => {
-	it.each([['a link that may only post', {}]])(
-		"links %s to its group host's own site, in a new tab, and says what changes there",
-		async (_who, can) => {
-			render(GroupPage, { data: linkedPage(can) as never });
-			await expect.element(atHost()).toHaveAttribute('href', 'https://host.example/');
-			await expect.element(atHost()).toHaveAttribute('target', '_blank');
-			await expect.element(atHost()).toHaveAttribute('rel', 'noopener noreferrer');
-			expect(tools().element().contains(atHost().element())).toBe(true);
-			expect(tools().element().textContent?.replace(/\s+/g, ' ')).toContain(SAID);
-			// The sentence links the same site, and nothing in the tools goes to the group's own
-			// address, which may be any website.
-			const said = tools().getByRole('link', { name: 'host.example' });
-			await expect.element(said).toHaveAttribute('href', 'https://host.example/');
-			expect(tools().element().querySelector('a[href="https://knit.example/"]')).toBeNull();
-		}
-	);
+	it("links the group's own page at its group host, in a new tab, and says what changes there", async () => {
+		render(GroupPage, { data: linkedPage() as never });
+		await openManage();
+		await expect.element(atHost()).toHaveAttribute('href', 'https://host.example/g/knit.example');
+		expect(manage().element().querySelectorAll('a[href^="https://host.example"]')).toHaveLength(1);
+		await expect.element(atHost()).toHaveAttribute('target', '_blank');
+		await expect.element(atHost()).toHaveAttribute('rel', 'noopener noreferrer');
+		expect(manage().element().contains(atHost().element())).toBe(true);
+		expect(manage().element().textContent?.replace(/\s+/g, ' ')).toContain(SAID);
+		// Nothing in Posting tools goes to the group's own address, which may be any website.
+		expect(manage().element().querySelector('a[href="https://knit.example/"]')).toBeNull();
+	});
+
+	it("links to the group host's home page when the group's handle is not known", async () => {
+		render(GroupPage, { data: linkedPage({}, HOST_SITE, null) as never });
+		await openManage();
+		await expect.element(atHost()).toHaveAttribute('href', 'https://host.example/');
+	});
 
 	it('still says what changes at the group host for one whose host has no site to link, with nothing to link', async () => {
 		render(GroupPage, { data: linkedPage({}, null) as never });
-		await expect.element(tools()).toBeVisible();
+		await openManage();
 		expect(atHost().elements()).toHaveLength(0);
-		expect(shown()).toContain(SAID_UNLINKED);
+		expect(shown()).toContain(SAID);
 	});
 });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
 import { error } from '@sveltejs/kit';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
 import * as v from 'valibot';
@@ -9,7 +10,6 @@ const mocks = vi.hoisted(() => ({
 	requireStoredLink: vi.fn(),
 	notifyIndex: vi.fn(),
 	unlinkGroup: vi.fn(),
-	notePostRefused: vi.fn(),
 	handle: vi.fn()
 }));
 // Each command keeps its schema, which SvelteKit checks the input against before the handler runs.
@@ -19,6 +19,7 @@ vi.mock('$app/server', () => ({
 	getRequestEvent: mocks.getRequestEvent
 }));
 vi.mock('./server/context', () => ({
+	GROUP_NOT_FOUND: 'Group not found',
 	requireGroupWriter: mocks.requireGroupWriter,
 	requireStoredLink: mocks.requireStoredLink
 }));
@@ -26,13 +27,15 @@ vi.mock('./server/group', () => ({
 	notifyIndex: mocks.notifyIndex
 }));
 vi.mock('./server/sign-in', () => ({
-	unlinkGroup: mocks.unlinkGroup,
-	notePostRefused: mocks.notePostRefused
+	unlinkGroup: mocks.unlinkGroup
 }));
 
+import { memoryKV } from './server/__fixtures__/kv';
+import { hasRoleDropNote, noteRoleDrop } from './server/role-note';
 import {
 	deleteGroupEvent,
 	putGroupEvent,
+	roleDropShown,
 	unlinkGroupSession,
 	uploadGroupBlob
 } from './group.remote';
@@ -115,9 +118,9 @@ describe('group writes', () => {
 			});
 		}
 		expect(mocks.notifyIndex).not.toHaveBeenCalled();
-		// So the link stops offering what the host now refuses.
-		expect(mocks.notePostRefused).toHaveBeenCalledTimes(3);
-		expect(mocks.notePostRefused).toHaveBeenCalledWith(GROUP, ALICE);
+		// A link that can't post is dropped: the person approves afresh once their role can.
+		expect(mocks.unlinkGroup).toHaveBeenCalledTimes(3);
+		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
 	it('report a link the host no longer takes as a 403 that says to approve again', async () => {
@@ -131,7 +134,7 @@ describe('group writes', () => {
 			status: 403,
 			body: { message: expect.stringContaining('Approve it again') }
 		});
-		expect(mocks.notePostRefused).not.toHaveBeenCalled();
+		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
 	});
 
 	it('report an outage as a 502, without the PDS wording', async () => {
@@ -173,6 +176,7 @@ describe('what the commands take', () => {
 		v.safeParse((command as { schema: v.GenericSchema }).schema, input).success;
 	const commands = [
 		['unlinkGroupSession', unlinkGroupSession, (groupDid: string) => ({ groupDid })],
+		['roleDropShown', roleDropShown, (groupDid: string) => ({ groupDid })],
 		[
 			'putGroupEvent',
 			putGroupEvent,
@@ -191,7 +195,7 @@ describe('what the commands take', () => {
 		for (const did of NOT_DIDS) expect(accepts(command, input(did)), did).toBe(false);
 	});
 
-	it.each([commands[1], commands[2]])('%s takes only a record key', (_name, command, input) => {
+	it.each([commands[2], commands[3]])('%s takes only a record key', (_name, command, input) => {
 		for (const rkey of RKEYS) expect(accepts(command, input(GROUP, rkey)), rkey).toBe(true);
 		for (const rkey of NOT_RKEYS) expect(accepts(command, input(GROUP, rkey)), rkey).toBe(false);
 	});
@@ -204,5 +208,34 @@ describe('unlink', () => {
 		expect(mocks.requireStoredLink).toHaveBeenCalledWith(GROUP, ALICE);
 		expect(mocks.requireGroupWriter).not.toHaveBeenCalled();
 		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
+	});
+});
+
+describe('the note of a link dropped for the role, once shown', () => {
+	const OTHER = 'did:plc:other';
+	const BOB = 'did:plc:bob';
+	beforeEach(async () => {
+		Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_SESSIONS: memoryKV() });
+		for (const [group, person] of [
+			[GROUP, ALICE],
+			[OTHER, ALICE],
+			[GROUP, BOB]
+		]) {
+			await noteRoleDrop(group, person);
+		}
+	});
+
+	it('is cleared for the caller and that group only', async () => {
+		expect(await roleDropShown({ groupDid: GROUP })).toEqual({ ok: true });
+		expect(await hasRoleDropNote(GROUP, ALICE)).toBe(false);
+		expect(await hasRoleDropNote(OTHER, ALICE)).toBe(true);
+		expect(await hasRoleDropNote(GROUP, BOB)).toBe(true);
+	});
+
+	it('is the same 404 to someone signed out, and clears nothing', async () => {
+		mocks.getRequestEvent.mockReturnValue({ locals: { did: null } });
+		await expect(roleDropShown({ groupDid: GROUP })).rejects.toMatchObject({ status: 404 });
+		expect(await hasRoleDropNote(GROUP, ALICE)).toBe(true);
+		expect(await hasRoleDropNote(GROUP, BOB)).toBe(true);
 	});
 });

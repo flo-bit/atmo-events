@@ -20,6 +20,9 @@ const LINK_NOTICES = {
 		"Your role in that group doesn't include posting events. An admin can change that at the group host; then try again here."
 } as const;
 
+/** Only a DID is passed on; the command that clears the note checks it in full. */
+const dropped = (group: string | null) => (group?.startsWith('did:') ? group : null);
+
 export async function load({ locals, url, setHeaders }) {
 	requireGroupsEnabled();
 	// The caller's linked groups lead the list, so it depends on who's asking.
@@ -67,6 +70,9 @@ export async function load({ locals, url, setHeaders }) {
 		notice:
 			link && Object.hasOwn(LINK_NOTICES, link)
 				? LINK_NOTICES[link as keyof typeof LINK_NOTICES]
-				: null
+				: null,
+		/** The group whose link was dropped for the person's role, sent here since its page would
+		 *  be a 404 to them: once the notice is shown, the note that says so again is cleared. */
+		roleDropped: link === 'no-posting' && locals.did ? dropped(url.searchParams.get('group')) : null
 	};
 }

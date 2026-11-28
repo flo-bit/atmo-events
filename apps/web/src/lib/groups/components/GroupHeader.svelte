@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import { Badge, Button } from '@atmo-dev/kit';
 	import GroupAvatar from './GroupAvatar.svelte';
 
@@ -13,7 +14,8 @@
 		website,
 		home,
 		isPrivate = false,
-		eventsCreated = null
+		eventsCreated = null,
+		actions
 	}: {
 		name: string;
 		handle: string | null;
@@ -24,6 +26,8 @@
 		home: string | null;
 		isPrivate?: boolean;
 		eventsCreated?: number | null;
+		/** Beside the picture, after the badges. */
+		actions?: Snippet;
 	} = $props();
 
 	/** Only an http(s) URL is ever a link, whatever reached the page. */
@@ -47,6 +51,7 @@
 		<div class="flex flex-wrap items-center gap-2">
 			<Badge>Group</Badge>
 			{#if isPrivate}<Badge>Private</Badge>{/if}
+			{@render actions?.()}
 		</div>
 	</div>
 	<div class="mt-4 min-w-0">

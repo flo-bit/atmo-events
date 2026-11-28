@@ -26,6 +26,7 @@ import { groupAbilities, GROUP_CALENDAR_SET_SCOPE, GROUP_META_READ_SCOPE } from 
 import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
 import { listKeys, prefixedKV } from './kv';
+import { clearRoleDropNote } from './role-note';
 import type { XrpcHandle } from './xrpc';
 import webManifest from '../../../../static/site.webmanifest?raw';
 
@@ -49,12 +50,6 @@ const SESSION_PREFIX = 'group:session:';
  *  is stored again at each refresh: one unused that long is dead at the host too, and goes from
  *  here, so the group shows as not linked, to link again. */
 const SESSION_TTL_SECONDS = 90 * 86_400;
-/** The notes beside a link end with an unused link's session. A refused post's note is
- *  not renewed: once it ends, posting is offered again, and a refusal notes it again. */
-const NOTE_TTL = { expirationTtl: SESSION_TTL_SECONDS };
-/** A link whose public post the host refused for the person's role, which a refresh of the token
- *  would not show: its granted scope stays what it was at approval. */
-const POST_REFUSED_PREFIX = 'group:post-refused:';
 const STATE_PREFIX = 'group:state:';
 const STATE_TTL_SECONDS = 600;
 
@@ -259,8 +254,8 @@ export type GroupLinkResult =
 			 *  the group, as the form for a new one asks. */
 			then?: LinkDestination;
 			canPost?: boolean;
-			/** Asked for to post, the approval let atmo do nothing for the group, so it was revoked
-			 *  and never stored, and the person has no link to the group. */
+			/** The approval doesn't let atmo post events as the group, so it was revoked and never
+			 *  stored, and the person has no link to the group. */
 			dropped?: boolean;
 			/** The approval doesn't let atmo post events as the group, so it was revoked, and the
 			 *  link the person already had to the group is kept as it was. */
@@ -307,8 +302,8 @@ export async function finishGroupLink(
 	}
 
 	// The new approval is finished in a client of its own that holds sessions in memory only, and
-	// is stored under the person only once it is the group asked for and, asked for to post, can
-	// post. Until then the link the person already has, to this group or any other, is not touched.
+	// is stored under the person only once it can post. Until then the link the person already
+	// has, to this group or any other, is not touched.
 	const { held, store: approval } = memorySessions();
 	const approver = approvingMember();
 	const client = buildClient(`${link.by}:approval`, approval, approver.watch);
@@ -353,36 +348,39 @@ export async function finishGroupLink(
 			reason: `approved at the host by ${member}, not ${link.by}`
 		};
 	}
-	await env.OAUTH_SESSIONS.delete(postRefusedKey(link.by, link.groupDid));
 	// A group just made at the host is in its list at once.
 	await forgetHeldAtGroupHost();
-	if (link.then) {
-		// As granted at the approval, capped at the person's roles.
-		const scope = await session.getTokenInfo(false).then(
-			(token) => token.scope,
-			() => null
-		);
-		// A link that can't post (or can't be told to) is of no use, and would stay approved for
-		// less once an admin lets the person's role post: they approve afresh instead. Only the new
-		// grant is revoked; a link the person already has stays as it is, since it may still post.
-		if (scope === null || !groupAbilities(scope).post) {
-			await revokeApproval(client, link.groupDid);
-			// A link that can't be read is taken as none: the page then says what to do next.
-			const kept = await hasGroupSession(link.groupDid, link.by).catch((e) => {
-				console.warn(
-					`[groups] ${link.groupDid}: whether ${link.by} holds a link could not be read:`,
-					e
-				);
-				return false;
-			});
-			return {
-				ok: true,
-				groupDid: link.groupDid,
-				then: link.then,
-				canPost: false,
-				...(kept ? { kept: true } : { dropped: true })
-			};
-		}
+	// Approved afresh, so an earlier drop for the person's role is no longer news: this approval's
+	// own result says whether it can post.
+	// A note left behind only makes a later page say it again.
+	await clearRoleDropNote(link.groupDid, link.by).catch((e) => {
+		console.warn(`[groups] ${link.groupDid}: the note of a dropped link could not be cleared:`, e);
+	});
+	// As granted at the approval, capped at the person's roles.
+	const scope = await session.getTokenInfo(false).then(
+		(token) => token.scope,
+		() => null
+	);
+	// A link that can't post (or can't be told to) is of no use, and would stay approved for less
+	// once an admin lets the person's role post: they approve afresh instead. Only the new grant is
+	// revoked; a link the person already has stays as it is, since it may still post.
+	if (scope === null || !groupAbilities(scope).post) {
+		await revokeApproval(client, link.groupDid);
+		// A link that can't be read is taken as none: the page then says what to do next.
+		const kept = await hasGroupSession(link.groupDid, link.by).catch((e) => {
+			console.warn(
+				`[groups] ${link.groupDid}: whether ${link.by} holds a link could not be read:`,
+				e
+			);
+			return false;
+		});
+		return {
+			ok: true,
+			groupDid: link.groupDid,
+			...then,
+			canPost: false,
+			...(kept ? { kept: true } : { dropped: true })
+		};
 	}
 	// Stored as the library stores a session, so its DPoP key and refresh carry on from here.
 	const approved = held.get(link.groupDid as Did);
@@ -404,21 +402,7 @@ export async function finishGroupLink(
 	}
 	// Revoked only once the new link is stored.
 	if (replaced) await revokeReplaced(link.groupDid, link.by, replaced);
-	if (!link.then) return { ok: true, groupDid: link.groupDid };
-	return { ok: true, groupDid: link.groupDid, then: link.then, canPost: true };
-}
-
-const postRefusedKey = (personDid: string, groupDid: string) =>
-	`${POST_REFUSED_PREFIX}${personDid}/${groupDid}`;
-
-/** The host refused a public post through the person's link for their role: the link stops
- *  offering posting until it is linked again. */
-export async function notePostRefused(groupDid: string, personDid: string): Promise<void> {
-	await env.OAUTH_SESSIONS?.put(postRefusedKey(personDid, groupDid), '1', NOTE_TTL);
-}
-
-export async function postRefused(groupDid: string, personDid: string): Promise<boolean> {
-	return (await env.OAUTH_SESSIONS?.get(postRefusedKey(personDid, groupDid), 'text')) != null;
+	return { ok: true, groupDid: link.groupDid, ...then, canPost: true };
 }
 
 export async function hasGroupSession(groupDid: string, personDid: string): Promise<boolean> {
@@ -464,6 +448,5 @@ export async function unlinkGroup(groupDid: string, personDid: string): Promise<
 		console.warn(`[groups] revoking ${personDid}'s session for ${groupDid} failed:`, e);
 	} finally {
 		await env.OAUTH_SESSIONS.delete(personPrefix(personDid) + groupDid);
-		await env.OAUTH_SESSIONS.delete(postRefusedKey(personDid, groupDid));
 	}
 }

@@ -2,9 +2,11 @@ import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import { GROUP_EVENT_COLLECTION } from './ids';
-import { requireGroupWriter, requireStoredLink } from './server/context';
+import { GROUP_NOT_FOUND, requireGroupWriter, requireStoredLink } from './server/context';
+import { requireGroupsEnabled } from './server/enabled';
 import { notifyIndex } from './server/group';
-import { notePostRefused, unlinkGroup } from './server/sign-in';
+import { clearRoleDropNote } from './server/role-note';
+import { unlinkGroup } from './server/sign-in';
 import { isLinkBroken, isRoleRefused, xrpc, xrpcBlob } from './server/xrpc';
 
 const didSchema = v.pipe(v.string(), v.regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]{1,2048}$/));
@@ -28,12 +30,12 @@ function refusedOr(outage: string) {
 	};
 }
 
-/** As `refusedOr`, for a public post, edit or upload: refused for the role, the link stops
- *  offering posting. */
+/** As `refusedOr`, for a public post, edit or upload: refused for the role, the link can't post,
+ *  so it is dropped, as Unlink does. Once an admin changes the role, the person approves afresh. */
 function postRefusedOr(groupDid: string, outage: string) {
 	return async (e: unknown): Promise<never> => {
 		const personDid = callerDid();
-		if (isRoleRefused(e) && personDid) await notePostRefused(groupDid, personDid);
+		if (isRoleRefused(e) && personDid) await unlinkGroup(groupDid, personDid);
 		return refusedOr(outage)(e);
 	};
 }
@@ -41,6 +43,16 @@ function postRefusedOr(groupDid: string, outage: string) {
 export const unlinkGroupSession = command(v.object({ groupDid: didSchema }), async (input) => {
 	const did = await requireStoredLink(input.groupDid, callerDid());
 	await unlinkGroup(input.groupDid, did);
+	return { ok: true };
+});
+
+/** From the group's page, or the groups list, once it shows that the caller's link was dropped for
+ *  their role: only the caller's own note, so later visits don't say it again. */
+export const roleDropShown = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
+	requireGroupsEnabled();
+	const did = callerDid();
+	if (!did) error(404, GROUP_NOT_FOUND);
+	await clearRoleDropNote(groupDid, did);
 	return { ok: true };
 });
 

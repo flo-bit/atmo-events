@@ -1,7 +1,7 @@
 // The one way into a group page, so no route makes a lookup of its own that could reveal
 // a group. A visitor sees a group only through its declaration; someone who linked it sees it as
 // the group does. Every refusal is the same 404.
-import { error } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
 import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import { groupAbilities, type GroupAbilities } from '../scopes';
@@ -22,15 +22,13 @@ import {
 	groupSession,
 	groupSignInAvailable,
 	hasGroupSession,
-	postRefused
+	unlinkGroup
 } from './sign-in';
-import { errorKind, isLinkBroken, isRoleRefused, type XrpcHandle } from './xrpc';
+import { hasRoleDropNote, noteRoleDrop } from './role-note';
+import { errorKind, isLinkBroken, isRoleRefused, isSpaceRefused, type XrpcHandle } from './xrpc';
 
 /** Byte for byte, so the causes cannot be told apart. */
 export const GROUP_NOT_FOUND = 'Group not found';
-
-/** To someone who linked the group, whose role does not let the link post as it. */
-export const NO_POSTING = "Your role in this group doesn't let you post its events.";
 
 export interface GroupView {
 	did: string;
@@ -51,9 +49,17 @@ export interface GroupView {
 	relink: boolean;
 	/** The caller has a link stored here, working or not, so they can unlink it. */
 	hasLink: boolean;
+	/** The caller's link couldn't post for their role, lowered or taken away since they approved
+	 *  it, so it was dropped, as Unlink does: just now, or earlier without the page that says so
+	 *  having been shown since (see `role-note`). */
+	roleRefused: boolean;
 	/** The caller's link could not reach the group's host just now, so the page shows what a
 	 *  visitor sees. */
 	unreachable: boolean;
+	/** The group's host answered the caller's link with a refusal that is not about their role, such
+	 *  as a group it no longer shows this site, so the page shows what a visitor sees. The link is
+	 *  kept, since the host may read it again, but approving again would not change the answer. */
+	hidden: boolean;
 }
 
 export interface LinkedGroup {
@@ -72,7 +78,9 @@ export interface GroupWriter {
  *  has its own limit, and a host that is down would otherwise cost the sum of them. */
 export const LINKED_READ_LIMIT_MS = 10_000;
 
-type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'unreachable';
+/** `no-role`: the link can't post, as approved or for the person's role now. `hidden`: the group's
+ *  host refused the read for a reason that is not the person's role, so the link is kept. */
+type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'hidden' | 'unreachable';
 
 /** `unreachable` when the group's host did not answer in time, or failed: the page then shows
  *  what a visitor sees, never an error, so the person can still see its events and unlink it. */
@@ -102,29 +110,33 @@ async function readLinked(
 ): Promise<LinkedRead> {
 	const handle = groupHandle(session, personDid);
 	try {
-		const [meta, listed, token, refused] = await Promise.all([
+		const [meta, listed, token] = await Promise.all([
 			readLinkedMeta(handle, groupDid),
 			repoHasDeclaration(handle, groupDid),
 			// As granted at the approval; a refresh would not change it.
-			session.getTokenInfo(false),
-			postRefused(groupDid, personDid)
+			session.getTokenInfo(false)
 		]);
 		const can = groupAbilities(token.scope);
-		return {
-			meta,
-			listed,
-			// The host refused a post for their role since: approving again would not bring it back.
-			can: refused ? { ...can, post: false } : can
-		};
+		if (!can.post) {
+			console.info(`[groups] ${groupDid}: ${personDid}'s link was approved without posting`);
+			return 'no-role';
+		}
+		return { meta, listed, can };
 	} catch (e) {
 		if (isLinkBroken(e)) return 'refused';
 		// Their role was lowered or taken away, so the session's scope or its credential for the
-		// meta space was refused: the page shows the group as they may see it without the link,
-		// since linking again would bring back the same link.
+		// meta space was refused.
 		if (isRoleRefused(e)) {
 			const why = isSpaceAccessDenied(e) ? e.reason : errorKind(e);
 			console.info(`[groups] ${groupDid} refused ${personDid}'s link: ${why}`);
 			return 'no-role';
+		}
+		// The space is gone, or not shown to this site: the page shows what a visitor sees, and the
+		// link stays, since it may read again once the host does.
+		if (isSpaceRefused(e)) {
+			const why = isSpaceAccessDenied(e) ? e.reason : errorKind(e);
+			console.info(`[groups] ${groupDid} did not let ${personDid}'s link read it: ${why}`);
+			return 'hidden';
 		}
 		console.error(`[groups] ${groupDid}: ${personDid}'s link could not read it: ${errorKind(e)}`);
 		return 'unreachable';
@@ -140,7 +152,9 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 	let linked: GroupView['linked'] = null;
 	let relink = false;
 	let hasLink = false;
+	let roleRefused = false;
 	let unreachable = false;
+	let hidden = false;
 	let session: OAuthSession | null = null;
 	if (callerDid) {
 		try {
@@ -151,6 +165,15 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 			relink = true;
 		}
 		hasLink = relink || session !== null;
+		// Dropped for their role by an earlier load whose page was never shown, as one loaded on
+		// hovering a link to it.
+		// A note that can't be read counts as none: it only ever adds a notice.
+		if (!hasLink) {
+			roleRefused = await hasRoleDropNote(group.did, callerDid).catch((e) => {
+				console.warn(`[groups] ${group.did}: the note of a dropped link could not be read:`, e);
+				return false;
+			});
+		}
 	}
 	// A link is read only while the group is at this site's group host, and through it: one to a
 	// group that moved, or made at a host this site no longer uses, can only come off.
@@ -158,7 +181,18 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 		const read = await linkedRead(session, group.did, callerDid);
 		if (read === 'refused') relink = true;
 		else if (read === 'unreachable') unreachable = true;
-		else if (read !== 'no-role') {
+		else if (read === 'hidden') hidden = true;
+		else if (read === 'no-role') {
+			// A link exists only while it can post: once an admin lets their role post, they approve
+			// afresh from the page's foot.
+			await unlinkGroup(group.did, callerDid);
+			// Without the note, only a later load goes unexplained: this one still says why.
+			await noteRoleDrop(group.did, callerDid).catch((e) => {
+				console.warn(`[groups] ${group.did}: the note of a dropped link could not be stored:`, e);
+			});
+			hasLink = false;
+			roleRefused = true;
+		} else {
 			linked = read;
 			await storeCachedProfile(group, read.meta).catch((e) => {
 				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
@@ -171,7 +205,8 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 	// Without a working link the caller sees what any visitor does, so the declaration decides,
 	// even for someone whose link broke. Except that someone with a link stored here still gets the
 	// page, to unlink it: bare, with only what anyone could learn, its handle and public events,
-	// never a cached name.
+	// never a cached name. Someone whose link was just dropped goes to the list, which says why, when
+	// the page would be a 404 to them.
 	let bare = false;
 	if (!linked) {
 		let declared: boolean;
@@ -179,8 +214,10 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 			declared = await isDeclared(group.did);
 		} catch (e) {
 			console.error(`[groups] ${group.did}: the declaration could not be read:`, e);
+			if (roleRefused) redirect(303, droppedToList(group.did));
 			error(503, 'Groups are unavailable right now');
 		}
+		if (!declared && roleRefused) redirect(303, droppedToList(group.did));
 		if (!declared && !hasLink) error(404, GROUP_NOT_FOUND);
 		bare = !declared;
 	}
@@ -200,8 +237,16 @@ export async function groupView(actor: string, callerDid: string | null): Promis
 		linked,
 		relink,
 		hasLink,
-		unreachable
+		roleRefused,
+		unreachable,
+		hidden
 	};
+}
+
+/** The groups list, saying why the link to the group was dropped, and naming the group so the list
+ *  can clear the note of it once shown. */
+function droppedToList(groupDid: string): string {
+	return `/groups?${new URLSearchParams({ link: 'no-posting', group: groupDid })}`;
 }
 
 /** The group's own address: its handle, which was checked both ways, as a web address. Whatever

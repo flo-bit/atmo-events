@@ -24,6 +24,7 @@ const request = () =>
 	}) as never;
 
 const linked = (post: boolean) => ({
+	roleRefused: false,
 	did: GROUP,
 	handle: 'knit.example',
 	name: 'Knitters',
@@ -43,15 +44,19 @@ describe('posting and editing as the group', () => {
 		expect(await editEvent(request())).toMatchObject({ eventData: { name: 'Meet' } });
 	});
 
-	it("says so, rather than opening an editor that can't save, for a link that may not post", async () => {
-		mocks.groupView.mockResolvedValue(linked(false));
-		for (const load of [newEvent, editEvent]) {
+	it.each([
+		['Post an event', newEvent],
+		['Edit', editEvent]
+	])(
+		"sends to the group's page, which says why, a person whose link was just dropped for their role (%s)",
+		async (_page, load) => {
+			mocks.groupView.mockResolvedValue({ ...linked(true), linked: null, roleRefused: true });
 			await expect((load as (e: never) => Promise<unknown>)(request())).rejects.toMatchObject({
-				status: 403,
-				body: { message: "Your role in this group doesn't let you post its events." }
+				status: 303,
+				location: `/groups/${GROUP}?link=no-posting`
 			});
 		}
-	});
+	);
 
 	it('is the same 404 without a working link', async () => {
 		mocks.groupView.mockResolvedValue({ ...linked(true), linked: null });

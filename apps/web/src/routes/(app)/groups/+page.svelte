@@ -4,8 +4,15 @@
 	import { resolve } from '$app/paths';
 	import { ATMOSPHERE_GROUPS_URL } from '#lib/groups/ids.js';
 	import { tick } from 'svelte';
+	import { roleDropShown } from '#lib/groups/group.remote.js';
 
 	let { data } = $props();
+
+	// The notice that a link was dropped for the person's role is on screen, so the group's note of
+	// it is cleared: its page then says it no more.
+	$effect(() => {
+		if (data.roleDropped) roleDropShown({ groupDid: data.roleDropped }).catch(() => {});
+	});
 
 	// Paths are resolved; the query strings are appended to them.
 	const listUrl = (query: Record<string, string>) =>

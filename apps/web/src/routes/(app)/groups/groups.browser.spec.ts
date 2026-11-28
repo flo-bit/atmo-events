@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import '../../../app.css';
 import GroupsPage from './+page.svelte';
 
 vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: vi.fn() }));
+const mocks = vi.hoisted(() => ({ roleDropShown: vi.fn() }));
+// A remote function, which a browser test has no server for.
+vi.mock('#lib/groups/group.remote.js', () => mocks);
+afterEach(() => vi.resetAllMocks());
 
 const PROMPT = 'Made your group? Enter its address here to post its events.';
 
@@ -54,5 +58,20 @@ describe('coming back from making a group', () => {
 		await new Promise((done) => setTimeout(done, 50));
 		expect(shown()).not.toContain(PROMPT);
 		expect(document.querySelector('details')?.open).toBe(false);
+	});
+});
+
+describe('sent here because a link to a group was dropped for the role', () => {
+	const GROUP = 'did:plc:group';
+	const NO_POSTING =
+		"Your role in that group doesn't include posting events. An admin can change that at the group host; then try again here.";
+
+	it('says why, then tells the server it was shown for that group', async () => {
+		mocks.roleDropShown.mockResolvedValue({ ok: true });
+		render(GroupsPage, {
+			data: { ...signedIn(), notice: NO_POSTING, roleDropped: GROUP } as never
+		});
+		await expect.element(page.getByRole('status').filter({ hasText: NO_POSTING })).toBeVisible();
+		await expect.poll(() => mocks.roleDropShown.mock.calls).toEqual([[{ groupDid: GROUP }]]);
 	});
 });

@@ -139,6 +139,24 @@ describe('the groups list', () => {
 	});
 });
 
+describe('sent here because a link to an undeclared group was dropped for the role', () => {
+	const GROUP = 'did:plc:group';
+	const query = (group: string, link = 'no-posting') => `?${new URLSearchParams({ link, group })}`;
+
+	it('names the group with the notice, for the page to clear its note once shown', async () => {
+		const data = await load(request(query(GROUP), ALICE));
+		expect(data.notice).toMatch(/role in that group doesn't include posting/);
+		expect(data.roleDropped).toBe(GROUP);
+	});
+
+	it('names none without the notice, to someone signed out, or for anything but a DID', async () => {
+		expect((await load(request(query(GROUP, 'failed'), ALICE))).roleDropped).toBeNull();
+		expect((await load(request(query(GROUP)))).roleDropped).toBeNull();
+		expect((await load(request(query('knit.example'), ALICE))).roleDropped).toBeNull();
+		expect((await load(request('?link=no-posting', ALICE))).roleDropped).toBeNull();
+	});
+});
+
 describe('making a group from the list', () => {
 	const signedIn = () =>
 		({

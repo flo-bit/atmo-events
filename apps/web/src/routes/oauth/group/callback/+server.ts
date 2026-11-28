@@ -36,8 +36,7 @@ export async function GET({ url, locals }) {
 		redirect(303, `/groups?link=${result.cause ?? 'failed'}`);
 	}
 	console.info(`[groups] ${result.groupDid} linked by ${locals.did}`);
-	// Into the form for a new event when the approval lets atmo post; otherwise the group's page
-	// says what the person's role allows.
+	// Into the form for a new event when asked for to post, and the approval lets atmo post.
 	// A link that could not post was dropped: the page says what to do next. Without the link, the
 	// page of a group that isn't declared is a 404 to them, so the list says it instead.
 	// Approved again without posting: the link they had is kept, and the list, which leads with it,
