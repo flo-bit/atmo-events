@@ -183,6 +183,17 @@ describe('making a group from the list', () => {
 		expect(await load(signedIn())).toMatchObject({ newGroupUrl: 'https://host.example/new' });
 	});
 
+	it('offers none to make with groups on and no group host preferred, and still lists groups', async () => {
+		mocks.available.mockReturnValue(true);
+		Reflect.deleteProperty(env, 'GROUP_HOST_URL');
+		Object.assign(env, { GROUPS: 'true' });
+		try {
+			expect(await load(signedIn())).toMatchObject({ newGroupUrl: null, canLink: true });
+		} finally {
+			Reflect.deleteProperty(env, 'GROUPS');
+		}
+	});
+
 	it("leads with the person's own groups, on the whole list's first page only", async () => {
 		const person = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 		mocks.callerSession.mockResolvedValue(person);

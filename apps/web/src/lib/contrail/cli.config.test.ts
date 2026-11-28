@@ -11,7 +11,7 @@ afterEach(() => {
 /** The config contrail's CLI loads, in a shell with only these network settings. */
 async function cliConfig(settings: Record<string, string>) {
 	vi.resetModules();
-	for (const name of [...Object.keys(variables), 'GROUP_HOST_URL']) {
+	for (const name of [...Object.keys(variables), 'GROUP_HOST_URL', 'GROUPS']) {
 		vi.stubEnv(name, settings[name] ?? '');
 	}
 	return (await import('./cli.config')).config;
@@ -35,6 +35,11 @@ describe('the config contrail’s CLI loads', () => {
 		expect(
 			(await cliConfig({ GROUP_HOST_URL: 'https://host.example' })).collections
 		).toHaveProperty('declaration');
+	});
+
+	it('serves groups’ declarations when its shell turns groups on with no group host named', async () => {
+		expect((await cliConfig({ GROUPS: 'true' })).collections).toHaveProperty('declaration');
+		expect((await cliConfig({ GROUPS: 'false' })).collections).not.toHaveProperty('declaration');
 	});
 
 	it('reads the network its shell names', async () => {

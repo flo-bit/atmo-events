@@ -155,7 +155,7 @@ export const config: ContrailConfig = {
  *  deployment has the same tables as one without groups, subscribes to nothing more, and answers
  *  rsvp.atmo.declaration.* as an unknown method. Turning groups on adds the table at the next start,
  *  and indexes declarations written from then on; `contrail backfill --only records`, run with the same
- *  GROUP_HOST_URL in its shell, catches up older ones. Turning them off again leaves the table unread,
+ *  GROUPS or GROUP_HOST_URL in its shell, catches up older ones. Turning them off again leaves the table unread,
  *  with the groups' own table and index (./groups/server/declared.ts).
  *  Lexicon generation reads `config`, which always has them. */
 export function servedConfig(groups: boolean): ContrailConfig {

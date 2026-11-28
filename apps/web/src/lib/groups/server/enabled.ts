@@ -6,23 +6,25 @@ import { parseGroupHostUrl } from '../host-url';
  *  every request. */
 let reported: string | null = null;
 
-/** The group host's URL, or null with groups off: when no group host is named, or the setting is
- *  not an http(s) URL, which is logged rather than failing every group page. */
+/** The preferred group host's URL, where people are pointed to make a group; null when none is
+ *  named, or the setting is not an http(s) URL, which is logged rather than failing every group
+ *  page. Groups at every other host work alike without it. */
 export function groupHostUrl(): URL | null {
 	const raw = env.GROUP_HOST_URL;
 	const url = parseGroupHostUrl(raw);
 	if (!url && raw?.trim() && reported !== raw) {
 		reported = raw;
-		console.error('[groups] GROUP_HOST_URL is not an http(s) URL, so groups are off');
+		console.error('[groups] GROUP_HOST_URL is not an http(s) URL, so no group host is preferred');
 	}
 	return url;
 }
 
-/** Off unless a deployment names a group host. The URL itself stays config. Turning groups back
- *  off takes their permission out of people's sign-in, so, as with private events, anyone who
- *  granted it can't be asked for a new permission until they sign in again. */
+/** Off unless a deployment turns groups on: GROUPS set to `true`, or a group host named in
+ *  GROUP_HOST_URL. Turning groups back off takes their permission out of people's sign-in, so, as
+ *  with private events, anyone who granted it can't be asked for a new permission until they sign
+ *  in again. */
 export function groupsEnabled(): boolean {
-	return groupHostUrl() !== null;
+	return env.GROUPS === 'true' || groupHostUrl() !== null;
 }
 
 /** With groups off, a group address answers as one this site never had: a 404 with SvelteKit's

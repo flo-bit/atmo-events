@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
 
 /** The scope a person's client metadata declares, with these settings. */
-async function declared(settings: { groupHost?: string }) {
+async function declared(settings: { groupHost?: string; groups?: string }) {
 	// A fresh module each time: the auth is made once per isolate.
 	vi.resetModules();
 	mocks.create.mockClear();
@@ -18,7 +18,8 @@ async function declared(settings: { groupHost?: string }) {
 		OAUTH_PUBLIC_URL: 'https://atmo.example',
 		COOKIE_SECRET: 'secret',
 		CLIENT_ASSERTION_KEY: 'private-key',
-		GROUP_HOST_URL: settings.groupHost
+		GROUP_HOST_URL: settings.groupHost,
+		GROUPS: settings.groups
 	});
 	const { getAuth } = await import('#lib/atproto/server/oauth.js');
 	getAuth();
@@ -28,6 +29,7 @@ async function declared(settings: { groupHost?: string }) {
 afterEach(async () => {
 	const { env } = await import('cloudflare:workers');
 	Reflect.deleteProperty(env, 'GROUP_HOST_URL');
+	Reflect.deleteProperty(env, 'GROUPS');
 });
 
 describe("a person's sign-in permissions, with groups", () => {
@@ -44,6 +46,13 @@ describe("a person's sign-in permissions, with groups", () => {
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*'
 		];
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([
+			...scopes,
+			...HOST_SCOPES,
+			LEGACY_BETA_SCOPE,
+			...groups
+		]);
+		// The same with groups turned on and no group host named.
+		expect(await declared({ groups: 'true' })).toEqual([
 			...scopes,
 			...HOST_SCOPES,
 			LEGACY_BETA_SCOPE,

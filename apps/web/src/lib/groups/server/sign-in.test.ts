@@ -178,6 +178,13 @@ describe('availability', () => {
 			expect(groupSignInAvailable()).toBe(false);
 		}
 	);
+
+	it('is on with groups turned on and no group host preferred', () => {
+		Reflect.deleteProperty(env, 'GROUP_HOST_URL');
+		Object.assign(env, { GROUPS: 'true' });
+		expect(groupSignInAvailable()).toBe(true);
+		Reflect.deleteProperty(env, 'GROUPS');
+	});
 });
 
 describe('the group client', () => {

@@ -69,4 +69,10 @@ describe('with groups on', () => {
 		for (const path of [...GROUP_ADDRESSES, ...OTHER_ADDRESSES])
 			expect(rerouted(path), path).toBeUndefined();
 	});
+
+	it('reroutes nothing when turned on with no group host named', () => {
+		Object.assign(env, { GROUPS: 'true' });
+		for (const path of GROUP_ADDRESSES) expect(rerouted(path), path).toBeUndefined();
+		Reflect.deleteProperty(env, 'GROUPS');
+	});
 });

@@ -57,7 +57,9 @@ declare global {
 			GEOCODER_KEY?: string;
 			/** Optional User-Agent for geocoder requests. */
 			GEOCODER_USER_AGENT?: string;
-			/** The Atmosphere Groups host whose groups people may link; unset hides groups. */
+			/** 'true' turns groups on, at any group host, with no group host preferred. */
+			GROUPS?: string;
+			/** The group host people are pointed at to make a group; setting it turns groups on too. */
 			GROUP_HOST_URL?: string;
 			/** Group hosts nothing is asked of, as origins split by commas or spaces. */
 			GROUP_HOSTS_BLOCKED?: string;

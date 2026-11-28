@@ -183,6 +183,11 @@ describe('making a group', () => {
 		expect(shown).not.toContain("You aren't in any group");
 	});
 
+	it('offers no Make a group without a group host to make it at', () => {
+		const html = page({ ...signedIn, newGroupUrl: null });
+		expect(text(html)).not.toContain('Make a group');
+	});
+
 	it('words posting for a group by its address as posting, folded below the lists', () => {
 		const linked = [
 			{ did: 'did:plc:mine', name: 'Mine', handle: 'mine.example', description: null }
