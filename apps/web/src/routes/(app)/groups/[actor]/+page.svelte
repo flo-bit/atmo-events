@@ -26,9 +26,9 @@
 	 *  longer waiting when they cancelled it. */
 	let note: string | null = $state(null);
 	/** A request sent from this page, until the page is loaded again, which then shows it from this
-	 *  site's note of it: the spec has no way to read one back, and asking again is answered with the
-	 *  same request. Kept for the group it was sent to, since moving to another group's page keeps
-	 *  this component. */
+	 *  site's note of it, read back from the host where their sign-in may: asking again is answered
+	 *  with the same request. Kept for the group it was sent to, since moving to another group's page
+	 *  keeps this component. */
 	let requestedOf: string | null = $state(null);
 	let requested = $derived(requestedOf === group.did || group.requested);
 	let message = $state('');
@@ -312,6 +312,12 @@
 			{:else if group.personal || group.unchecked}
 				<!-- Unchecked: the group itself could not be read for them, so it says only that. -->
 				<section class="mt-4" aria-label="Membership">
+					{#if group.requestGone && group.member === false && !requested}
+						<p class="text-base-700 dark:text-base-300 mb-3 text-sm" role="status">
+							Your request to join is no longer waiting: the group's admins turned it down, or it
+							was withdrawn elsewhere.
+						</p>
+					{/if}
 					{#if group.personal && group.member === null && group.askAccess}
 						<p class="text-base-600 dark:text-base-400 text-sm" role="status">
 							Your server did not let atmo check whether you're a member of this group. Allow atmo

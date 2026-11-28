@@ -7,7 +7,8 @@ import {
 	holdsParticipate,
 	holdsRpc,
 	PARTICIPATE_SCOPES,
-	YOUR_GROUPS_SCOPE
+	YOUR_GROUPS_SCOPE,
+	JOIN_REQUEST_SCOPE
 } from './scopes';
 
 const GROUP = 'did:plc:group';
@@ -76,10 +77,11 @@ describe('what a group session may do, by the scope its host granted', () => {
 });
 
 describe("a person's group permissions, as asked", () => {
-	it("are the spec's set, with the group host's method it lacks", () => {
+	it("are the spec's set, with the group host's two methods it lacks", () => {
 		expect(PARTICIPATE_SCOPES).toEqual([
 			'include:org.atgrp.authParticipate',
-			'rpc:org.atgrp.internal.getActorGroups?aud=*'
+			'rpc:org.atgrp.internal.getActorGroups?aud=*',
+			'rpc:org.atgrp.internal.getJoinRequest?aud=*'
 		]);
 		// The set itself grants nothing until a PDS hands it back expanded.
 		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(false);
@@ -90,7 +92,8 @@ describe("a person's group permissions, as asked", () => {
 			'space:org.atgrp.meta?authority=*&skey=self&action=read',
 			'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation&action=read&action=create&action=delete',
 			'rpc?lxm=org.atgrp.requestJoin&lxm=org.atgrp.cancelJoinRequest&lxm=org.atgrp.leaveGroup&aud=*',
-			YOUR_GROUPS_SCOPE
+			YOUR_GROUPS_SCOPE,
+			JOIN_REQUEST_SCOPE
 		];
 		const all = ['atproto', ...oneByOne].join(' ');
 		expect(holdsParticipate(all)).toBe(true);
@@ -106,14 +109,15 @@ describe("a person's group permissions, as asked", () => {
 });
 
 // The spec's org.atgrp.authParticipate as a PDS hands it back expanded, each parameter left at its
-// default dropped (all four actions, here), with "your groups" as asked.
+// default dropped (all four actions, here), with "your groups" and the request read back as asked.
 const PARTICIPATE_EXPANDED = [
 	'atproto',
 	'space:org.atgrp.meta?authority=*&skey=self&action=read',
 	'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation',
 	'space:org.atgrp.inbox?skey=self&action=read&manage=create',
 	'rpc?lxm=org.atgrp.requestJoin&lxm=org.atgrp.cancelJoinRequest&lxm=org.atgrp.leaveGroup&lxm=org.atgrp.mod.submitReport&lxm=org.atgrp.mod.submitAppeal&lxm=org.atgrp.mod.querySelfHistory&aud=*',
-	YOUR_GROUPS_SCOPE
+	YOUR_GROUPS_SCOPE,
+	JOIN_REQUEST_SCOPE
 ].join(' ');
 
 describe("a person's group permissions, as their PDS granted them", () => {

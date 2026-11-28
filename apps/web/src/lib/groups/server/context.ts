@@ -17,6 +17,7 @@ import {
 	holdsMetaRead,
 	holdsParticipate,
 	holdsRpc,
+	JOIN_REQUEST_NSID,
 	type GroupAbilities
 } from '../scopes';
 import {
@@ -31,8 +32,8 @@ import {
 	type LinkedMeta
 } from './group';
 import { requireGroupsEnabled } from './enabled';
-import { confirmAdmitted, hasConfirmation, joinRequested } from './confirmation';
-import { actorGroups } from './host';
+import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
+import { actorGroups, ownJoinRequest } from './host';
 import {
 	isMemberAsPerson,
 	isPermissionRefusal,
@@ -101,8 +102,12 @@ export interface GroupView {
 	 *  it: the page says they are a member now. */
 	admitted: boolean;
 	/** Not a member, with a request to join made here noted as not yet admitted: shown as waiting.
-	 *  The note is this site's own; the host is not asked. */
+	 *  The host is asked whether it still waits when their sign-in may ask it; otherwise the note,
+	 *  this site's own, says so alone. */
 	requested: boolean;
+	/** A request made here that the host no longer has waiting, its note forgotten on this view:
+	 *  turned down, or withdrawn elsewhere, which the host does not tell apart. */
+	requestGone: boolean;
 	/** Signed in, at a group at this site's host, without the group permissions their own sign-in
 	 *  needs to join it or see it as a member, or with them refused by their server or the host. */
 	askAccess: boolean;
@@ -266,6 +271,27 @@ async function ownConfirmation(
 	});
 }
 
+/** A request to join made here, for someone who is not a member: `waiting` by the note, unless the
+ *  host, asked when their sign-in may ask it, says it no longer has it, which makes it `gone` and
+ *  the note forgotten. A host that does not answer leaves the note to say. The note's own expiry
+ *  stays, for the sign-ins that may not ask. */
+async function requestState(
+	caller: CallerSession,
+	groupDid: string
+): Promise<'none' | 'waiting' | 'gone'> {
+	if (!(await joinRequested(caller.did, groupDid))) return 'none';
+	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
+	const waiting = await ownJoinRequest(caller, groupDid).catch((e) => {
+		console.warn(
+			`[groups] ${caller.did}'s request to ${groupDid} was not read back: ${errorKind(e)}`
+		);
+		return null;
+	});
+	if (waiting !== false) return 'waiting';
+	await forgetJoinRequest(caller.did, groupDid);
+	return 'gone';
+}
+
 /** The group read with the caller's own access, whether they are a member, and, for a member,
  *  whether they confirmed it. */
 async function personalRead(caller: CallerSession, groupDid: string): Promise<PersonalRead> {
@@ -417,6 +443,10 @@ export async function groupView(
 		bare = !declared;
 	}
 
+	const request =
+		personal.member === false && caller !== null
+			? await requestState(caller, group.did)
+			: ('none' as const);
 	const read = linked?.meta.profile ?? personal.meta?.profile;
 	const cached = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
 	const profile = read ?? cached ?? null;
@@ -440,8 +470,8 @@ export async function groupView(
 		member: personal.member,
 		confirmed: personal.confirmed,
 		admitted: personal.admitted,
-		requested:
-			personal.member === false && caller !== null && (await joinRequested(caller.did, group.did)),
+		requested: request === 'waiting',
+		requestGone: request === 'gone',
 		askAccess: atHost && caller !== null && (!holdsParticipate(caller.scope) || personal.refused)
 	};
 }

@@ -23,6 +23,7 @@ import {
 	GroupActionRefused,
 	leaveGroup,
 	OwnServerFailed,
+	ownJoinRequest,
 	requestJoin
 } from './host';
 import { XrpcError } from './xrpc';
@@ -164,6 +165,27 @@ describe('leaving a group', () => {
 		hostAnswers(() => new Response('', { status: 502 }));
 		await expect(leaveGroup(caller(), GROUP)).rejects.toThrow();
 		expect(mocks.withdrawConfirmation).not.toHaveBeenCalled();
+	});
+});
+
+describe("the person's own request to join", () => {
+	it("asks the host's own getJoinRequest whether it still waits", async () => {
+		hostAnswers(() =>
+			Response.json({ request: { did: ALICE, createdAt: '2026-11-01T00:00:00Z' } })
+		);
+		const person = caller();
+		expect(await ownJoinRequest(person, GROUP)).toBe(true);
+		expect(person.handle.mock.calls[0][0]).toContain('lxm=org.atgrp.internal.getJoinRequest');
+		const [url, init] = mocks.networkFetch.mock.calls[0];
+		expect(String(url)).toBe(
+			'https://host.example/xrpc/org.atgrp.internal.getJoinRequest?group=did%3Aplc%3Agroup'
+		);
+		expect(init?.method).toBe('GET');
+	});
+
+	it('is gone once the host answers with none: decided, or withdrawn', async () => {
+		hostAnswers(() => Response.json({}));
+		expect(await ownJoinRequest(caller(), GROUP)).toBe(false);
 	});
 });
 

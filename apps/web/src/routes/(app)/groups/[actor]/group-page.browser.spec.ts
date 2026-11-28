@@ -475,6 +475,20 @@ describe("a person's own membership", () => {
 		expect(page.getByRole('button', { name: 'Ask to join' }).elements()).toHaveLength(0);
 	});
 
+	it('says a request made here is no longer waiting, and offers Ask to join again', async () => {
+		const data = personPage({ joinPolicy: 'approval' }, false);
+		render(GroupPage, {
+			data: { ...data, group: { ...data.group, requested: false, requestGone: true } } as never
+		});
+		await expect
+			.poll(shown)
+			.toContain(
+				"Your request to join is no longer waiting: the group's admins turned it down, or it was withdrawn elsewhere."
+			);
+		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
+		expect(shown()).not.toContain('Request sent.');
+	});
+
 	it("offers no join, and says why, when it couldn't tell whether they are a member", async () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, null) as never });
 		await expect.poll(shown).toContain("Whether you're a member of this group couldn't be checked");
@@ -641,7 +655,8 @@ describe("a person's own membership", () => {
 			.poll(() => oauth.requestPermissions.mock.calls[0]?.[0])
 			.toEqual([
 				'include:org.atgrp.authParticipate',
-				'rpc:org.atgrp.internal.getActorGroups?aud=*'
+				'rpc:org.atgrp.internal.getActorGroups?aud=*',
+				'rpc:org.atgrp.internal.getJoinRequest?aud=*'
 			]);
 	});
 

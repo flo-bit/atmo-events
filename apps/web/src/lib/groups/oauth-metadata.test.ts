@@ -40,7 +40,8 @@ describe("a person's sign-in permissions, with groups", () => {
 	it('add joining and "your groups" with groups on', async () => {
 		const groups = [
 			'include:org.atgrp.authParticipate',
-			'rpc:org.atgrp.internal.getActorGroups?aud=*'
+			'rpc:org.atgrp.internal.getActorGroups?aud=*',
+			'rpc:org.atgrp.internal.getJoinRequest?aud=*'
 		];
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([
 			...scopes,

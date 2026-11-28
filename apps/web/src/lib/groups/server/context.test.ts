@@ -24,7 +24,9 @@ const mocks = vi.hoisted(() => ({
 	actorGroups: vi.fn(),
 	confirmAdmitted: vi.fn(),
 	hasConfirmation: vi.fn(),
-	joinRequested: vi.fn()
+	joinRequested: vi.fn(),
+	forgetJoinRequest: vi.fn(),
+	ownJoinRequest: vi.fn()
 }));
 vi.mock('./group', () => ({
 	resolveGroup: mocks.resolveGroup,
@@ -49,11 +51,12 @@ vi.mock('./person', async (actual) => ({
 	readMetaAsPerson: mocks.readMetaAsPerson,
 	isMemberAsPerson: mocks.isMemberAsPerson
 }));
-vi.mock('./host', () => ({ actorGroups: mocks.actorGroups }));
+vi.mock('./host', () => ({ actorGroups: mocks.actorGroups, ownJoinRequest: mocks.ownJoinRequest }));
 vi.mock('./confirmation', () => ({
 	confirmAdmitted: mocks.confirmAdmitted,
 	hasConfirmation: mocks.hasConfirmation,
-	joinRequested: mocks.joinRequested
+	joinRequested: mocks.joinRequested,
+	forgetJoinRequest: mocks.forgetJoinRequest
 }));
 
 import {
@@ -650,13 +653,15 @@ describe('requireStoredLink', () => {
 });
 
 describe('groupView for a person with their own group permissions', () => {
-	/** The participate set as a PDS hands it back expanded, with "your groups". */
+	/** The participate set as a PDS hands it back expanded, with "your groups" and their own request
+	 *  read back. */
 	const PARTICIPATE = [
 		'atproto',
 		'space:org.atgrp.meta?authority=*&skey=self&action=read',
 		'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation',
 		'rpc?lxm=org.atgrp.requestJoin&lxm=org.atgrp.cancelJoinRequest&lxm=org.atgrp.leaveGroup&aud=*',
-		'rpc:org.atgrp.internal.getActorGroups?aud=*'
+		'rpc:org.atgrp.internal.getActorGroups?aud=*',
+		'rpc:org.atgrp.internal.getJoinRequest?aud=*'
 	].join(' ');
 	const person = (scope = PARTICIPATE) => ({ did: ALICE, scope, handle: vi.fn() });
 	const personal = { ...meta, joinPolicy: 'approval' };
@@ -741,12 +746,53 @@ describe('groupView for a person with their own group permissions', () => {
 	it('shows a request made here as waiting after a reload, and writes nothing for it', async () => {
 		mocks.isDeclared.mockResolvedValue(true);
 		mocks.joinRequested.mockResolvedValue(true);
+		mocks.ownJoinRequest.mockResolvedValue(true);
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 			member: false,
 			confirmed: null,
 			requested: true
 		});
 		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
+	});
+
+	describe('a request made here, read back from the host', () => {
+		beforeEach(() => {
+			mocks.isDeclared.mockResolvedValue(true);
+			mocks.joinRequested.mockResolvedValue(true);
+			mocks.forgetJoinRequest.mockResolvedValue(undefined);
+		});
+
+		it('shows it as waiting while the host still has it', async () => {
+			mocks.ownJoinRequest.mockResolvedValue(true);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				requested: true,
+				requestGone: false
+			});
+			expect(mocks.ownJoinRequest).toHaveBeenCalledWith(expect.anything(), GROUP);
+			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
+		});
+
+		it('forgets it, and says so, once the host no longer has it waiting', async () => {
+			mocks.ownJoinRequest.mockResolvedValue(false);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				member: false,
+				requested: false,
+				requestGone: true
+			});
+			expect(mocks.forgetJoinRequest).toHaveBeenCalledWith(ALICE, GROUP);
+		});
+
+		it('keeps showing it as waiting when the host could not be asked', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {});
+			mocks.ownJoinRequest.mockRejectedValue(
+				new XrpcError('org.atgrp.internal.getJoinRequest', 502, null)
+			);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+				requested: true,
+				requestGone: false
+			});
+			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
+		});
 	});
 
 	it('writes no confirmation for a member whose sign-in cannot write it', async () => {

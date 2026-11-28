@@ -1,11 +1,12 @@
-// A person's own acts at the group host: join, cancel a request, leave, and the list of their
-// groups. Each goes to the host as the person, by service auth their PDS signs for the host's DID
+// A person's own acts at the group host: join, cancel a request, leave, the list of their groups,
+// and their own request read back. Each goes to the host as the person, by service auth their PDS signs for the host's DID
 // and the exact method. The host decides every one: there is no check here it does not also make.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
 import {
 	ACTOR_GROUPS_NSID,
 	CANCEL_JOIN_REQUEST_NSID,
+	JOIN_REQUEST_NSID,
 	LEAVE_GROUP_NSID,
 	REQUEST_JOIN_NSID
 } from '../scopes';
@@ -127,6 +128,14 @@ export async function cancelJoinRequest(
 		if (e instanceof XrpcError && e.error === 'JoinRequestNotFound') return 'not-waiting';
 		throw e;
 	}
+}
+
+/** Whether the person's own request to join still waits, by the host's own
+ *  `org.atgrp.internal.getJoinRequest`. The host answers with none once its admins decided it,
+ *  either way, or it was withdrawn, and never says which. */
+export async function ownJoinRequest(caller: CallerSession, groupDid: string): Promise<boolean> {
+	const answer = await asPerson(caller, JOIN_REQUEST_NSID, { query: { group: groupDid } });
+	return answer.request !== undefined && answer.request !== null;
 }
 
 /** The spec asks a member who leaves to delete their confirmation too, in no order. It goes only

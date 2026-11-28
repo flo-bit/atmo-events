@@ -4,7 +4,8 @@
 // an open group here, confirming on the group's page, or asking here to join, by a note of the
 // request kept here. That note has the first load of the group's page that finds them a member
 // write it, whatever brought the load: a visit, another site's link, or the site loading the page
-// ahead when they point at a link to it. The note of a request turned down stays for 90 days, so a
+// ahead when they point at a link to it. The note of a request turned down stays until a load of
+// the page, while they are not a member, finds it gone at the host, or for 90 days, so a
 // membership they come by in another way meanwhile, by an invite say, is confirmed by it too.
 // Deleted when they leave.
 import { env } from 'cloudflare:workers';
@@ -85,8 +86,10 @@ export async function hasConfirmation(
 }
 
 // A request to join made here, noted so the first load of the page after the host admits it writes
-// the confirmation. The note is forgotten then, or when they cancel or leave. The spec has no way
-// to read a request back.
+// the confirmation. The note is forgotten then, when they cancel or leave, or when a load finds the
+// request gone. The spec has no way to read a request back; a host with the reference host's own
+// getJoinRequest is asked whether it still waits (./context.ts), but answers alike once it was
+// admitted, turned down or withdrawn, so a visit that finds the person a member goes by the note.
 // A note their cancel could not forget is cancelled in their browser instead, for as long as the
 // note could last, so the page's next load there neither shows the request nor writes the
 // confirmation by it; asking again here clears that.
