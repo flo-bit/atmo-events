@@ -15,7 +15,8 @@ import { callerSession } from '#lib/private-events/server/caller.js';
 import { spacesServer } from '#lib/private-events/server/spaces-server.js';
 
 const LINK_NOTICES = {
-	'not-here': 'That is not a group at this site’s group host.',
+	'not-here': 'That isn’t a group at a group host atmo can use.',
+	blocked: 'Groups at that group host can’t be used on this site.',
 	failed:
 		"Posting for that group wasn't approved at the group host. Only someone with a role in the group can approve it.",
 	unreachable: "The group host couldn't be reached, so nothing changed. Try again shortly.",

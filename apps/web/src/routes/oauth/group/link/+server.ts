@@ -1,5 +1,6 @@
 import { error, redirect } from '@sveltejs/kit';
-import { atGroupHost, isDeclared, resolveGroup } from '#lib/groups/server/group.js';
+import { isDeclared, resolveGroup } from '#lib/groups/server/group.js';
+import { allowedHostOrigin, hostBlocked } from '#lib/groups/server/host-api.js';
 import { groupPath } from '#lib/groups/server/context.js';
 import {
 	groupSignInAvailable,
@@ -8,8 +9,9 @@ import {
 	startGroupLink
 } from '#lib/groups/server/sign-in.js';
 
-// Starts signing in as a group. The group host decides who may: it turns away anyone
-// without a role in the group. `then` names where to go once approved, from a fixed set.
+// Starts signing in as a group, at whichever group host it is at, unless that host is one this
+// site does not ask. The group host decides who may: it turns away anyone without a role in the
+// group. `then` names where to go once approved, from a fixed set.
 export async function POST({ request, locals }) {
 	if (!groupSignInAvailable()) error(404, 'Not found');
 	if (!locals.did) redirect(303, '/login');
@@ -19,7 +21,8 @@ export async function POST({ request, locals }) {
 	const then = linkDestination(form.get('then'));
 	const actor = typeof value === 'string' ? value.trim().replace(/^@/, '') : '';
 	const group = actor ? await resolveGroup(actor) : null;
-	if (!group || !atGroupHost(group)) redirect(303, '/groups?link=not-here');
+	if (group && hostBlocked(group.pds)) redirect(303, '/groups?link=blocked');
+	if (!group || !allowedHostOrigin(group.pds)) redirect(303, '/groups?link=not-here');
 
 	let url: URL;
 	try {

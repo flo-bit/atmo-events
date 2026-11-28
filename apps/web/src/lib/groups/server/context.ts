@@ -23,6 +23,8 @@ import {
 import {
 	atGroupHost,
 	isDeclared,
+	linkSpaces,
+	linkStillAtHost,
 	readCachedProfiles,
 	readLinkedMeta,
 	repoHasDeclaration,
@@ -32,6 +34,7 @@ import {
 	type LinkedMeta
 } from './group';
 import { requireGroupsEnabled } from './enabled';
+import { allowedHostOrigin } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
 import { actorGroups, ownJoinRequest } from './host';
 import {
@@ -68,8 +71,11 @@ export interface GroupView {
 	home: string | null;
 	/** Its group host's own site: the origin of the PDS its DID document names. */
 	hostSite: GroupHostSite | null;
-	/** Whether this site may link it: the group is at its group host. */
+	/** Whether joining it, and reading it with the caller's own access, are offered: the group is
+	 *  at the group host this site names. */
 	atHost: boolean;
+	/** Whether this site may act for it, approved to post at its group host: any host it asks. */
+	canAct: boolean;
 	/** Present when the caller linked the group and the session still works. */
 	linked: LinkedGroup | null;
 	/** The caller linked it, but the group's PDS no longer takes the session. */
@@ -162,7 +168,7 @@ async function readLinked(
 	const handle = groupHandle(session, personDid);
 	try {
 		const [meta, listed, token] = await Promise.all([
-			readLinkedMeta(handle, groupDid),
+			readLinkedMeta(handle, groupDid, linkSpaces(session)),
 			repoHasDeclaration(handle, groupDid),
 			// As granted at the approval; a refresh would not change it.
 			session.getTokenInfo(false)
@@ -347,6 +353,8 @@ export async function groupView(
 	const group = await resolveGroup(actor);
 	if (!group) error(404, GROUP_NOT_FOUND);
 	const atHost = atGroupHost(group);
+	/** Its group host, when it is one this site asks at all. */
+	const hostOrigin = allowedHostOrigin(group.pds);
 
 	let linked: GroupView['linked'] = null;
 	let relink = false;
@@ -374,9 +382,14 @@ export async function groupView(
 			});
 		}
 	}
-	// A link is read only while the group is at this site's group host, and through it: one to a
-	// group that moved, or made at a host this site no longer uses, can only come off.
-	if (session && callerDid && atHost && (await linkAtGroupHost(session))) {
+	// A link is read only while the host it was approved at is still the group's host, and through
+	// that host: one to a group that moved, or at a host this site no longer asks, can only come off.
+	if (
+		session &&
+		callerDid &&
+		hostOrigin !== null &&
+		(await linkStillAtHost(session, group)) !== false
+	) {
 		const read = await linkedRead(session, group.did, callerDid);
 		if (read === 'refused') relink = true;
 		else if (read === 'unreachable') unreachable = true;
@@ -459,6 +472,7 @@ export async function groupView(
 		home: groupHome(group.handle),
 		hostSite: groupHostSite(group.pds),
 		atHost: groupSignInAvailable() && atHost,
+		canAct: groupSignInAvailable() && hostOrigin !== null,
 		linked,
 		relink,
 		hasLink,
@@ -519,21 +533,8 @@ export function groupHostSite(pds: string | null | undefined): GroupHostSite | n
 	}
 }
 
-/** Whether the session's PDS, as it was when the link was approved, is this site's group host now:
- *  read from the stored session, with no call to the host. */
-async function linkAtGroupHost(session: OAuthSession): Promise<boolean> {
-	try {
-		return atGroupHost({ pds: (await session.getTokenInfo(false)).aud });
-	} catch {
-		// What the session says of itself is read again by the linked read, which tells a broken
-		// link from an outage.
-		return true;
-	}
-}
-
-/** For a write as the group: the caller's own linked session, or the same 404. Only while the
- *  group is at this site's group host now, as its DID document says, and the link was approved
- *  there, as the session says: the same as a read. */
+/** For a write as the group: the caller's own linked session, or the same 404. Only while the host
+ *  the link was approved at is still the group's host; the writes go to that host. */
 export async function requireGroupWriter(
 	groupDid: string,
 	callerDid: string | null
@@ -543,9 +544,7 @@ export async function requireGroupWriter(
 	const session = await groupSession(groupDid, callerDid).catch(() => null);
 	if (!session) error(404, GROUP_NOT_FOUND);
 	const group = await resolveGroup(groupDid);
-	if (!group || !atGroupHost(group) || !(await linkAtGroupHost(session))) {
-		error(404, GROUP_NOT_FOUND);
-	}
+	if (!group || (await linkStillAtHost(session, group)) === false) error(404, GROUP_NOT_FOUND);
 	return { did: groupDid, handle: groupHandle(session, callerDid) };
 }
 

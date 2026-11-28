@@ -495,7 +495,7 @@
 		     new event if what is approved there lets atmo post. Not offered while the link is kept but
 		     the host can't be reached or won't show the group to this site: approving again would
 		     change nothing. -->
-		{#if !group.linked && group.atHost && data.signedIn && !group.unreachable && !group.hidden && (group.relink || offersPosting || group.hasLink)}
+		{#if !group.linked && group.canAct && data.signedIn && !group.unreachable && !group.hidden && (group.relink || offersPosting || group.hasLink)}
 			{@const host = group.hostSite?.name ?? 'the group host'}
 			<div
 				class="border-base-200 dark:border-base-800 text-base-600 dark:text-base-400 mb-10 flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-4 text-sm"

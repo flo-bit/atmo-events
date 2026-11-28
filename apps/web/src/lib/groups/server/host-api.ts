@@ -78,6 +78,15 @@ function hostRefusal(address: string | null | undefined): string | null {
 	return null;
 }
 
+/** Whether `address` is at an origin GROUP_HOSTS_BLOCKED lists. */
+export function hostBlocked(address: string | null | undefined): boolean {
+	try {
+		return blockedOrigins().has(new URL(address ?? '').origin);
+	} catch {
+		return false;
+	}
+}
+
 /** The origin of `address` when it may be a group host this site asks: https at its default port,
  *  or plain http on an isolated network; no credentials, IP address, localhost or name without a
  *  dot; not in GROUP_HOSTS_BLOCKED. The host GROUP_HOST_URL names is taken as named, unless

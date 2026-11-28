@@ -28,7 +28,9 @@ const mocks = vi.hoisted(() => ({
 	forgetJoinRequest: vi.fn(),
 	ownJoinRequest: vi.fn()
 }));
-vi.mock('./group', () => ({
+vi.mock('./group', async (actual) => ({
+	linkSpaces: (await actual<typeof import('./group')>()).linkSpaces,
+	linkStillAtHost: (await actual<typeof import('./group')>()).linkStillAtHost,
 	resolveGroup: mocks.resolveGroup,
 	isDeclared: mocks.isDeclared,
 	readLinkedMeta: mocks.readGroupMeta,
@@ -98,6 +100,7 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	sessions = memoryKV();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_SESSIONS: sessions });
+	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.resolveGroup.mockResolvedValue(resolved);
 	mocks.readCachedProfiles.mockResolvedValue(new Map());
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
@@ -138,7 +141,8 @@ describe('groupView for a visitor', () => {
 			linked: null,
 			relink: false,
 			hasLink: false,
-			atHost: true
+			atHost: true,
+			canAct: true
 		});
 	});
 
@@ -564,6 +568,57 @@ describe('a link dropped for the role by a load nobody saw', () => {
 	});
 });
 
+describe('a link to a group at another group host', () => {
+	const OTHER = 'https://other.example';
+
+	beforeEach(() => {
+		mocks.atGroupHost.mockImplementation(
+			({ pds }: { pds: string }) => pds === 'https://host.example'
+		);
+		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: OTHER });
+		mocks.groupSession.mockResolvedValue(linkedSession(ADMIN_SCOPE, `${OTHER}/`));
+		mocks.readGroupMeta.mockResolvedValue(meta);
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.isDeclared.mockResolvedValue(true);
+	});
+
+	it('is read as the group, through the host it was approved at', async () => {
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			name: 'Knitters',
+			linked: { meta: { public: true }, can: { post: true } },
+			canAct: true,
+			// Joining there is not offered yet.
+			atHost: false
+		});
+		const [, did, hosts] = mocks.readGroupMeta.mock.calls[0];
+		expect(did).toBe(GROUP);
+		expect(await hosts.repoHost(GROUP)).toBe(OTHER);
+	});
+
+	it('is written through while the group is still there', async () => {
+		expect((await requireGroupWriter(GROUP, ALICE)).did).toBe(GROUP);
+	});
+
+	it('is neither read nor written through at a blocked host, which nothing is offered for', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: OTHER });
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			linked: null,
+			hasLink: true,
+			canAct: false
+		});
+		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
+		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({ status: 404 });
+	});
+
+	it('is the same 404 to write through for a group that cannot be found now', async () => {
+		mocks.resolveGroup.mockResolvedValue(null);
+		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+			status: 404,
+			body: { message: GROUP_NOT_FOUND }
+		});
+	});
+});
+
 describe('a link to a group no longer at the group host', () => {
 	const atHost = ({ pds }: { pds: string }) => pds === 'https://host.example';
 
@@ -584,6 +639,7 @@ describe('a link to a group no longer at the group host', () => {
 			atHost: false
 		});
 		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
+		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({ status: 404 });
 	});
 
 	it('is not read, nor written through, when it was approved at another host', async () => {

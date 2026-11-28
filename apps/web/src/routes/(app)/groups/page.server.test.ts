@@ -140,6 +140,12 @@ describe('the groups list', () => {
 		expect((await load(request('?link=signed-out'))).notice).toBe(
 			'You were signed out before that finished, so nothing changed. Sign in and try again.'
 		);
+		expect((await load(request('?link=blocked'))).notice).toBe(
+			'Groups at that group host can’t be used on this site.'
+		);
+		expect((await load(request('?link=not-here'))).notice).toBe(
+			'That isn’t a group at a group host atmo can use.'
+		);
 		for (const link of ['toString', 'constructor', '__proto__', 'nope']) {
 			expect((await load(request(`?link=${link}`))).notice).toBeNull();
 		}

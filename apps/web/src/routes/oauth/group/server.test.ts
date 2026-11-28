@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
 
 const mocks = vi.hoisted(() => ({
 	resolveGroup: vi.fn(),
-	atGroupHost: vi.fn(),
 	isDeclared: vi.fn(),
 	available: vi.fn(),
 	startGroupLink: vi.fn(),
@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('#lib/groups/server/group.js', () => ({
 	resolveGroup: mocks.resolveGroup,
-	atGroupHost: mocks.atGroupHost,
 	isDeclared: mocks.isDeclared
 }));
 vi.mock('#lib/groups/server/sign-in.js', () => ({
@@ -47,8 +46,13 @@ const callback = (did: string | null) =>
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.available.mockReturnValue(true);
-	mocks.resolveGroup.mockResolvedValue({ did: GROUP, handle: 'knit.example', pds: 'https://h' });
-	mocks.atGroupHost.mockReturnValue(true);
+	Object.assign(env, { GROUP_HOST_URL: 'https://h.example' });
+	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+	mocks.resolveGroup.mockResolvedValue({
+		did: GROUP,
+		handle: 'knit.example',
+		pds: 'https://h.example'
+	});
 	mocks.hasGroupSession.mockResolvedValue(false);
 	mocks.isDeclared.mockResolvedValue(true);
 	vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -73,25 +77,51 @@ describe('starting a link', () => {
 		expect(mocks.startGroupLink).not.toHaveBeenCalled();
 	});
 
-	it('refuses a group at another host', async () => {
-		mocks.atGroupHost.mockReturnValue(false);
+	it('starts a link for a group at any group host, not only the one the site names', async () => {
+		mocks.resolveGroup.mockResolvedValue({
+			did: GROUP,
+			handle: null,
+			pds: 'https://other.example'
+		});
+		mocks.startGroupLink.mockResolvedValue(new URL('https://other.example/oauth/authorize?x=1'));
 		await expect(POST(linkRequest('@knit.example', ALICE))).rejects.toMatchObject({
-			location: '/groups?link=not-here'
+			location: 'https://other.example/oauth/authorize?x=1'
 		});
 		expect(mocks.resolveGroup).toHaveBeenCalledWith('knit.example');
+		expect(mocks.startGroupLink).toHaveBeenCalledWith(GROUP, ALICE, undefined);
+	});
+
+	it.each([
+		['no group at all', null],
+		['a server that is no group host this site asks', 'http://10.0.0.1'],
+		['a server on localhost', 'https://localhost']
+	])('refuses %s', async (_why, pds) => {
+		mocks.resolveGroup.mockResolvedValue(pds ? { did: GROUP, handle: null, pds } : null);
+		await expect(POST(linkRequest(GROUP, ALICE))).rejects.toMatchObject({
+			location: '/groups?link=not-here'
+		});
+		expect(mocks.startGroupLink).not.toHaveBeenCalled();
+	});
+
+	it('refuses a group at a blocked host, and says so', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://h.example' });
+		await expect(POST(linkRequest(GROUP, ALICE))).rejects.toMatchObject({
+			location: '/groups?link=blocked'
+		});
+		expect(mocks.startGroupLink).not.toHaveBeenCalled();
 	});
 
 	it("sends the browser to the group's host for the signed-in person", async () => {
-		mocks.startGroupLink.mockResolvedValue(new URL('https://h/oauth/authorize?x=1'));
+		mocks.startGroupLink.mockResolvedValue(new URL('https://h.example/oauth/authorize?x=1'));
 		await expect(POST(linkRequest(GROUP, ALICE))).rejects.toMatchObject({
 			status: 303,
-			location: 'https://h/oauth/authorize?x=1'
+			location: 'https://h.example/oauth/authorize?x=1'
 		});
 		expect(mocks.startGroupLink).toHaveBeenCalledWith(GROUP, ALICE, undefined);
 	});
 
 	it('passes on where to go once approved', async () => {
-		mocks.startGroupLink.mockResolvedValue(new URL('https://h/oauth/authorize?x=1'));
+		mocks.startGroupLink.mockResolvedValue(new URL('https://h.example/oauth/authorize?x=1'));
 		await expect(POST(linkRequest(GROUP, ALICE, 'post'))).rejects.toMatchObject({ status: 303 });
 		expect(mocks.startGroupLink).toHaveBeenLastCalledWith(GROUP, ALICE, 'post');
 	});

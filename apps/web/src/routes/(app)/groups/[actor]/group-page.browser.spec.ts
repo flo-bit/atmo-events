@@ -72,6 +72,7 @@ function linkedPage(
 			home: 'https://knit.example/',
 			hostSite: { url: 'https://host.example/', name: 'host.example' },
 			atHost: true,
+			canAct: true,
 			linked: {
 				meta: { profile: { name: 'Knitters', description: null }, public: linked.public },
 				listed: linked.listed,
@@ -240,6 +241,7 @@ function personPage(
 			home: 'https://knit.example/',
 			hostSite: { url: 'https://host.example/', name: 'host.example' },
 			atHost: true,
+			canAct: true,
 			linked: null,
 			relink: false,
 			hasLink: false,
@@ -372,6 +374,21 @@ describe('posting for the group, offered to its members', () => {
 		expect(
 			page.getByRole('button', { name: 'Stop posting for this group' }).elements()
 		).toHaveLength(1);
+	});
+
+	it('asks to approve again at a group host other than the one the site names', async () => {
+		const data = personPage(null, null);
+		const group = {
+			...data.group,
+			hostSite: { url: 'https://other.example/', name: 'other.example' },
+			atHost: false,
+			relink: true,
+			hasLink: true
+		};
+		render(GroupPage, { data: { ...data, group } as never });
+		await expect.poll(shown).toContain('Posting for this group stopped working at other.example.');
+		await expect.element(page.getByRole('button', { name: 'Approve again' })).toBeVisible();
+		expect(page.getByRole('button', { name: /join/i }).elements()).toHaveLength(0);
 	});
 });
 

@@ -46,12 +46,13 @@ vi.mock('@svelte-atproto/oauth/network', () => ({
 import {
 	atGroupHost,
 	forgetHeldAtGroupHost,
-	groupHostSpaces,
 	heldAtGroupHost,
 	homeFor,
 	isDeclared,
 	listDeclaredGroups,
 	listGroupServers,
+	linkSpaces,
+	linkStillAtHost,
 	listUpcomingGroups,
 	parseGroupProfile,
 	readGroupLabels,
@@ -86,12 +87,54 @@ describe('resolveGroup', () => {
 	});
 });
 
+/** A stored link's session, as far as it says where it was approved. */
+const session = (aud: string) =>
+	({ getTokenInfo: vi.fn(async () => ({ aud })) }) as unknown as Parameters<
+		typeof linkStillAtHost
+	>[0];
+
 describe("a link's reads of the group's spaces", () => {
-	it('go to the configured group host, whatever the DID document names now', async () => {
-		expect(await groupHostSpaces.repoHost(GROUP)).toBe('https://host.example');
+	it('go to the host the link was approved at, whatever the DID document names now', async () => {
+		const hosts = linkSpaces(session('https://other.example/'));
+		expect(await hosts.repoHost(GROUP)).toBe('https://other.example');
 		expect(mocks.resolve).not.toHaveBeenCalled();
-		Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-		await expect(groupHostSpaces.repoHost(GROUP)).rejects.toThrow();
+	});
+
+	it('go nowhere for a link approved at a host this site does not ask', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://other.example' });
+		await expect(linkSpaces(session('https://other.example')).repoHost(GROUP)).rejects.toThrow();
+		await expect(linkSpaces(session('http://127.0.0.1')).repoHost(GROUP)).rejects.toThrow();
+		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+	});
+});
+
+describe('linkStillAtHost', () => {
+	it("is true while the link's host is the group's host, at any group host", async () => {
+		expect(await linkStillAtHost(session('https://host.example'), { pds: HOST })).toBe(true);
+		expect(
+			await linkStillAtHost(session('https://other.example/'), { pds: 'https://other.example' })
+		).toBe(true);
+	});
+
+	it('is false once the group names another host, or its host is not one this site asks', async () => {
+		expect(
+			await linkStillAtHost(session('https://host.example'), { pds: 'https://other.example' })
+		).toBe(false);
+		expect(await linkStillAtHost(session('http://10.0.0.1'), { pds: 'http://10.0.0.1' })).toBe(
+			false
+		);
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'other.example' });
+		expect(
+			await linkStillAtHost(session('https://other.example'), { pds: 'https://other.example' })
+		).toBe(false);
+		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+	});
+
+	it('is null, with no call, when the stored session does not say', async () => {
+		const unreadable = session(HOST);
+		vi.mocked(unreadable.getTokenInfo).mockRejectedValue(new Error('gone'));
+		expect(await linkStillAtHost(unreadable, { pds: HOST })).toBeNull();
+		expect(mocks.networkFetch).not.toHaveBeenCalled();
 	});
 });
 

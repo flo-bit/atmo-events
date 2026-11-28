@@ -5,6 +5,7 @@
 import { env, waitUntil } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
+import type { OAuthSession } from '@atcute/oauth-node-client';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
 import { fetchOtherServer, timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { didSpaceHosts, type SpaceHosts } from '#lib/spaces/server/space-credential.js';
@@ -25,6 +26,7 @@ import {
 } from '../ids';
 import { groupJoinPolicy, groupWebsite } from '../fields';
 import { groupHostUrl } from './enabled';
+import { allowedHostOrigin } from './host-api';
 import {
 	cachedProfiles,
 	cacheProfile,
@@ -64,7 +66,7 @@ export function groupHostOrigin(): string | null {
 	return groupHostUrl()?.origin ?? null;
 }
 
-/** This site changes only groups whose PDS is its own group host. */
+/** Whether the group's PDS is the group host this site names. Joining is offered only there. */
 export function atGroupHost(group: Pick<ResolvedGroup, 'pds'>): boolean {
 	const origin = groupHostOrigin();
 	if (origin === null) return false;
@@ -75,18 +77,47 @@ export function atGroupHost(group: Pick<ResolvedGroup, 'pds'>): boolean {
 	}
 }
 
-/** A group's spaces as this site reads them through a link: their authority is the configured
- *  group host, whatever the group's DID document says now, so a document changed since the link
- *  cannot send the link's reads elsewhere. Only the key that checks the host's answers comes from
- *  the document. */
-export const groupHostSpaces: SpaceHosts = {
-	repoHost: async () => {
-		const origin = groupHostOrigin();
-		if (!origin) throw new Error('no group host is set');
-		return origin;
-	},
-	kemKey: (did, fresh) => didSpaceHosts.kemKey(did, fresh)
-};
+type LinkSession = Pick<OAuthSession, 'getTokenInfo'>;
+
+/** The host a link was approved at: the origin its token is for (`aud`), kept with the session, so
+ *  read with no call to the host. Null when it is not a host this site asks. */
+async function linkHost(session: LinkSession): Promise<string | null> {
+	return allowedHostOrigin((await session.getTokenInfo(false)).aud);
+}
+
+/** Whether the host a link was approved at is still the group's host today: the PDS its DID
+ *  document names, as a host this site asks. False once the group names another host, or its host
+ *  is blocked; null when the stored session cannot say, which the link's own read tells apart. A
+ *  link is used only while this holds, so it never acts at a host it was not approved at. */
+export async function linkStillAtHost(
+	session: LinkSession,
+	group: Pick<ResolvedGroup, 'pds'>
+): Promise<boolean | null> {
+	const host = allowedHostOrigin(group.pds);
+	if (host === null) return false;
+	let approvedAt: string | null;
+	try {
+		approvedAt = await linkHost(session);
+	} catch {
+		return null;
+	}
+	return approvedAt === host;
+}
+
+/** A group's spaces as this site reads them through a link: their authority is the host the link
+ *  was approved at, whatever the group's DID document says now, so a document changed since the
+ *  link cannot send the link's reads elsewhere. Only the key that checks the host's answers comes
+ *  from the document. */
+export function linkSpaces(session: LinkSession): SpaceHosts {
+	return {
+		repoHost: async () => {
+			const origin = await linkHost(session);
+			if (!origin) throw new Error('the link was approved at a host this site does not ask');
+			return origin;
+		},
+		kemKey: (did, fresh) => didSpaceHosts.kemKey(did, fresh)
+	};
+}
 
 /** The index alone answers, so a declaration moderation hid stays hidden. Throws when the
  *  index cannot say, so "could not ask" never reads as "not declared". */
@@ -372,7 +403,7 @@ export interface LinkedMeta extends GroupMeta {
 export async function readLinkedMeta(
 	handle: XrpcHandle,
 	groupDid: string,
-	hosts: SpaceHosts = groupHostSpaces
+	hosts: SpaceHosts
 ): Promise<LinkedMeta> {
 	const reader = credentialSpaceReader({ handle }, hosts);
 	const space = metaSpaceUri(groupDid);
