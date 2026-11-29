@@ -626,6 +626,18 @@ describe('readPrivateEventPage', () => {
 		expect(page?.attendees.goingCount).toBe(0);
 	});
 
+	it.each([
+		// Strict comparison: an object or a list never equals the URI, and nothing is coerced
+		// (coercing {"toString":null} would throw).
+		['an object', { toString: null }],
+		['a list holding the event’s URI', [EVENT_URI]]
+	])('counts no answer whose subject’s URI is %s, and still counts the others', async (_, uri) => {
+		theSpaceHolds({ [GUEST]: rsvp('going', uri as unknown as string), [OTHER]: rsvp('going') });
+		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		const page = await readPrivateEventPage(caller(HOST, HOST_SCOPE), EVENT);
+		expect(page?.attendees.going.map((a) => a.did)).toEqual([OTHER]);
+	});
+
 	it('names people by their public name where they have one, and by handle where not', async () => {
 		const names: Record<string, string> = { [GUEST]: 'Guest Person', [HOST]: 'Host Person' };
 		publicProfile.mockImplementation(async (did) =>
@@ -820,6 +832,24 @@ describe('myPrivateEvents', () => {
 		expect(events[0]).toMatchObject({ href: expect.stringContaining('/private/') });
 		expect(guest.sent[0].query.get('spaceType')).toBe('community.lexicon.calendar.collection');
 		expect(guest.sent[0].query.has('spaceDid')).toBe(false);
+	});
+
+	it('skips a listed space that is not a private calendar', async () => {
+		reader.get.mockResolvedValue(spaceRecord(HOST, EVENT_COLLECTION, RECORD));
+		const guest = caller(GUEST, GUEST_SCOPE, {
+			'com.atproto.space.listSpaces': () =>
+				Response.json({
+					spaces: [
+						{ space: `at:space/${HOST}/org.atgrp.meta/3lccccccccccc` },
+						{ space: SPACE },
+						{ space: `at://${HOST}/space/community.lexicon.calendar.collection/3ldddddddddddd` }
+					]
+				})
+		});
+		const { events, incomplete } = await myPrivateEvents(guest);
+		expect(events.map((e) => e.event.rkey)).toEqual([RKEY]);
+		expect(incomplete).toBe(false);
+		expect(reader.get).toHaveBeenCalledTimes(1);
 	});
 
 	it('asks only for their own spaces without a guest’s grant, which is all the PDS would give', async () => {
