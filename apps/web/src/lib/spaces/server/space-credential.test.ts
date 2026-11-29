@@ -222,6 +222,31 @@ describe('exchangeSpaceCredential', () => {
 		}
 	});
 
+	it('with no holder, asks no one for a delegation token and sends none', async () => {
+		const net = network({});
+		const cred = await exchangeSpaceCredential(null, MEMBERS, GROUP_HOST);
+
+		expect(net.delegations).toEqual([]);
+		expect(net.exchanges.map(({ body }) => body)).toEqual([
+			{ space: MEMBERS, credentialKey: cred.signer.did() }
+		]);
+		expect(cred.token).toBe(credentialFor(undefined));
+	});
+
+	it.each([
+		// What a group host answers anyone for a space not open to all, and for one it deleted.
+		['SpaceNotFound', true],
+		['SpaceDeleted', true],
+		// A group its host switched off: not word that it is private, so an outage.
+		['RepoDeactivated', false]
+	] as const)('with no holder, tells a refusal from an outage (%s)', async (error, refused) => {
+		const net = network({ exchange: () => json(400, { error }) });
+		const thrown = await exchangeSpaceCredential(null, MEMBERS, GROUP_HOST).catch((e) => e);
+		expect(net.exchanges).toHaveLength(1);
+		expect(isSpaceAccessDenied(thrown)).toBe(refused);
+		expect(String(thrown)).toContain(error);
+	});
+
 	it('reads a deleted space as a refusal, not an outage', async () => {
 		const net = network({ exchange: () => json(400, { error: 'SpaceDeleted' }) });
 		await expect(readAs(net.holder)).rejects.toSatisfy(isSpaceAccessDenied);

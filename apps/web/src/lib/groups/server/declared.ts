@@ -40,8 +40,13 @@ const PROFILES_TABLE = `CREATE TABLE IF NOT EXISTS ${PROFILES} (
 		name TEXT NOT NULL,
 		description TEXT,
 		handle TEXT,
-		website TEXT
+		website TEXT,
+		checked_at INTEGER
 	)`;
+
+/** How long a cached profile counts as current: a group page that has no other read of the group
+ *  reads it again, as anyone, once its copy is older (`checked_at`, in ms). */
+export const PROFILE_FRESH_MS = 10 * 60 * 1000;
 
 /** Each group's next event as the scheduled job last found it (storeNextEvents), so a list reads
  *  it by key instead of looking through the group's events on every view. A group with no event
@@ -488,31 +493,49 @@ export interface StoredProfile {
 	website?: string;
 }
 
+export interface CachedProfile extends StoredProfile {
+	/** When it was last read at the group's host, in ms; left out for one kept before that was. */
+	checkedAt?: number;
+}
+
 export async function cachedProfiles(
 	db: Database,
 	dids: string[]
-): Promise<Map<string, StoredProfile>> {
-	const profiles = new Map<string, StoredProfile>();
+): Promise<Map<string, CachedProfile>> {
+	const profiles = new Map<string, CachedProfile>();
 	if (dids.length === 0) return profiles;
 	const { results } = await db
 		.prepare(
-			`SELECT did, name, description, handle, website FROM ${PROFILES}
+			`SELECT did, name, description, handle, website, checked_at FROM ${PROFILES}
 			WHERE did IN (SELECT value FROM json_each(?))`
 		)
 		.bind(JSON.stringify(dids))
-		.all<Omit<StoredProfile, 'website'> & { did: string; website: string | null }>();
-	for (const { did, website, ...profile } of results ?? []) {
-		profiles.set(did, { ...profile, ...(website ? { website } : {}) });
+		.all<
+			Omit<StoredProfile, 'website'> & {
+				did: string;
+				website: string | null;
+				checked_at: number | null;
+			}
+		>();
+	for (const { did, website, checked_at, ...profile } of results ?? []) {
+		profiles.set(did, {
+			...profile,
+			...(website ? { website } : {}),
+			...(checked_at === null ? {} : { checkedAt: checked_at })
+		});
 	}
 	return profiles;
 }
 
-/** Keeps `profile` for the group, or with null removes what was kept. A profile that is the same
- *  as the one kept writes nothing. */
+/** Keeps `profile` for the group, as read at its host at `checkedAt`, or with null removes what was
+ *  kept. A profile that is the same as the one kept writes nothing, unless its checked time is more
+ *  than half of PROFILE_FRESH_MS old: so a group read on every view writes at most that often, and
+ *  is not read again for a visitor while someone reads it. */
 export async function cacheProfile(
 	db: Database,
 	did: string,
-	profile: StoredProfile | null
+	profile: StoredProfile | null,
+	checkedAt = Date.now()
 ): Promise<void> {
 	if (!profile) {
 		await db.prepare(`DELETE FROM ${PROFILES} WHERE did = ?`).bind(did).run();
@@ -520,13 +543,23 @@ export async function cacheProfile(
 	}
 	await db
 		.prepare(
-			`INSERT INTO ${PROFILES} (did, name, description, handle, website) VALUES (?, ?, ?, ?, ?)
+			`INSERT INTO ${PROFILES} (did, name, description, handle, website, checked_at)
+			VALUES (?, ?, ?, ?, ?, ?)
 			ON CONFLICT (did) DO UPDATE SET
 				name = excluded.name, description = excluded.description, handle = excluded.handle,
-				website = excluded.website
+				website = excluded.website, checked_at = excluded.checked_at
 			WHERE name IS NOT excluded.name OR description IS NOT excluded.description
-				OR handle IS NOT excluded.handle OR website IS NOT excluded.website`
+				OR handle IS NOT excluded.handle OR website IS NOT excluded.website
+				OR checked_at IS NULL OR checked_at <= ?`
 		)
-		.bind(did, profile.name, profile.description, profile.handle, profile.website ?? null)
+		.bind(
+			did,
+			profile.name,
+			profile.description,
+			profile.handle,
+			profile.website ?? null,
+			checkedAt,
+			checkedAt - PROFILE_FRESH_MS / 2
+		)
 		.run();
 }

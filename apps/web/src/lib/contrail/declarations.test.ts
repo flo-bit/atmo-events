@@ -13,6 +13,7 @@ import {
 	groupLabels,
 	groupServers,
 	NEXT_EVENT_LOOKAHEAD,
+	PROFILE_FRESH_MS,
 	storeNextEvents,
 	UPCOMING_PER_SERVER,
 	upcomingGroups
@@ -22,6 +23,9 @@ import { memoryKV } from '../groups/server/__fixtures__/kv';
 const DECLARATION = 'org.atgrp.declaration';
 const EVENT = 'community.lexicon.calendar.event';
 const NOW = '2030-06-01T12:00:00.000Z';
+
+/** When a cached profile was read at its group's host. */
+const CHECKED = Date.parse(NOW);
 
 /** `minutes` from NOW. */
 const at = (minutes: number) => new Date(Date.parse(NOW) + minutes * 60_000).toISOString();
@@ -766,17 +770,31 @@ describe('what a list shows of a group', () => {
 	it('keeps a cached profile, writes nothing for the same one again, and removes it', async () => {
 		const db = await setup();
 		const knitters = { name: 'Knitters', description: 'Yarn', handle: 'knit.example' };
-		await cacheProfile(db, 'did:plc:g', knitters);
+		await cacheProfile(db, 'did:plc:g', knitters, CHECKED);
 		const written = await totalChanges(db);
-		await cacheProfile(db, 'did:plc:g', { ...knitters });
+		await cacheProfile(db, 'did:plc:g', { ...knitters }, CHECKED);
 		expect(await totalChanges(db)).toBe(written);
-		await cacheProfile(db, 'did:plc:g', { ...knitters, name: 'Purl' });
+		await cacheProfile(db, 'did:plc:g', { ...knitters, name: 'Purl' }, CHECKED);
 		expect((await cachedProfiles(db, ['did:plc:g', 'did:plc:none'])).get('did:plc:g')).toEqual({
 			...knitters,
-			name: 'Purl'
+			name: 'Purl',
+			checkedAt: CHECKED
 		});
 		await cacheProfile(db, 'did:plc:g', null);
 		expect(await cachedProfiles(db, ['did:plc:g'])).toEqual(new Map());
+	});
+
+	it('keeps when a profile was read, and writes the same one again once that is half PROFILE_FRESH_MS old', async () => {
+		const db = await setup();
+		const knitters = { name: 'Knitters', description: null, handle: null };
+		const checkedAt = async () =>
+			(await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')?.checkedAt;
+		await cacheProfile(db, 'did:plc:g', knitters, CHECKED);
+		const half = CHECKED + PROFILE_FRESH_MS / 2;
+		await cacheProfile(db, 'did:plc:g', knitters, half - 1);
+		expect(await checkedAt()).toBe(CHECKED);
+		await cacheProfile(db, 'did:plc:g', knitters, half);
+		expect(await checkedAt()).toBe(half);
 	});
 
 	it("keeps a cached profile's website", async () => {
@@ -784,13 +802,17 @@ describe('what a list shows of a group', () => {
 		await new Contrail(servedConfig(true)).init(db);
 		await ensureGroupSchema(db);
 		const knitters = { name: 'Knitters', description: null, handle: null };
-		await cacheProfile(db, 'did:plc:g', { ...knitters, website: 'https://knit.example/' });
+		await cacheProfile(db, 'did:plc:g', { ...knitters, website: 'https://knit.example/' }, CHECKED);
 		expect((await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')).toEqual({
 			...knitters,
-			website: 'https://knit.example/'
+			website: 'https://knit.example/',
+			checkedAt: CHECKED
 		});
 		// Its website taken away is a change too.
-		await cacheProfile(db, 'did:plc:g', knitters);
-		expect((await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')).toEqual(knitters);
+		await cacheProfile(db, 'did:plc:g', knitters, CHECKED);
+		expect((await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')).toEqual({
+			...knitters,
+			checkedAt: CHECKED
+		});
 	});
 });

@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env, waitUntil } from 'cloudflare:workers';
 import { fakeKemHost } from '#lib/spaces/server/__fixtures__/space-mac-host.js';
-import { SpaceAccessDenied, type SpaceHosts } from '#lib/spaces/server/space-credential.js';
+import {
+	didSpaceHosts,
+	SpaceAccessDenied,
+	type SpaceHosts
+} from '#lib/spaces/server/space-credential.js';
 import { memoryKV, type MemoryKV } from './__fixtures__/kv';
 import { isAuthRefused, isRoleRefused, XrpcError, type XrpcHandle } from './xrpc';
 
@@ -56,6 +60,7 @@ import {
 	parseGroupProfile,
 	readGroupLabels,
 	readLinkedMeta,
+	readPublicMeta,
 	repoHasDeclaration,
 	resolveGroup,
 	storeCachedProfile,
@@ -431,6 +436,60 @@ describe('readLinkedMeta', () => {
 		expect(thrown).toBeInstanceOf(XrpcError);
 		expect(isRoleRefused(thrown)).toBe(false);
 		expect(isAuthRefused(thrown)).toBe(false);
+	});
+});
+
+describe('readPublicMeta', () => {
+	/** The group's host, which gives a credential to anyone unless `refuse` names its answer. */
+	function hostForAnyone(refuse?: string) {
+		const exchanges: unknown[] = [];
+		const asked: URL[] = [];
+		vi.spyOn(didSpaceHosts, 'kemKey').mockResolvedValue(kem.did);
+		mocks.networkFetch.mockImplementation(async (input, init) => {
+			const url = new URL(String(input));
+			asked.push(url);
+			if (url.pathname === '/xrpc/com.atproto.space.authorizeSpaceSync') {
+				exchanges.push(JSON.parse(String(init?.body)));
+				if (refuse) return Response.json({ error: refuse }, { status: 400 });
+				return Response.json({ credential: 'credential' });
+			}
+			const q = url.searchParams;
+			const value = {
+				'org.atgrp.about': { displayName: 'Knitters' },
+				'com.atproto.space.policy': { policy: { grants: [], publicRead: true } }
+			}[q.get('collection')!];
+			const uri = `${q.get('space')}/${q.get('repo')}/${q.get('collection')}/${q.get('rkey')}`;
+			const answered = await kem.recordAnswer(new Headers(init?.headers), { uri, cid: 'b', value });
+			return Response.json({ uri, cid: answered.cid, value }, { headers: answered.headers });
+		});
+		return { exchanges, asked };
+	}
+
+	it("reads the about record and the policy with no one's token, at the group's host only", async () => {
+		const host = hostForAnyone();
+		expect(await readPublicMeta(GROUP, HOST)).toEqual({
+			profile: { name: 'Knitters', description: null },
+			public: true
+		});
+		expect(host.exchanges).toEqual([{ space: META, credentialKey: expect.any(String) }]);
+		expect(host.asked.map((url) => url.origin)).toEqual([HOST, HOST, HOST]);
+		const read = host.asked.filter((url) => url.searchParams.has('collection'));
+		expect(read.map((url) => url.searchParams.get('collection')).sort()).toEqual([
+			'com.atproto.space.policy',
+			'org.atgrp.about'
+		]);
+	});
+
+	it.each([
+		['SpaceNotFound', 'closed'],
+		['SpaceDeleted', 'closed'],
+		['RepoDeactivated', 'no answer'],
+		['AppNotAuthorized', 'no answer']
+	])("takes the host's %s for %s", async (error, kind) => {
+		hostForAnyone(error);
+		const read = readPublicMeta(GROUP, HOST);
+		if (kind === 'closed') expect(await read).toBe('closed');
+		else await expect(read).rejects.toThrow(error);
 	});
 });
 

@@ -71,11 +71,8 @@ export interface SpaceHosts {
 	kemKey(did: string, fresh?: boolean): Promise<string>;
 }
 
-export async function exchangeSpaceCredential(
-	holder: SpaceHolder,
-	space: string,
-	authorityHost: string
-): Promise<SpaceCredential> {
+/** The holder's delegation token for the space, from their own PDS. */
+async function delegationToken(holder: SpaceHolder, space: string): Promise<string> {
 	const delegated = await holder.handle(
 		`/xrpc/com.atproto.space.getDelegationToken?${new URLSearchParams({ space })}`,
 		{ method: 'GET' }
@@ -90,12 +87,26 @@ export async function exchangeSpaceCredential(
 	if (typeof token !== 'string') {
 		throw new Error('com.atproto.space.getDelegationToken returned no token');
 	}
+	return token;
+}
 
+/** With no holder, no delegation token is sent: the authority gives a credential to anyone, signed
+ *  in or not, only for a space anyone may read, and refuses any other as it refuses a holder. */
+export async function exchangeSpaceCredential(
+	holder: SpaceHolder | null,
+	space: string,
+	authorityHost: string
+): Promise<SpaceCredential> {
+	const token = holder ? await delegationToken(holder, space) : null;
 	const signer = await P256Keypair.create();
 	const res = await fetchOtherServer(new URL(`/xrpc/${AUTHORIZE_SYNC}`, authorityHost), {
 		method: 'POST',
 		headers: { 'content-type': 'application/json' },
-		body: JSON.stringify({ space, credentialKey: signer.did(), delegationToken: token })
+		body: JSON.stringify({
+			space,
+			credentialKey: signer.did(),
+			...(token === null ? {} : { delegationToken: token })
+		})
 	});
 	const issued = await readXrpc(res);
 	if (!issued.ok) {

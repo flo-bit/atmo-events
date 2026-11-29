@@ -2,6 +2,7 @@
 // a group. A visitor sees a group only through its declaration; a person the group host lets
 // read its meta space sees it with their own access; someone who linked it sees it as the
 // group does. Every refusal is the same 404.
+import { waitUntil } from 'cloudflare:workers';
 import { error, redirect } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -26,13 +27,18 @@ import {
 	linkStillAtHost,
 	readCachedProfiles,
 	readLinkedMeta,
+	readPublicMeta,
 	repoHasDeclaration,
 	resolveGroup,
 	storeCachedProfile,
 	syncDeclarationIndex,
+	type CachedGroupProfile,
+	type GroupMeta,
+	type GroupProfile,
 	type LinkedMeta,
 	type ResolvedGroup
 } from './group';
+import { PROFILE_FRESH_MS } from './declared';
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
@@ -365,6 +371,47 @@ async function personalRead(
 	};
 }
 
+/** The longest a page waits on a read as anyone. One that takes longer goes on, so the next view
+ *  has what it finds. */
+export const PUBLIC_READ_LIMIT_MS = 3_000;
+
+type PublicRead = GroupMeta | 'closed' | 'no-answer';
+
+/** A copy read at the group's host within PROFILE_FRESH_MS. */
+function isCurrent(cached: CachedGroupProfile | null | undefined): boolean {
+	return cached?.checkedAt !== undefined && Date.now() - cached.checkedAt < PROFILE_FRESH_MS;
+}
+
+/** The group read as anyone (`readPublicMeta`), at its host's checked origin. What it finds is kept
+ *  for the lists, and a group its host says is closed to anyone loses its copy. A refusal of anything
+ *  else, or a host down, slow or switched off, is `no-answer`, and the copy stays. Never throws. */
+async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicRead> {
+	const store = (meta: GroupMeta) =>
+		storeCachedProfile(group, meta).catch((e) => {
+			console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
+		});
+	const reading = readPublicMeta(group.did, origin).then(
+		async (meta): Promise<PublicRead> => {
+			await store(meta === 'closed' ? { profile: null, public: false } : meta);
+			return meta;
+		},
+		(e): PublicRead => {
+			console.warn(`[groups] ${group.did}: no answer to a read as anyone: ${errorKind(e)}`);
+			return 'no-answer';
+		}
+	);
+	waitUntil(reading);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<'no-answer'>((resolve) => {
+		timer = setTimeout(() => resolve('no-answer'), PUBLIC_READ_LIMIT_MS);
+	});
+	try {
+		return await Promise.race([reading, late]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** `person` is the caller's own session, for the page that reads the group as they may see it. */
 export async function groupView(
 	actor: string,
@@ -486,7 +533,15 @@ export async function groupView(
 			? await requestState(caller, group)
 			: ('none' as const);
 	const read = linked?.meta.profile ?? personal.meta?.profile;
-	const cached = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
+	const stored = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
+	let cached: GroupProfile | null = stored ?? null;
+	// A declared group not read for the caller any other way is read as anyone, unless its copy is
+	// current.
+	if (!linked && !personal.meta && !bare && hostOrigin !== null && !isCurrent(stored)) {
+		const found = await publicRead(group, hostOrigin);
+		if (found === 'closed') cached = null;
+		else if (found !== 'no-answer') cached = found.public ? found.profile : null;
+	}
 	const profile = read ?? cached ?? null;
 	return {
 		did: group.did,

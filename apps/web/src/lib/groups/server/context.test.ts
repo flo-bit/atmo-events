@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	syncDeclarationIndex: vi.fn(),
 	readCachedProfiles: vi.fn(),
 	storeCachedProfile: vi.fn(),
+	readPublicMeta: vi.fn(),
 	personReader: vi.fn(),
 	groupSession: vi.fn(),
 	groupSignInAvailable: vi.fn(),
@@ -43,7 +44,8 @@ vi.mock('./group', async (actual) => ({
 	repoHasDeclaration: mocks.repoHasDeclaration,
 	syncDeclarationIndex: mocks.syncDeclarationIndex,
 	readCachedProfiles: mocks.readCachedProfiles,
-	storeCachedProfile: mocks.storeCachedProfile
+	storeCachedProfile: mocks.storeCachedProfile,
+	readPublicMeta: mocks.readPublicMeta
 }));
 vi.mock('./sign-in', () => ({
 	groupSession: mocks.groupSession,
@@ -77,9 +79,11 @@ import {
 	groupHostSite,
 	groupView,
 	LINKED_READ_LIMIT_MS,
+	PUBLIC_READ_LIMIT_MS,
 	requireGroupWriter,
 	requireStoredLink
 } from './context';
+import { PROFILE_FRESH_MS } from './declared';
 
 const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
@@ -117,6 +121,7 @@ beforeEach(() => {
 	mocks.groupSignInAvailable.mockReturnValue(true);
 	mocks.personReader.mockReturnValue({});
 	mocks.groupHostCheck.mockResolvedValue('host');
+	mocks.readPublicMeta.mockRejectedValue(new Error('no answer'));
 });
 
 describe('groupView for a visitor', () => {
@@ -185,6 +190,93 @@ describe('groupView for a visitor', () => {
 		mocks.isDeclared.mockResolvedValue(true);
 		mocks.resolveGroup.mockResolvedValue({ ...resolved, handle: null });
 		expect((await groupView(GROUP, null)).home).toBeNull();
+	});
+});
+
+describe('groupView for a visitor, reading a declared group as anyone', () => {
+	const kept = (checkedAt?: number) =>
+		new Map([[GROUP, { name: 'Old', description: 'Was', handle: 'knit.example', checkedAt }]]);
+
+	beforeEach(() => {
+		mocks.isDeclared.mockResolvedValue(true);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+	});
+
+	it('shows a public group as its host has it from the first view, and keeps that for the lists', async () => {
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters', description: 'Yarn' });
+		expect(mocks.readPublicMeta).toHaveBeenCalledWith(GROUP, 'https://host.example');
+		expect(mocks.storeCachedProfile).toHaveBeenCalledWith(resolved, meta);
+	});
+
+	it('reads again only once its copy is older than PROFILE_FRESH_MS, or has no time', async () => {
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		mocks.readCachedProfiles.mockResolvedValue(kept(Date.now() - PROFILE_FRESH_MS + 60_000));
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Old' });
+		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
+
+		for (const checkedAt of [Date.now() - PROFILE_FRESH_MS - 1, undefined]) {
+			mocks.readPublicMeta.mockClear();
+			mocks.readCachedProfiles.mockResolvedValue(kept(checkedAt));
+			expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
+			expect(mocks.readPublicMeta).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it('removes the copy of a group its host says is private or gone, and of one its policy says is private', async () => {
+		for (const answer of ['closed', { ...meta, public: false }]) {
+			mocks.storeCachedProfile.mockClear();
+			mocks.readCachedProfiles.mockResolvedValue(kept());
+			mocks.readPublicMeta.mockResolvedValue(answer);
+			expect(await groupView(GROUP, null)).toMatchObject({
+				name: 'knit.example',
+				description: null
+			});
+			expect(mocks.storeCachedProfile).toHaveBeenCalledWith(
+				resolved,
+				expect.objectContaining({ public: false })
+			);
+		}
+	});
+
+	it('keeps the copy, and shows it, when the host gives no answer', async () => {
+		mocks.readCachedProfiles.mockResolvedValue(kept());
+		mocks.readPublicMeta.mockRejectedValue(
+			new XrpcError('com.atproto.space.authorizeSpaceSync', 400, 'RepoDeactivated')
+		);
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Old', description: 'Was' });
+		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
+	});
+
+	it('waits on the host no longer than PUBLIC_READ_LIMIT_MS, and keeps what it finds after', async () => {
+		vi.useFakeTimers();
+		try {
+			let answer: (value: unknown) => void = () => {};
+			mocks.readPublicMeta.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+			mocks.readCachedProfiles.mockResolvedValue(kept());
+			const view = groupView(GROUP, null);
+			await vi.advanceTimersByTimeAsync(PUBLIC_READ_LIMIT_MS);
+			expect(await view).toMatchObject({ name: 'Old' });
+
+			answer(meta);
+			await vi.mocked(waitUntil).mock.calls.at(-1)![0];
+			expect(mocks.storeCachedProfile).toHaveBeenCalledWith(resolved, meta);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('reads only at a host this site asks, and only a group the index declares', async () => {
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://host.example' });
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'knit.example' });
+		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+		mocks.isDeclared.mockResolvedValue(false);
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
+
+		mocks.isDeclared.mockResolvedValue(true);
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
 	});
 });
 
@@ -1081,6 +1173,8 @@ describe('groupView for a person with their own group permissions', () => {
 			mocks.isDeclared.mockResolvedValue(true);
 			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
 			mocks.actorGroups.mockRejectedValue(lacks());
+			// The visitor's view reads the group as anyone, which answers.
+			mocks.readPublicMeta.mockResolvedValue(meta);
 			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
 			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 				personal: null,
