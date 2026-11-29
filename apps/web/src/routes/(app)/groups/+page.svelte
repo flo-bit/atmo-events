@@ -135,7 +135,7 @@
 								href={resolve('/(app)/groups/[actor]', { actor: group.did })}
 								class="hover:bg-base-100 dark:hover:bg-base-900/50 -mx-2 flex items-center gap-3 rounded-lg px-2 py-3 transition-colors"
 							>
-								<GroupAvatar name={group.name} size={32} />
+								<GroupAvatar name={group.name} src={group.avatar} size={32} />
 								<span class="min-w-0 flex-1">
 									<span class="text-base-900 dark:text-base-50 block truncate font-medium"
 										>{group.name}</span
@@ -188,7 +188,7 @@
 							href={resolve('/(app)/groups/[actor]', { actor: group.did })}
 							class="hover:bg-base-100 dark:hover:bg-base-900/50 -mx-2 flex items-center gap-3 rounded-lg px-2 py-3 transition-colors"
 						>
-							<GroupAvatar name={group.name} size={32} />
+							<GroupAvatar name={group.name} src={group.avatar} size={32} />
 							<span class="min-w-0 flex-1">
 								<span class="text-base-900 dark:text-base-50 flex items-center gap-2 font-medium">
 									<span class="truncate">{group.name}</span>
@@ -295,7 +295,7 @@
 							href={resolve('/(app)/groups/[actor]', { actor: group.did })}
 							class="hover:bg-base-100 dark:hover:bg-base-900/50 -mx-2 flex items-start gap-3 rounded-lg px-2 py-3 transition-colors"
 						>
-							<GroupAvatar name={group.name} size={40} />
+							<GroupAvatar name={group.name} src={group.avatar} size={40} />
 							<span class="min-w-0 flex-1">
 								<span class="text-base-900 dark:text-base-50 block truncate font-medium"
 									>{group.name}</span
@@ -342,7 +342,7 @@
 								href={resolve('/(app)/groups/[actor]', { actor: group.did })}
 								class="hover:bg-base-100 dark:hover:bg-base-900/50 -mx-2 flex items-start gap-3 rounded-lg px-2 py-3 transition-colors"
 							>
-								<GroupAvatar name={group.name} size={40} />
+								<GroupAvatar name={group.name} src={group.avatar} size={40} />
 								<span class="min-w-0 flex-1">
 									<span class="text-base-900 dark:text-base-50 block truncate font-medium"
 										>{group.name}</span

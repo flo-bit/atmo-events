@@ -266,6 +266,24 @@ describe('groupView for a visitor, reading a declared group as anyone', () => {
 		}
 	});
 
+	it("gives a public group's picture its address here, and a private one's none", async () => {
+		const avatar = {
+			cid: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku',
+			type: 'image/png'
+		};
+		const pictured = { ...meta, profile: { ...meta.profile, avatar } };
+		mocks.readPublicMeta.mockResolvedValue(pictured);
+		expect((await groupView(GROUP, null)).avatar).toBe(`/groups/${GROUP}/picture/${avatar.cid}`);
+
+		// Read through a link: a private group's picture is not served here.
+		mocks.groupSession.mockResolvedValue(linkedSession());
+		mocks.repoHasDeclaration.mockResolvedValue(false);
+		mocks.readGroupMeta.mockResolvedValue({ ...pictured, joinPolicy: 'approval' });
+		expect((await groupView(GROUP, ALICE)).avatar).toBe(`/groups/${GROUP}/picture/${avatar.cid}`);
+		mocks.readGroupMeta.mockResolvedValue({ ...pictured, public: false, joinPolicy: 'approval' });
+		expect(await groupView(GROUP, ALICE)).toMatchObject({ name: 'Knitters', avatar: null });
+	});
+
 	it('reads only at a host this site asks, and only a group the index declares', async () => {
 		mocks.readPublicMeta.mockResolvedValue(meta);
 		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://host.example' });

@@ -259,6 +259,7 @@
 			handle={group.handle}
 			description={group.description}
 			website={group.website}
+			avatar={group.avatar}
 			home={group.linked ? null : group.home}
 			{isPrivate}
 			eventsCreated={data.eventsCreated}

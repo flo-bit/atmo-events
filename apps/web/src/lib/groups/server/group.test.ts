@@ -61,6 +61,7 @@ import {
 	readGroupLabels,
 	readLinkedMeta,
 	readPublicMeta,
+	readPublicPicture,
 	repoHasDeclaration,
 	resolveGroup,
 	storeCachedProfile,
@@ -68,6 +69,7 @@ import {
 } from './group';
 
 const GROUP = 'did:plc:group';
+const PICTURE = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
 const HOST = 'https://host.example';
 const META = `at:space/${GROUP}/org.atgrp.meta/self`;
 const kem = await fakeKemHost();
@@ -232,6 +234,27 @@ describe('parseGroupProfile', () => {
 		});
 		expect(parseGroupProfile({ description: 'no name' })).toBeNull();
 		expect(parseGroupProfile(null)).toBeNull();
+	});
+
+	it('keeps its picture, only as a blob of an image type the about record takes', () => {
+		const blob = (mimeType: string, $link: unknown = PICTURE) => ({
+			$type: 'blob',
+			ref: { $link },
+			mimeType,
+			size: 3
+		});
+		const avatar = (value: unknown) =>
+			parseGroupProfile({ displayName: 'Knitters', avatar: value })?.avatar;
+		expect(avatar(blob('image/webp'))).toEqual({ cid: PICTURE, type: 'image/webp' });
+		for (const refused of [
+			blob('image/svg+xml'),
+			blob('text/html'),
+			blob('image/png', '../xrpc'),
+			{ ...blob('image/png'), $type: undefined },
+			PICTURE
+		]) {
+			expect(avatar(refused)).toBeUndefined();
+		}
 	});
 
 	it('keeps a website only when it is an http or https URL', () => {
@@ -453,6 +476,9 @@ describe('readPublicMeta', () => {
 				if (refuse) return Response.json({ error: refuse }, { status: 400 });
 				return Response.json({ credential: 'credential' });
 			}
+			if (url.pathname === '/xrpc/com.atproto.space.getBlob') {
+				return new Response(new Uint8Array([1, 2, 3]));
+			}
 			const q = url.searchParams;
 			const value = {
 				'org.atgrp.about': { displayName: 'Knitters' },
@@ -478,6 +504,22 @@ describe('readPublicMeta', () => {
 			'com.atproto.space.policy',
 			'org.atgrp.about'
 		]);
+	});
+
+	it('reads its picture the same way, and takes a closed space for closed (readPublicPicture)', async () => {
+		const host = hostForAnyone();
+		expect(await readPublicPicture(GROUP, HOST, PICTURE)).toEqual(new Uint8Array([1, 2, 3]));
+		expect(host.exchanges).toEqual([{ space: META, credentialKey: expect.any(String) }]);
+		const blob = host.asked.find((url) => url.pathname === '/xrpc/com.atproto.space.getBlob')!;
+		expect(blob.origin).toBe(HOST);
+		expect(Object.fromEntries(blob.searchParams)).toEqual({
+			space: META,
+			repo: GROUP,
+			cid: PICTURE
+		});
+
+		hostForAnyone('SpaceDeleted');
+		expect(await readPublicPicture(GROUP, HOST, PICTURE)).toBe('closed');
 	});
 
 	it.each([

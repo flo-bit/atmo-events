@@ -41,7 +41,9 @@ const PROFILES_TABLE = `CREATE TABLE IF NOT EXISTS ${PROFILES} (
 		description TEXT,
 		handle TEXT,
 		website TEXT,
-		checked_at INTEGER
+		checked_at INTEGER,
+		avatar_cid TEXT,
+		avatar_type TEXT
 	)`;
 
 /** How long a cached profile counts as current: a group page that has no other read of the group
@@ -252,6 +254,8 @@ export interface UpcomingGroup {
 	handle: string | null;
 	/** As this site cached it; null when it has none. */
 	name: string | null;
+	/** Its picture's CID, as cached with its name; left out when it has none. */
+	avatar?: string;
 	next: { uri: string; title: string; startsAt: string };
 }
 
@@ -343,7 +347,7 @@ export async function upcomingGroups(
 					COALESCE(json_extract(b.value, '$[0]'), ?), COALESCE(json_extract(b.value, '$[1]'), ?)
 				)
 			)
-			SELECT left_to_show.*, p.name FROM left_to_show LEFT JOIN ${PROFILES} p ON p.did = left_to_show.did
+			SELECT left_to_show.*, p.name, p.avatar_cid FROM left_to_show LEFT JOIN ${PROFILES} p ON p.did = left_to_show.did
 			WHERE rn <= ${UPCOMING_PER_SERVER + 1}
 			ORDER BY left_to_show.starts_at, left_to_show.did
 			LIMIT ${UPCOMING_PAGE + 3}`
@@ -354,6 +358,7 @@ export async function upcomingGroups(
 			server: string;
 			handle: string | null;
 			name: string | null;
+			avatar_cid: string | null;
 			uri: string;
 			title: unknown;
 			starts_at: string;
@@ -402,6 +407,7 @@ export async function upcomingGroups(
 			server: row.server,
 			handle: row.handle,
 			name: row.name,
+			...(row.avatar_cid ? { avatar: row.avatar_cid } : {}),
 			next: {
 				uri: row.uri,
 				title: typeof row.title === 'string' ? row.title : '',
@@ -451,6 +457,8 @@ export interface GroupLabel {
 	handle: string | null;
 	name: string | null;
 	description: string | null;
+	/** Its picture's CID, as cached with its name; left out when it has none. */
+	avatar?: string;
 }
 
 /** What a list shows of these groups, from the index's identities and the cached profiles, in one
@@ -462,7 +470,7 @@ export async function groupLabels(db: Database, dids: string[]): Promise<Map<str
 	const { results } = await db
 		.prepare(
 			`SELECT j.value AS did, ${handleOf('i')} AS handle, p.handle AS cached_handle,
-				p.name, p.description
+				p.name, p.description, p.avatar_cid
 			FROM json_each(?) j
 			LEFT JOIN identities i ON i.did = j.value
 			LEFT JOIN ${PROFILES} p ON p.did = j.value`
@@ -474,12 +482,14 @@ export async function groupLabels(db: Database, dids: string[]): Promise<Map<str
 			cached_handle: string | null;
 			name: string | null;
 			description: string | null;
+			avatar_cid: string | null;
 		}>();
 	for (const row of results ?? []) {
 		labels.set(row.did, {
 			handle: row.handle ?? row.cached_handle,
 			name: row.name,
-			description: row.description
+			description: row.description,
+			...(row.avatar_cid ? { avatar: row.avatar_cid } : {})
 		});
 	}
 	return labels;
@@ -491,6 +501,8 @@ export interface StoredProfile {
 	handle: string | null;
 	/** Left out when the group has none. */
 	website?: string;
+	/** Its picture, as its about record names it; left out when it has none. */
+	avatar?: { cid: string; type: string };
 }
 
 export interface CachedProfile extends StoredProfile {
@@ -506,22 +518,25 @@ export async function cachedProfiles(
 	if (dids.length === 0) return profiles;
 	const { results } = await db
 		.prepare(
-			`SELECT did, name, description, handle, website, checked_at FROM ${PROFILES}
-			WHERE did IN (SELECT value FROM json_each(?))`
+			`SELECT did, name, description, handle, website, checked_at, avatar_cid, avatar_type
+			FROM ${PROFILES} WHERE did IN (SELECT value FROM json_each(?))`
 		)
 		.bind(JSON.stringify(dids))
 		.all<
-			Omit<StoredProfile, 'website'> & {
+			Omit<StoredProfile, 'website' | 'avatar'> & {
 				did: string;
 				website: string | null;
 				checked_at: number | null;
+				avatar_cid: string | null;
+				avatar_type: string | null;
 			}
 		>();
-	for (const { did, website, checked_at, ...profile } of results ?? []) {
+	for (const { did, website, checked_at, avatar_cid, avatar_type, ...profile } of results ?? []) {
 		profiles.set(did, {
 			...profile,
 			...(website ? { website } : {}),
-			...(checked_at === null ? {} : { checkedAt: checked_at })
+			...(checked_at === null ? {} : { checkedAt: checked_at }),
+			...(avatar_cid && avatar_type ? { avatar: { cid: avatar_cid, type: avatar_type } } : {})
 		});
 	}
 	return profiles;
@@ -543,13 +558,16 @@ export async function cacheProfile(
 	}
 	await db
 		.prepare(
-			`INSERT INTO ${PROFILES} (did, name, description, handle, website, checked_at)
-			VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO ${PROFILES}
+				(did, name, description, handle, website, checked_at, avatar_cid, avatar_type)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (did) DO UPDATE SET
 				name = excluded.name, description = excluded.description, handle = excluded.handle,
-				website = excluded.website, checked_at = excluded.checked_at
+				website = excluded.website, checked_at = excluded.checked_at,
+				avatar_cid = excluded.avatar_cid, avatar_type = excluded.avatar_type
 			WHERE name IS NOT excluded.name OR description IS NOT excluded.description
 				OR handle IS NOT excluded.handle OR website IS NOT excluded.website
+				OR avatar_cid IS NOT excluded.avatar_cid OR avatar_type IS NOT excluded.avatar_type
 				OR checked_at IS NULL OR checked_at <= ?`
 		)
 		.bind(
@@ -559,6 +577,8 @@ export async function cacheProfile(
 			profile.handle,
 			profile.website ?? null,
 			checkedAt,
+			profile.avatar?.cid ?? null,
+			profile.avatar?.type ?? null,
 			checkedAt - PROFILE_FRESH_MS / 2
 		)
 		.run();

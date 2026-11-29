@@ -55,3 +55,8 @@ export function membershipRkey(memberDid: string): string {
 export function declarationUri(groupDid: string): string {
 	return `at://${groupDid}/${GROUP_DECLARATION_COLLECTION}/${GROUP_DECLARATION_RKEY}`;
 }
+
+/** Where this site serves a public group's picture: the blob its about record names, by its CID. */
+export function groupPicturePath(groupDid: string, cid: string): string {
+	return `/groups/${groupDid}/picture/${cid}`;
+}

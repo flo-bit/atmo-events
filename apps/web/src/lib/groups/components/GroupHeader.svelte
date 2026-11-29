@@ -13,6 +13,7 @@
 		description,
 		website,
 		home,
+		avatar = null,
 		isPrivate = false,
 		eventsCreated = null,
 		actions,
@@ -25,6 +26,8 @@
 		website: string | null;
 		/** The group's own address, from its verified handle. */
 		home: string | null;
+		/** Its picture's address. */
+		avatar?: string | null;
 		isPrivate?: boolean;
 		eventsCreated?: number | null;
 		/** Beside the picture, after the badges. */
@@ -50,7 +53,7 @@
 
 <section class="text-base-950 dark:text-base-50 mb-10 min-w-0 pt-6 sm:pt-8" aria-label="Group">
 	<div class="flex flex-wrap items-start justify-between gap-4">
-		<GroupAvatar {name} size={96} class="relative size-20 sm:size-24" />
+		<GroupAvatar {name} src={avatar} size={96} class="relative size-20 sm:size-24" />
 		<div class="flex flex-wrap items-center gap-2">
 			<Badge>Group</Badge>
 			{#if isPrivate}<Badge>Private</Badge>{/if}

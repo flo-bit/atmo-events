@@ -6,10 +6,10 @@
 // from the database, with no call to another server but for a linked group the database knows
 // nothing of. A signed-in person's linked groups lead the list, for them alone.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { MEMBERS_SPACE_TYPE } from '../ids';
+import { groupPicturePath, MEMBERS_SPACE_TYPE } from '../ids';
 import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
 import { requestedGroups } from './confirmation';
-import { serverOrigin } from './declared';
+import { serverOrigin, type GroupLabel } from './declared';
 import {
 	listDeclaredGroups,
 	listGroupServers,
@@ -27,8 +27,14 @@ export interface UpcomingEntry {
 	did: string;
 	name: string;
 	handle: string | null;
+	/** Where its picture is served, as cached with its name; left out when it has none. */
+	avatar?: string;
 	next: { title: string; startsAt: string };
 }
+
+/** Where a group's picture is served, by the CID cached for it, if any. */
+const pictureOf = (did: string, cid: string | undefined) =>
+	cid ? { avatar: groupPicturePath(did, cid) } : {};
 
 export interface ServerEntry {
 	/** Its origin, which names its own list. */
@@ -66,10 +72,11 @@ export async function browseUpcoming(cursor: string | null = null): Promise<Upco
 				})
 	]);
 	return {
-		groups: (page?.groups ?? []).map(({ did, name, handle, next }) => ({
+		groups: (page?.groups ?? []).map(({ did, name, handle, avatar, next }) => ({
 			did,
 			name: name ?? handle ?? did,
 			handle,
+			...pictureOf(did, avatar),
 			next: { title: next.title, startsAt: next.startsAt }
 		})),
 		cursor: page?.cursor ?? null,
@@ -88,6 +95,8 @@ export interface BrowseEntry {
 	name: string;
 	handle: string | null;
 	description: string | null;
+	/** Where its picture is served, as cached with its name; left out when it has none. */
+	avatar?: string;
 }
 
 export interface DeclaredPage {
@@ -129,7 +138,8 @@ export async function browseDeclared({
 				did,
 				name: label?.name ?? handle ?? did,
 				handle,
-				description: label?.description ?? null
+				description: label?.description ?? null,
+				...pictureOf(did, label?.avatar)
 			};
 		}),
 		cursor: page.cursor,
@@ -161,7 +171,8 @@ export async function browseLinked(personDid: string): Promise<BrowseEntry[] | n
 				did,
 				name: label?.name ?? handle ?? did,
 				handle,
-				description: label?.description ?? null
+				description: label?.description ?? null,
+				...pictureOf(did, label?.avatar)
 			};
 		})
 	);
@@ -172,6 +183,8 @@ export interface OwnGroup {
 	name: string;
 	/** Null for a group known here only by its DID. */
 	handle: string | null;
+	/** Where its picture is served, as cached for it; left out when it has none. */
+	avatar?: string;
 }
 
 export interface OwnGroups {
@@ -345,13 +358,17 @@ export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'un
 		const origin = hostOf.get(did);
 		return origin !== null && !(origin !== undefined && whole.has(origin));
 	});
-	if (unlisted.length > 0) {
-		const labels = await readGroupLabels(unlisted).catch(() => new Map<string, never>());
-		for (const did of unlisted) {
-			const label = labels.get(did);
-			const handle = label?.handle ?? resolved.find((group) => group?.did === did)?.handle ?? null;
-			groups.set(did, { did, name: label?.name ?? handle ?? did, handle });
-		}
+	// Each with the picture cached for it, and those no list names named as cached.
+	const shown = [...groups.keys(), ...unlisted];
+	const labels: Map<string, GroupLabel> =
+		shown.length > 0 ? await readGroupLabels(shown).catch(() => new Map()) : new Map();
+	for (const did of unlisted) {
+		const label = labels.get(did);
+		const handle = label?.handle ?? resolved.find((group) => group?.did === did)?.handle ?? null;
+		groups.set(did, { did, name: label?.name ?? handle ?? did, handle });
+	}
+	for (const group of groups.values()) {
+		Object.assign(group, pictureOf(group.did, labels.get(group.did)?.avatar));
 	}
 	// Those past the lookups, but for any shown from another source. A host never asked, for want
 	// of a lookup to learn it, is not counted: what it would list is not known.

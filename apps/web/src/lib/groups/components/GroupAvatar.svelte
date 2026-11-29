@@ -6,14 +6,18 @@
 	// for Groups, where the kit's Avatar can only fall back to one person.
 	let {
 		name,
+		src = null,
 		size = 36,
 		class: className
 	}: {
 		/** For screen readers, as the kit's Avatar takes it. */
 		name: string;
+		/** Its picture; without one, or when it does not load, the icon. */
+		src?: string | null;
 		size?: number;
 		class?: string;
 	} = $props();
+	let failedSrc = $state<string>();
 </script>
 
 <span
@@ -25,5 +29,9 @@
 	role="img"
 	aria-label={name}
 >
-	<Icon img={Users} class="size-3/5" />
+	{#if src && src !== failedSrc}
+		<img {src} alt="" class="block size-full object-cover" onerror={() => (failedSrc = src)} />
+	{:else}
+		<Icon img={Users} class="size-3/5" />
+	{/if}
 </span>

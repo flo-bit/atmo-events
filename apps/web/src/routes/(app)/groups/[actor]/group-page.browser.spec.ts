@@ -950,3 +950,26 @@ describe('Posting tools', () => {
 		expect(manage().getByRole('button', { name: 'Save to my account' }).elements()).toHaveLength(0);
 	});
 });
+
+describe("the group's picture", () => {
+	const header = () => page.getByRole('region', { name: 'Group', exact: true });
+	/** A 1×1 PNG. */
+	const PNG =
+		'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+	const visitor = (avatar: string | null) => {
+		const data = personPage(null, null);
+		return { data: { ...data, signedIn: false, you: null, group: { ...data.group, avatar } } };
+	};
+	const avatar = () => header().getByRole('img', { name: 'Knitters' });
+	const pictures = () =>
+		[...avatar().element().querySelectorAll('img')].map((img) => img.getAttribute('src'));
+
+	it('is shown in the header, and gives way to the icon when one does not load', async () => {
+		const view = await render(GroupPage, visitor(PNG) as never);
+		await expect.poll(pictures).toEqual([PNG]);
+
+		await view.rerender(visitor('/groups/did:plc:group/picture/bafkreinothere') as never);
+		await expect.poll(pictures).toEqual([]);
+		expect(avatar().element().querySelector('svg')).not.toBeNull();
+	});
+});

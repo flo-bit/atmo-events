@@ -39,6 +39,7 @@ import {
 	type ResolvedGroup
 } from './group';
 import { PROFILE_FRESH_MS } from './declared';
+import { groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
@@ -73,6 +74,8 @@ export interface GroupView {
 	description: string | null;
 	/** Its website, as its about record gives it: only an http(s) URL. */
 	website: string | null;
+	/** Where this site serves its picture, for a public group whose about record names one. */
+	avatar: string | null;
 	/** The group's own address, from its verified handle: see `groupHome`. */
 	home: string | null;
 	/** Its group host's own site: the origin of the PDS its DID document names. */
@@ -543,12 +546,15 @@ export async function groupView(
 		else if (found !== 'no-answer') cached = found.public ? found.profile : null;
 	}
 	const profile = read ?? cached ?? null;
+	// Only a public group's picture is served, as the copy kept for it names it.
+	const shownPublic = (linked?.meta ?? personal.meta)?.public ?? true;
 	return {
 		did: group.did,
 		handle: group.handle,
 		name: profile?.name ?? group.handle ?? group.did,
 		description: profile?.description ?? null,
 		website: profile?.website ?? null,
+		avatar: profile?.avatar && shownPublic ? groupPicturePath(group.did, profile.avatar.cid) : null,
 		home: groupHome(group.handle),
 		hostSite: groupHostSite(group.pds),
 		canAct: groupSignInAvailable() && hostCheck === 'host',

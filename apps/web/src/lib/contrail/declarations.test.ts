@@ -815,4 +815,34 @@ describe('what a list shows of a group', () => {
 			checkedAt: CHECKED
 		});
 	});
+
+	it("keeps a cached profile's picture, and gives the lists its CID", async () => {
+		const db = createSqliteDatabase(':memory:');
+		await new Contrail(servedConfig(true)).init(db);
+		await ensureGroupSchema(db);
+		const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const avatar = { cid, type: 'image/webp' };
+		const knitters = { name: 'Knitters', description: null, handle: null };
+		await cacheProfile(db, 'did:plc:g', { ...knitters, avatar }, CHECKED);
+		expect((await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')).toEqual({
+			...knitters,
+			avatar,
+			checkedAt: CHECKED
+		});
+		await declare(db, 'did:plc:g');
+		await event(db, 'did:plc:g', 'one', at(5));
+		await storeNextEvents(db, NOW);
+		expect((await groupLabels(db, ['did:plc:g'])).get('did:plc:g')?.avatar).toBe(cid);
+		expect((await upcomingGroups(db, NOW)).groups[0]).toMatchObject({
+			name: 'Knitters',
+			avatar: cid
+		});
+
+		// Its picture taken away is a change too.
+		await cacheProfile(db, 'did:plc:g', knitters, CHECKED);
+		expect((await cachedProfiles(db, ['did:plc:g'])).get('did:plc:g')).toEqual({
+			...knitters,
+			checkedAt: CHECKED
+		});
+	});
 });

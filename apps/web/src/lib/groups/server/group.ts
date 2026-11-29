@@ -14,6 +14,7 @@ import {
 	type SpaceHosts
 } from '#lib/spaces/server/space-credential.js';
 import { credentialSpaceReader } from '#lib/spaces/server/space-read.js';
+import { isPictureCid } from '#lib/private-events/pictures.js';
 import { ensureInit, getServerClient } from '#lib/contrail/index.js';
 import {
 	declarationUri,
@@ -358,11 +359,37 @@ export async function readGroupLabels(dids: string[]): Promise<Map<string, Group
 	return groupLabels(await groupsDatabase(), dids);
 }
 
+export interface GroupPicture {
+	cid: string;
+	/** As the about record gives it, one of GROUP_PICTURE_TYPES. */
+	type: string;
+}
+
 export interface GroupProfile {
 	name: string;
 	description: string | null;
 	/** Its website, only an http(s) URL; left out when it has none, or one that is not. */
 	website?: string;
+	/** Its picture; left out when it has none, or one this site would not serve. */
+	avatar?: GroupPicture;
+}
+
+/** The types the about record takes for its picture, each one a browser shows as an image and
+ *  never runs. */
+const GROUP_PICTURE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp'];
+/** The about record's bound on its picture. */
+export const GROUP_PICTURE_BYTES = 2_000_000;
+
+/** The about record's `avatar`, a blob: its CID and type. */
+function groupPicture(value: unknown): GroupPicture | null {
+	const blob = value as { $type?: unknown; ref?: { $link?: unknown }; mimeType?: unknown } | null;
+	if (!blob || typeof blob !== 'object' || blob.$type !== 'blob') return null;
+	const cid = blob.ref?.$link;
+	const type = blob.mimeType;
+	if (!isPictureCid(cid) || typeof type !== 'string' || !GROUP_PICTURE_TYPES.includes(type)) {
+		return null;
+	}
+	return { cid, type };
 }
 
 /** The about record requires `displayName`; a record without one reads as no profile. */
@@ -373,7 +400,13 @@ export function parseGroupProfile(value: unknown): GroupProfile | null {
 	if (!name) return null;
 	const description = typeof raw.description === 'string' ? raw.description.trim() : '';
 	const website = groupWebsite(raw.website);
-	return { name, description: description || null, ...(website ? { website } : {}) };
+	const avatar = groupPicture(raw.avatar);
+	return {
+		name,
+		description: description || null,
+		...(website ? { website } : {}),
+		...(avatar ? { avatar } : {})
+	};
 }
 
 export interface GroupMeta {
@@ -447,7 +480,32 @@ export async function readPublicMeta(
 		]);
 		return groupMetaOf(about?.value ?? null, policy?.value ?? null);
 	} catch (e) {
-		if (isSpaceAccessDenied(e) && /(SpaceNotFound|SpaceDeleted)$/.test(e.reason)) return 'closed';
+		if (closedToAnyone(e)) return 'closed';
+		throw e;
+	}
+}
+
+/** The host's refusal of a read as anyone that says the space is not open to all, or is deleted. */
+const closedToAnyone = (e: unknown) =>
+	isSpaceAccessDenied(e) && /(SpaceNotFound|SpaceDeleted)$/.test(e.reason);
+
+/** The blob `cid` in the group's meta space, read as anyone as `readPublicMeta` reads, at most
+ *  GROUP_PICTURE_BYTES of it: null when the host says it is not there, or it is larger. `closed` as
+ *  for `readPublicMeta`, and anything else throws. Whether `cid` is the group's picture is the
+ *  caller's to check, and so is its type. */
+export async function readPublicPicture(
+	groupDid: string,
+	origin: string,
+	cid: string
+): Promise<Uint8Array<ArrayBuffer> | null | 'closed'> {
+	const reader = credentialSpaceReader(null, publicSpaces(groupDid, origin));
+	try {
+		return await reader.blob(
+			{ space: metaSpaceUri(groupDid), repo: groupDid, cid },
+			GROUP_PICTURE_BYTES
+		);
+	} catch (e) {
+		if (closedToAnyone(e)) return 'closed';
 		throw e;
 	}
 }

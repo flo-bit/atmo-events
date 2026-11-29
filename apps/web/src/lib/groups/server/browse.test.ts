@@ -52,7 +52,23 @@ beforeEach(() => {
 	mocks.readGroupLabels.mockResolvedValue(new Map());
 });
 
+/** A picture's CID, as cached for a group, and where it is served. */
+const CID = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+const picture = (did: string) => `/groups/${did}/picture/${CID}`;
+
 describe('browseUpcoming', () => {
+	it('gives a group the address of the picture cached for it', async () => {
+		mocks.listUpcomingGroups.mockResolvedValue({
+			groups: [
+				{ did: 'did:plc:a', handle: null, name: 'A', avatar: CID, next: next('one') },
+				{ did: 'did:plc:b', handle: null, name: 'B', next: next('two') }
+			],
+			cursor: null
+		});
+		const { groups } = await browseUpcoming();
+		expect(groups.map((group) => group.avatar)).toEqual([picture('did:plc:a'), undefined]);
+	});
+
 	it('names each group by its cached name, else its handle, else its DID', async () => {
 		mocks.listUpcomingGroups.mockResolvedValue({
 			groups: [
@@ -110,6 +126,23 @@ describe('browseUpcoming', () => {
 });
 
 describe('browseDeclared', () => {
+	it('gives a group the address of the picture cached for it, as the linked list does', async () => {
+		mocks.listDeclaredGroups.mockResolvedValue({ dids: ['did:plc:a', 'did:plc:b'], cursor: null });
+		mocks.linkedGroups.mockResolvedValue(['did:plc:a', 'did:plc:b']);
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([
+				['did:plc:a', { handle: 'a.example', name: 'A', description: null, avatar: CID }],
+				['did:plc:b', { handle: 'b.example', name: 'B', description: null }]
+			])
+		);
+		for (const groups of [
+			(await browseDeclared({})).groups,
+			(await browseLinked('did:plc:p')) ?? []
+		]) {
+			expect(groups.map((group) => group.avatar)).toEqual([picture('did:plc:a'), undefined]);
+		}
+	});
+
 	it("lists the index's page, named from the database, or by handle or DID", async () => {
 		mocks.listDeclaredGroups.mockResolvedValue({
 			dids: ['did:plc:a', 'did:plc:b', 'did:plc:c'],
@@ -240,6 +273,25 @@ describe('yourGroups', () => {
 		expect((await listOf(person()))?.groups).toEqual([
 			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example' },
 			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' }
+		]);
+	});
+
+	it('gives a group, listed or not, the address of the picture cached for it', async () => {
+		listedAt[HERE] = [group('did:plc:a'), group('did:plc:b')];
+		// At a host not asked for its list, so shown from their PDS's listing alone.
+		hostOf['did:plc:q'] = 'https://b.example';
+		mocks.hostLacks.mockReturnValue(true);
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([
+				['did:plc:a', { handle: 'a.example', name: null, description: null, avatar: CID }],
+				['did:plc:q', { handle: 'q.example', name: 'Q', description: null, avatar: CID }]
+			])
+		);
+		const groups = (await listOf(person(undefined, ['did:plc:q'])))?.groups ?? [];
+		expect(groups.map(({ did, avatar }) => [did, avatar])).toEqual([
+			['did:plc:a', picture('did:plc:a')],
+			['did:plc:b', undefined],
+			['did:plc:q', picture('did:plc:q')]
 		]);
 	});
 

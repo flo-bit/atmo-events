@@ -152,6 +152,27 @@ describe("a server's list, or a search's", () => {
 		]);
 	});
 
+	it("shows each group's picture where one is kept, in every list, and the icon where none is", () => {
+		const src = (did: string) => `/groups/${did}/picture/bafkrei${did.slice(-1)}`;
+		const pictured = (entry: { did: string }) => ({ ...entry, avatar: src(entry.did) });
+		const entry = (did: string) => ({ did, name: did, handle: null, description: null });
+		const pictures = (html: string) =>
+			[...html.matchAll(/<img src="([^"]+)"/g)].map(([, address]) => address);
+
+		const listed = {
+			signedIn: true,
+			upcoming: [pictured(upcoming), { ...upcoming, did: 'did:plc:u' }],
+			linked: [pictured(entry('did:plc:l'))],
+			yourGroups: [pictured(entry('did:plc:y')), entry('did:plc:n')]
+		};
+		expect(pictures(page(listed))).toEqual(
+			['did:plc:y', 'did:plc:l', 'did:plc:g'].map((did) => src(did))
+		);
+		expect(pictures(page({ q: 'k', groups: [pictured(entry('did:plc:f'))] }))).toEqual([
+			src('did:plc:f')
+		]);
+	});
+
 	it('lists what was found, not the groups with an event coming', () => {
 		const html = text(page({ q: 'knit', groups: found, upcoming: [upcoming] }));
 		expect(html).toContain('Groups matching “knit”');
