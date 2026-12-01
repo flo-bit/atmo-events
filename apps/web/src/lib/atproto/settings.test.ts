@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveLoginOptions } from '@atmo-dev/kit';
 import { PREFERRED_CLIENT_SCOPE } from '@atmo-dev/kit/social';
 import { CONNECTION_SCOPE } from '../meet/connection';
+import { HOST_SCOPES } from '../private-events/scopes';
 import {
 	allowedCollections,
 	collections,
@@ -39,7 +40,11 @@ describe('permission selection', () => {
 	it('includes required meeting permission in the first grant when logging in from Meet', () => {
 		const context = { meetings: true };
 		const permissions = getLoginPermissions(context);
-		const options = resolveLoginOptions(permissions, { meetings: false, bluesky: false });
+		const options = resolveLoginOptions(permissions, {
+			meetings: false,
+			'private-events': false,
+			bluesky: false
+		});
 		expect(options.permissionIds).toEqual(['calendar', 'meetings']);
 		expect(options.scopes).toContain(CONNECTION_SCOPE);
 		expect(getLoginScopes(options.scopes, context)).toEqual([...requiredScopes, CONNECTION_SCOPE]);
@@ -66,28 +71,36 @@ describe('permission selection', () => {
 		expect(resolveLoginOptions(loginPermissions, {}).scopes).not.toContain(PREFERRED_CLIENT_SCOPE);
 		expect(getLoginScopes([PREFERRED_CLIENT_SCOPE])).not.toContain(PREFERRED_CLIENT_SCOPE);
 	});
-	it('requires calendar access and selects optional Bluesky posting by default', () => {
+	it('requires calendar access and selects private events and Bluesky posts by default', () => {
 		const options = resolveLoginOptions(loginPermissions, {});
-		expect(options.permissionIds).toEqual(['calendar', 'bluesky']);
-		expect(options.scopes).toEqual([...requiredScopes, blueskyPostingScope]);
+		expect(loginPermissions.map((p) => p.label)).toEqual([
+			'Events and RSVPs',
+			'Private events',
+			'Bluesky posts'
+		]);
+		expect(options.permissionIds).toEqual(['calendar', 'private-events', 'bluesky']);
+		expect(options.scopes).toEqual([...requiredScopes, ...HOST_SCOPES, blueskyPostingScope]);
 		expect(getLoginScopes(options.scopes)).toEqual(options.scopes);
 	});
-	it('lets the user turn Bluesky posting off without dropping required permissions', () => {
+	it('lets the user turn private events off on their own', () => {
+		const options = resolveLoginOptions(loginPermissions, { 'private-events': false });
+		expect(options.permissionIds).toEqual(['calendar', 'bluesky']);
+		expect(getLoginScopes(options.scopes)).toEqual([...requiredScopes, blueskyPostingScope]);
+	});
+	it('lets the user turn Bluesky posts off on their own', () => {
 		const options = resolveLoginOptions(loginPermissions, { bluesky: false });
-		expect(options.permissionIds).toEqual(['calendar']);
-		expect(getLoginScopes(options.scopes)).toEqual(requiredScopes);
+		expect(options.permissionIds).toEqual(['calendar', 'private-events']);
+		expect(getLoginScopes(options.scopes)).toEqual([...requiredScopes, ...HOST_SCOPES]);
 	});
 	it('cannot deselect calendar access', () => {
 		expect(
-			resolveLoginOptions(loginPermissions, { calendar: false, bluesky: false }).scopes
+			resolveLoginOptions(loginPermissions, {
+				calendar: false,
+				'private-events': false,
+				bluesky: false
+			}).scopes
 		).toEqual(requiredScopes);
 		expect(getLoginScopes([])).toEqual(requiredScopes);
-	});
-	it('keeps Bluesky selected without dropping required scopes', () => {
-		const options = resolveLoginOptions(loginPermissions, { calendar: false, bluesky: true });
-		expect(options.permissionIds).toEqual(['calendar', 'bluesky']);
-		expect(getLoginScopes(options.scopes)).toEqual([...requiredScopes, blueskyPostingScope]);
-		expect(getLoginScopes([blueskyPostingScope])).toEqual([...requiredScopes, blueskyPostingScope]);
 	});
 	it('does not accept unrelated scopes from a caller', () => {
 		expect(getLoginScopes(['transition:generic', 'repo:*'])).toEqual(requiredScopes);

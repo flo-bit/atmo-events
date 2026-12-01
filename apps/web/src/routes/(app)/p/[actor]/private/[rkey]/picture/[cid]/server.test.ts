@@ -14,7 +14,6 @@ const picture = (mimeType = 'image/png', cid = CID) => ({
 	content: { $type: 'blob', ref: { $link: cid }, mimeType, size: BYTES.length }
 });
 
-const enabled = vi.hoisted(() => ({ value: true }));
 const reader = { get: vi.fn(), writers: vi.fn(), blob: vi.fn() };
 vi.mock('#lib/spaces/server/space-read.js', () => ({ credentialSpaceReader: () => reader }));
 vi.mock('#lib/actor.js', () => ({
@@ -22,10 +21,6 @@ vi.mock('#lib/actor.js', () => ({
 	actorToDid: vi.fn()
 }));
 vi.mock('#lib/private-events/server/people.js', () => ({ verifiedHandle: async () => null }));
-vi.mock('#lib/private-events/server/enabled.js', () => ({
-	privateEventsEnabled: () => enabled.value,
-	spacesServer: () => null
-}));
 
 const { GET } = await import('./+server');
 
@@ -67,7 +62,6 @@ async function answer(res: Response) {
 }
 
 beforeEach(() => {
-	enabled.value = true;
 	reader.get.mockReset();
 	reader.blob.mockReset();
 	reader.blob.mockResolvedValue(BYTES);
@@ -134,13 +128,6 @@ describe('what no one can tell apart', () => {
 			'a blob the host does not have, or that is too large',
 			() => {
 				reader.blob.mockResolvedValue(null);
-				return guest();
-			}
-		],
-		[
-			'private events turned off',
-			() => {
-				enabled.value = false;
 				return guest();
 			}
 		]

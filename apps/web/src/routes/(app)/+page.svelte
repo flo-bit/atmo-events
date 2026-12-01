@@ -10,17 +10,47 @@
 	import { createEventModalState } from '#lib/components/CreateEventModal.svelte';
 	import { describeLinkBy, privateNoteId } from '#lib/private-events/describe-link.js';
 	import { pictureUrl } from '#lib/private-events/pictures.js';
+	import { withPrivateEvents, type PrivateLink } from '#lib/private-events/your-events.js';
 
 	let { data } = $props();
 
+	const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+	// Their private events arrive after the page has drawn, and join their public ones then.
+	let ownPrivate = $state<Awaited<NonNullable<typeof data.privateEvents>> | null>(null);
+	$effect(() => {
+		const pending = data.privateEvents;
+		// Kept while a reload brings a new list, so the section doesn't flicker.
+		if (!pending) ownPrivate = null;
+		let current = true;
+		// A stream that breaks on the way leaves them as unread, which the page says.
+		pending?.then(
+			(found) => {
+				if (current) ownPrivate = found;
+			},
+			() => {
+				if (current) ownPrivate = { events: [], incomplete: true };
+			}
+		);
+		return () => (current = false);
+	});
+
+	let mine = $derived.by(() => {
+		const publicOnes = { upcoming: data.myUpcoming, past: data.myPast };
+		if (!ownPrivate?.events.length)
+			return { ...publicOnes, privateLinks: {} as Record<string, PrivateLink> };
+		const now = Date.now();
+		return withPrivateEvents(publicOnes, ownPrivate.events, now, now - SEVEN_DAYS_MS);
+	});
+	let privateEventsIncomplete = $derived(ownPrivate?.incomplete ?? false);
+
 	let hasMyEvents = $derived(
-		user.isLoggedIn &&
-			(data.myUpcoming.length > 0 || data.myPast.length > 0 || data.privateEventsIncomplete)
+		user.isLoggedIn && (mine.upcoming.length > 0 || mine.past.length > 0 || privateEventsIncomplete)
 	);
 </script>
 
 {#snippet yourEvent(event: (typeof data.myUpcoming)[number])}
-	{@const link = data.privateLinks?.[event.uri]}
+	{@const link = mine.privateLinks[event.uri]}
 	{#if link}
 		{@const noteId = privateNoteId(event.uri)}
 		<div data-testid="your-private-event" {@attach describeLinkBy(noteId)}>
@@ -76,33 +106,33 @@
 				</div>
 
 				<div class="space-y-8">
-					{#if data.myUpcoming.length > 0}
+					{#if mine.upcoming.length > 0}
 						<div>
 							<h3 class="text-base-600 dark:text-base-400 mb-4 text-sm font-medium">
 								Upcoming events
 							</h3>
 							<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-								{#each data.myUpcoming.slice(0, 6) as event (event.uri)}
+								{#each mine.upcoming.slice(0, 6) as event (event.uri)}
 									{@render yourEvent(event)}
 								{/each}
 							</div>
 						</div>
 					{/if}
 
-					{#if data.myPast.length > 0}
+					{#if mine.past.length > 0}
 						<div>
 							<h3 class="text-base-600 dark:text-base-400 mb-4 text-sm font-medium">
 								Recent past events
 							</h3>
 							<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-								{#each data.myPast.slice(0, 4) as event (event.uri)}
+								{#each mine.past.slice(0, 4) as event (event.uri)}
 									{@render yourEvent(event)}
 								{/each}
 							</div>
 						</div>
 					{/if}
 				</div>
-				{#if data.privateEventsIncomplete}
+				{#if privateEventsIncomplete}
 					<p
 						class="text-base-600 dark:text-base-400 mt-6 text-sm"
 						role="status"

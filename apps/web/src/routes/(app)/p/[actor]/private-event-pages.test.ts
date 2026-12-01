@@ -19,10 +19,7 @@ vi.mock('#lib/private-events/server/people.js', () => ({
 	verifiedHandle: async () => null,
 	publicProfiles: async () => new Map()
 }));
-vi.mock('#lib/private-events/server/enabled.js', () => ({
-	privateEventsEnabled: () => true,
-	spacesServer: () => null
-}));
+vi.mock('#lib/private-events/server/spaces-server.js', () => ({ spacesServer: () => null }));
 
 type Load = (event: never) => Promise<Record<string, unknown>>;
 const view = (await import('./private/[rkey]/+page.server')).load as never as Load;

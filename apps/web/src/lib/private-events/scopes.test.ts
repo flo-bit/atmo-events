@@ -5,7 +5,7 @@ const DID = 'did:plc:clv7dvrmqbpocpi5mt5sfsux';
 const EVENT = 'community.lexicon.calendar.event';
 const RSVP = 'community.lexicon.calendar.rsvp';
 
-// As the spaces alpha hands a host's grant back: its authority as their DID, no `action`.
+// As a Spaces PDS hands a host's grant back: its authority as their DID, no `action`.
 const HOST_AS_GRANTED = `space:community.lexicon.calendar.collection?authority=${DID}&collection=${EVENT}&collection=${RSVP}&manage=create&manage=update&manage=delete`;
 const GUEST_AS_GRANTED = `space:community.lexicon.calendar.collection?authority=*&collection=${RSVP}&action=read&action=create&action=update&action=delete`;
 

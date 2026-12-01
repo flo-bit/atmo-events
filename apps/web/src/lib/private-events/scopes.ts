@@ -1,7 +1,12 @@
-// What a person's own sign-in needs for private events, asked for when they turn the beta on in
-// Settings or first host or open one, and never at sign-in, since most servers can't grant it yet. Values and pure checks only, so the
-// OAuth config can import them.
-import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from './ids';
+// What a person's own sign-in needs for private events. Values and pure checks only, so the OAuth
+// config and the login settings can import them.
+import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from './ids.ts';
+
+/** The old beta switch's permission. Never asked for any more, but still declared: the OAuth library
+ *  rebuilds a person's scope from what they asked for before, and refuses the whole request when part
+ *  of it is no longer declared, which would block every later permission for people who had the beta on. */
+export const LEGACY_BETA_SCOPE =
+	'repo:rsvp.atmo.actor.privateEventsBeta?action=create&action=update';
 
 const RECORD_ACTIONS = 'action=read&action=create&action=update&action=delete';
 

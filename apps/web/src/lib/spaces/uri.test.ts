@@ -6,8 +6,8 @@ const DID = 'did:plc:hosthosthosthosthosthost';
 const TYPE = 'community.lexicon.calendar.collection';
 
 describe('space URIs', () => {
-	// A PDS on the November 24 alpha answers `InvalidRequest: Invalid space-ref` to the older
-	// `at://{did}/space/…` form, so every space call failed.
+	// A Spaces PDS answers `InvalidRequest: Invalid space-ref` to the older `at://{did}/space/…`
+	// form, so every space call fails with it.
 	it('are written in the at:space/ form a Spaces PDS takes', () => {
 		const space = spaceUri(DID, TYPE, '3lzzz');
 		expect(space).toBe(`at:space/${DID}/${TYPE}/3lzzz`);

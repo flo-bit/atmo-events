@@ -2,7 +2,6 @@ import { getActor } from '#lib/actor.js';
 import { singleEvent } from '#lib/private-events/ids.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
-import { privateEventsEnabled } from '#lib/private-events/server/enabled.js';
 import { PrivateEventRefused, readPrivateEventPicture } from '#lib/private-events/server/events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
@@ -25,7 +24,7 @@ function notFound(): Response {
 }
 
 export async function GET({ params, locals }) {
-	if (!privateEventsEnabled() || !isPictureCid(params.cid)) return notFound();
+	if (!isPictureCid(params.cid)) return notFound();
 	const host = await getActor(params.actor, timeLimitedNetwork());
 	const caller = await callerSession(locals.session ?? null);
 	if (!host || !caller) return notFound();

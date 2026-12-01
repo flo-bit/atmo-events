@@ -6,7 +6,6 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
 	import { readPendingImportPrefill } from '#lib/components/CreateEventModal.svelte';
-	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import PrivateEventAccessNotice from '#lib/private-events/components/PrivateEventAccessNotice.svelte';
 	import { createPrivateEventAdapter } from '#lib/private-events/editor-adapter.js';
@@ -19,16 +18,10 @@
 	// The permission step comes back here with Private asked for.
 	const fromLink = page.url.searchParams.get('audience') === PRIVATE;
 	// svelte-ignore state_referenced_locally
-	let visibility = $state<EventVisibility>(
-		fromLink && data.privateEvents && !data.hostAccess ? PRIVATE : 'public'
-	);
+	let visibility = $state<EventVisibility>(fromLink && !data.hostAccess ? PRIVATE : 'public');
 	// The link's ask stands until the host chooses in the switch or the dialog.
 	let chose = $state(false);
-	// With private events off, the editor is the public one, so a private choice gets no editor at
-	// all: what someone meant to keep private must never be posted publicly.
-	let wantsPrivate = $derived(visibility === PRIVATE || (fromLink && !chose));
-	// Saved privately whenever Private is picked, even if private events turn off while it saves: the
-	// server then refuses it, rather than it going out publicly.
+	// Saved privately whenever Private is picked.
 	let isPrivate = $derived(visibility === PRIVATE);
 	// A private event's description loads nothing by itself, here as on its page; a public one is as before.
 	setLinkEmbeds(() => (isPrivate ? PRIVATE_LINK_EMBEDS : {}));
@@ -52,7 +45,7 @@
 	// Choosing Private asks first, in a dialog, and the switch moves only on "Make it private". Back
 	// from the permission step without it, the dialog opens again, with the button to grant it.
 	// svelte-ignore state_referenced_locally
-	let asking = $state(fromLink && data.privateEvents && !!data.hostAccess);
+	let asking = $state(fromLink && !!data.hostAccess);
 	let answer: ((ok: boolean) => void) | null = null;
 	function confirmVisibility(next: EventVisibility): boolean | Promise<boolean> {
 		if (next !== PRIVATE) {
@@ -116,35 +109,7 @@
 	});
 </script>
 
-{#if wantsPrivate && !data.privateEvents}
-	<div class="px-6 pt-12" data-testid="private-off">
-		<p class="text-base-700 dark:text-base-300 mx-auto max-w-3xl text-sm">
-			Private events are off for you right now, so this page can't make a private event. Turn on
-			private events in
-			<a
-				href={resolve('/(app)/settings')}
-				class="text-accent-600 dark:text-accent-400 hover:underline">Settings</a
-			>, or reload to try again.
-		</p>
-	</div>
-{:else if ready}
-	<!-- Asking leaves the page, and the editor keeps nothing, so ask before anything is typed. Once
-	     the server has said no, don't ask on every visit: picking Private says why. -->
-	{#if data.hostAccess === 'ask'}
-		<div class="px-6 pt-12" data-testid="ask-first">
-			<div class="mx-auto max-w-3xl">
-				<PrivateEventAccessNotice
-					access={data.hostAccess}
-					did={data.actorDid}
-					scopes={HOST_SCOPES}
-					purpose="To make a private event, atmo first needs your permission to keep it on your own server. Asking leaves this page, so do it before you start."
-					label="Allow private events"
-					returnTo="/create"
-					spacesServer={data.spacesServer}
-				/>
-			</div>
-		</div>
-	{/if}
+{#if ready}
 	<EventEditor
 		eventData={null}
 		actorDid={data.actorDid}
@@ -152,7 +117,7 @@
 		{adapter}
 		{viewer}
 		{prefill}
-		visibilityOptions={data.privateEvents ? ['public', 'unlisted', PRIVATE] : undefined}
+		visibilityOptions={['public', 'unlisted', PRIVATE]}
 		{confirmVisibility}
 		bind:visibility
 	/>

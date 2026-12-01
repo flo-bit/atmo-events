@@ -10,7 +10,6 @@
 	import { GUEST_SCOPES, HOST_SCOPES } from '../scopes';
 	import type { loadEventPage } from '../server/event-page';
 	import { holdPrivateEmbeds } from '../embeds';
-	import FindAgainOffer from './FindAgainOffer.svelte';
 	import GuestList from './GuestList.svelte';
 	import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
 
@@ -69,7 +68,6 @@
 					Private event. Only people the host added can see it.
 					{#if !answered && !data.answersUnread}Answer to let the host know you saw it.{/if}
 				</p>
-				{#if answered}<FindAgainOffer />{/if}
 			{/if}
 		{/snippet}
 	</EventView>
