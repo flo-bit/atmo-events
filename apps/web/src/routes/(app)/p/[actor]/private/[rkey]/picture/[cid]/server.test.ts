@@ -21,7 +21,6 @@ vi.mock('#lib/actor.js', () => ({
 	actorToDid: vi.fn()
 }));
 vi.mock('#lib/private-events/server/people.js', () => ({ verifiedHandle: async () => null }));
-vi.mock('#lib/private-events/server/spaces-server.js', () => ({ spacesServer: () => null }));
 
 const { GET } = await import('./+server');
 
