@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render } from 'svelte/server';
+import { render } from 'vitest-browser-svelte';
 import type { FlatEventRecord } from '#lib/contrail.js';
 
 const { user } = vi.hoisted(() => ({
 	user: { isLoggedIn: true, did: 'did:plc:mememememememememememememe', profile: null }
 }));
-vi.mock('#lib/atproto/auth.svelte.js', () => ({ user, logout: vi.fn() }));
+vi.mock('#lib/atproto/auth.svelte.js', () => ({
+	user,
+	login: vi.fn(),
+	signup: vi.fn(),
+	logout: vi.fn()
+}));
 
 import HomePage from './+page.svelte';
 import { privateNoteId } from '#lib/private-events/describe-link.js';
@@ -24,65 +29,95 @@ const DINNER = event(
 );
 const PICNIC = event('at://did:plc:host/community.lexicon.calendar.event/3lpicnic', 'Picnic');
 
-function markup(
+/** The page once their private events have arrived. */
+async function markup(
 	privateLinks: Record<string, { href: string }>,
 	{ incomplete = false, mine = [DINNER, PICNIC] } = {}
 ) {
-	return render(HomePage, {
+	document.body.innerHTML = '';
+	const privateOnes = mine.filter((e) => privateLinks[e.uri]);
+	const { container } = await render(HomePage, {
 		props: {
 			data: {
 				events: [],
 				handles: {},
-				myUpcoming: mine,
+				myUpcoming: mine.filter((e) => !privateLinks[e.uri]),
 				myPast: [],
-				privateLinks,
-				privateEventsIncomplete: incomplete
+				privateEvents: Promise.resolve({
+					events: privateOnes.map((event) => ({ event, href: privateLinks[event.uri].href })),
+					incomplete
+				})
 			} as never
 		}
-	}).body;
+	});
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	return container.innerHTML;
 }
 
 /** The markup as text reads: no hydration markers, and runs of white space as one space. */
 const shown = (html: string) => html.replace(/<!--.*?-->/g, '').replace(/\s+/g, ' ');
 
 describe('Your events on the home page', () => {
-	it('marks a private event with a lock line and links it to its own page', () => {
-		const body = markup({ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } });
+	it('draws their public events before their private ones arrive, then adds them', async () => {
+		let arrive: (value: unknown) => void = () => {};
+		const { container } = await render(HomePage, {
+			props: {
+				data: {
+					events: [],
+					handles: {},
+					myUpcoming: [PICNIC],
+					myPast: [],
+					privateEvents: new Promise((resolve) => (arrive = resolve))
+				} as never
+			}
+		});
+		expect(container.innerHTML).toContain('Picnic');
+		expect(container.innerHTML).not.toContain('Dinner');
+		arrive({
+			events: [{ event: DINNER, href: '/p/host.example.com/private/3ldinner' }],
+			incomplete: false
+		});
+		await expect.poll(() => container.innerHTML).toContain('Dinner');
+		expect(container.innerHTML).toContain('href="/p/host.example.com/private/3ldinner"');
+	});
+
+	it('marks a private event with a lock line and links it to its own page', async () => {
+		const body = await markup({ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } });
 		expect(body.match(/data-testid="your-private-event"/g)).toHaveLength(1);
 		expect(body).toContain('href="/p/host.example.com/private/3ldinner"');
 		expect(shown(body)).toContain('Private event');
 		expect(body).toContain('Picnic');
 	});
 
-	it('draws public events as before, with no lock', () => {
-		const body = markup({});
+	it('draws public events as before, with no lock', async () => {
+		const body = await markup({});
 		expect(body).not.toContain('your-private-event');
 		expect(body).toContain('Dinner');
 		expect(body).toContain('Picnic');
 	});
 
-	it('gives each lock line its own id, for the card’s link to point at', () => {
-		const body = markup({ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } });
+	it('gives each lock line its own id, for the card’s link to point at', async () => {
+		const body = await markup({ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } });
 		expect(body).toContain(`id="${privateNoteId(DINNER.uri)}"`);
 		expect(privateNoteId(DINNER.uri)).toMatch(/^[A-Za-z][\w-]*$/);
 		expect(privateNoteId(PICNIC.uri)).not.toBe(privateNoteId(DINNER.uri));
 	});
 
-	it('says when some of their private events may be missing', () => {
-		const body = markup({}, { incomplete: true });
+	it('says when some of their private events may be missing', async () => {
+		const body = await markup({}, { incomplete: true });
 		expect(body).toContain('data-testid="your-private-events-incomplete"');
 	});
 
-	it('says it even when there is nothing else to list', () => {
-		const body = markup({}, { incomplete: true, mine: [] });
+	it('says it even when there is nothing else to list', async () => {
+		const body = await markup({}, { incomplete: true, mine: [] });
 		expect(body).toContain('data-testid="your-private-events-incomplete"');
 	});
 
-	it('says nothing of the kind when none are missing', () => {
-		expect(markup({})).not.toContain('your-private-events-incomplete');
+	it('says nothing of the kind when none are missing', async () => {
+		expect(await markup({})).not.toContain('your-private-events-incomplete');
 	});
 
-	it('loads a private event’s picture from atmo’s own route, and a public one’s as before', () => {
+	it('loads a private event’s picture from atmo’s own route, and a public one’s as before', async () => {
 		const blob = (cid: string) => ({
 			$type: 'blob' as const,
 			ref: { $link: cid },
@@ -92,7 +127,7 @@ describe('Your events on the home page', () => {
 		const media = (cid: string) => [{ role: 'thumbnail', content: blob(cid) }];
 		const dinner = { ...DINNER, media: media('bafkreidinner') };
 		const picnic = { ...PICNIC, media: media('bafkreipicnic') };
-		const body = markup(
+		const body = await markup(
 			{ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } },
 			{ mine: [dinner, picnic] }
 		);
