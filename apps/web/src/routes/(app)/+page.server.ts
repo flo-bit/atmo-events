@@ -134,9 +134,9 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 		privateEventsReader(locals)
 	]);
 	// Their private events are read from their own server, which can be slow, so they are streamed
-	// in after the page has drawn. Seen only by them, so a page that may carry them is kept nowhere.
+	// in after the page has drawn. A signed-in person's page is theirs alone, so it is kept nowhere.
 	const privateEvents = reader ? ownPrivateEvents(reader) : null;
-	if (reader) setHeaders({ 'cache-control': 'private, no-store' });
+	if (locals.did) setHeaders({ 'cache-control': 'private, no-store' });
 
 	if (!response) {
 		return {

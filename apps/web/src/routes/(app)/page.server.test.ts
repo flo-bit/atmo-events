@@ -156,6 +156,13 @@ describe('your own private events in Your events', () => {
 		const data = (await load(event)) as unknown as LoadResult;
 		expect(myPrivateEvents).not.toHaveBeenCalled();
 		expect(data.privateEvents).toBeNull();
+		// Their own events are on it all the same, so it is kept nowhere either.
+		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
+	});
+
+	it('leaves a signed-out visitor’s page cacheable', async () => {
+		const setHeaders = vi.fn();
+		await load({ locals: {}, setHeaders } as unknown as Parameters<typeof load>[0]);
 		expect(setHeaders).not.toHaveBeenCalled();
 	});
 

@@ -113,6 +113,36 @@ describe('Your events on the home page', () => {
 		expect(body).toContain('data-testid="your-private-events-incomplete"');
 	});
 
+	it('says some may be missing when their private events never arrive, and keeps the rest', async () => {
+		const unhandled: unknown[] = [];
+		const note = (e: PromiseRejectionEvent) => unhandled.push(e.reason);
+		window.addEventListener('unhandledrejection', note);
+		try {
+			let fail: (reason: unknown) => void = () => {};
+			const { container } = await render(HomePage, {
+				props: {
+					data: {
+						events: [],
+						handles: {},
+						myUpcoming: [PICNIC],
+						myPast: [],
+						privateEvents: new Promise((_, reject) => (fail = reject))
+					} as never
+				}
+			});
+			// As a stream cut off on the way would.
+			fail(new Error('stream closed'));
+			await expect
+				.poll(() => container.innerHTML)
+				.toContain('data-testid="your-private-events-incomplete"');
+			expect(container.innerHTML).toContain('Picnic');
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			expect(unhandled).toEqual([]);
+		} finally {
+			window.removeEventListener('unhandledrejection', note);
+		}
+	});
+
 	it('says nothing of the kind when none are missing', async () => {
 		expect(await markup({})).not.toContain('your-private-events-incomplete');
 	});

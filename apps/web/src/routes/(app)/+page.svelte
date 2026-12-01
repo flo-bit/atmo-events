@@ -23,9 +23,15 @@
 		// Kept while a reload brings a new list, so the section doesn't flicker.
 		if (!pending) ownPrivate = null;
 		let current = true;
-		pending?.then((found) => {
-			if (current) ownPrivate = found;
-		});
+		// A stream that breaks on the way leaves them as unread, which the page says.
+		pending?.then(
+			(found) => {
+				if (current) ownPrivate = found;
+			},
+			() => {
+				if (current) ownPrivate = { events: [], incomplete: true };
+			}
+		);
 		return () => (current = false);
 	});
 
