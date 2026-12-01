@@ -110,8 +110,10 @@ export function clearSpaceLookups() {
 	resolved.clear();
 }
 
+const SPACE_PREFIX = 'at:space/';
+
 export function spaceAuthority(space: string): string {
-	const did = space.startsWith('at://') ? space.slice('at://'.length).split('/')[0] : '';
+	const did = space.startsWith(SPACE_PREFIX) ? space.slice(SPACE_PREFIX.length).split('/')[0] : '';
 	if (!did.startsWith('did:')) throw new Error(`not a space URI: ${space}`);
 	return did;
 }
