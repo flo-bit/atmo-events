@@ -1,7 +1,10 @@
 <script lang="ts">
 	import { Button } from '@atmo-dev/kit';
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
-	import { askedReturnTo, type PrivateEventAccess } from '../permissions-asked';
+	import { askedReturnTo } from '#lib/private-events/permissions-asked.js';
+
+	// Asks the person's own server for what a feature kept in spaces needs, private events or groups,
+	// and says so when it gave none.
 
 	let {
 		access,
@@ -10,9 +13,11 @@
 		purpose,
 		label,
 		returnTo,
-		spacesServer = null
+		spacesServer = null,
+		refusal = "Your server didn't give atmo permission for private events. It may not support them yet."
 	}: {
-		access: PrivateEventAccess;
+		/** `ask` offers the button, `refused` says their server did not grant it. */
+		access: 'ask' | 'refused';
 		/** The signed-in person's DID, in the address the ask comes back to. */
 		did: string;
 		scopes: readonly string[];
@@ -22,6 +27,8 @@
 		/** Where to come back to, when it isn't this address. */
 		returnTo?: string;
 		spacesServer?: { url: string; host: string } | null;
+		/** What their server's no means here; private events', the first to ask, unless given. */
+		refusal?: string;
 	} = $props();
 
 	let busy = $state(false);
@@ -66,9 +73,7 @@
 		<p class="text-base-700 dark:text-base-300 text-sm">{purpose}</p>
 		<Button class="mt-3" disabled={busy} onclick={ask}>{label}</Button>
 	{:else}
-		<p class="text-base-700 dark:text-base-300 text-sm" role="status">
-			Your server didn't give atmo permission for private events. It may not support them yet.
-		</p>
+		<p class="text-base-700 dark:text-base-300 text-sm" role="status">{refusal}</p>
 		{#if spacesServer}<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
 				{@render pointer()}
 			</p>{/if}

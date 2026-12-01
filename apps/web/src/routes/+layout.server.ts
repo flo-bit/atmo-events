@@ -5,6 +5,10 @@ import { getAuth } from '#lib/atproto/server/oauth.js';
 import { blueskyPostCapability } from '#lib/atproto/settings.js';
 import { getServerClient } from '#lib/contrail/index.js';
 import { isModerator } from '#lib/moderation/server.js';
+import { groupsEnabled } from '#lib/groups/server/enabled.js';
+
+// Groups are left out unless on, so with them off every page's data is what it was without them.
+const groups = (): { groupsEnabled?: true } => (groupsEnabled() ? { groupsEnabled: true } : {});
 
 export const load: LayoutServerLoad = async ({ locals }) => {
 	if (!locals.did || !locals.client) {
@@ -12,7 +16,8 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			did: null,
 			profile: null,
 			canPostToBluesky: false,
-			isModerator: false
+			isModerator: false,
+			...groups()
 		};
 	}
 
@@ -28,6 +33,7 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 		did: locals.did,
 		profile,
 		canPostToBluesky,
-		isModerator: isModerator(locals.did)
+		isModerator: isModerator(locals.did),
+		...groups()
 	};
 };
