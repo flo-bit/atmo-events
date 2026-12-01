@@ -6,6 +6,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import { ATMO, ATMO_STATE_DIR } from './network';
+import { PRIVATE_EVENTS_ENV } from './private-events-gate';
 
 declare module 'vitest' {
 	export interface ProvidedContext {
@@ -84,6 +85,7 @@ async function start(project: TestProject) {
 			cwd: repoRoot,
 			env: {
 				...env,
+				...PRIVATE_EVENTS_ENV,
 				CRON_SECRET: cronSecret,
 				COOKIE_SECRET: process.env.COOKIE_SECRET ?? randomBytes(32).toString('hex')
 			},

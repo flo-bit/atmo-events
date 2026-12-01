@@ -83,10 +83,15 @@ export async function createPerson(name: string): Promise<Person> {
 	return { handle, password, did, token: accessJwt };
 }
 
-/** Writes a record to the person's repo without atmo. */
-export async function createRecord(who: Person, collection: string, record: object) {
+/** Writes a record to the person's repo without atmo, under `rkey` when given. */
+export async function createRecord(who: Person, collection: string, record: object, rkey?: string) {
 	return xrpc<{ uri: string; cid: string }>('com.atproto.repo.createRecord', {
-		body: { repo: who.did, collection, record: { $type: collection, ...record } },
+		body: {
+			repo: who.did,
+			collection,
+			...(rkey ? { rkey } : {}),
+			record: { $type: collection, ...record }
+		},
 		token: who.token
 	});
 }
@@ -121,7 +126,7 @@ async function leftAtmo(page: Page) {
 }
 
 /** The PDS's consent page, then back at atmo. */
-async function authorize(page: Page) {
+export async function authorize(page: Page) {
 	await page.getByRole('button', { name: /^authorize$/i }).click();
 	await page.waitForURL((url) => url.origin === ATMO, { timeout: 45_000 });
 	await settle(page);

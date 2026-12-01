@@ -8,6 +8,9 @@
 #   pnpm e2e:backfill   # backfills that atmo's database from the network, as `pnpm backfill` does
 #   pnpm e2e:down       # stops the network, keeping its accounts
 #
+# On macOS, set SG_BIND=127.0.0.1 SG_ROUTER=off for these commands, and make sure nothing else
+# listens on port 443 (a Tailscale Serve route does): the network's nginx publishes it.
+#
 # On this network, atmo keeps its local database in apps/web/.wrangler/snowglobe, apart from plain
 # `pnpm dev`'s, and `pnpm test:e2e` empties it before each run. `snowglobe down -v` wipes the
 # network; delete that folder with it before the next `pnpm e2e:dev`, because the database
@@ -16,8 +19,11 @@
 globe: atmoe2e # every name below is under atmoe2e.local.snowglobe.at
 
 pds:
-  - name: regular # a current PDS release; handles <name>.regular.atmoe2e.local.snowglobe.at
-    image: ghcr.io/bluesky-social/pds:0.4.5037
+  # The first PDS release with spaces (@atproto/pds 0.6.0, November 30, 2026), which private events
+  # need. Pinned by digest: the tag moved once after its release. Handles are
+  # <name>.regular.atmoe2e.local.snowglobe.at.
+  - name: regular
+    image: ghcr.io/bluesky-social/pds:0.4.600@sha256:56a265473c54e76aa69902f73a6ec6eb44d90b49a40526a725bcf69ec3e22f93
 
 services:
   jetstream: true
