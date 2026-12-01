@@ -10,9 +10,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
 import { holdsGuestGrant, holdsHostGrant } from '#lib/private-events/scopes.js';
-import { privateEventsBeta } from '#lib/private-events/server/beta.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
-import { privateEventsEnabled } from '#lib/private-events/server/enabled.js';
 import { myPrivateEvents, type MyPrivateEvent } from '#lib/private-events/server/events.js';
 import { withPrivateEvents, type PrivateLink } from '#lib/private-events/your-events.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
@@ -27,23 +25,20 @@ const GLOBAL_CACHE_TTL_S = 60;
  *  their public ones alone. */
 const PRIVATE_EVENTS_WAIT_MS = 4000;
 
-/** Their own private events, hosted or answered, for Your events: only with private events and their
- *  beta on, and a grant to read them. Null when there are none to add. `incomplete` when some may be
+/** Their own private events, hosted or answered, for Your events: only with a grant to read them. Null when there are none to add. `incomplete` when some may be
  *  missing: a read failed or ran out of time, or there were more than were listed. The page never
  *  waits long or fails for them. */
 async function ownPrivateEvents(
 	locals: App.Locals
 ): Promise<{ events: MyPrivateEvent[]; incomplete: boolean } | null> {
-	if (!locals.did || !privateEventsEnabled()) return null;
-	// The session and its grant are known here; only the beta setting is on their server, so it is
-	// asked last, and someone without a grant costs this page nothing.
-	let betaOn = false;
+	if (!locals.did) return null;
+	// The session and its grant are known here, so someone without a grant costs this page nothing.
+	let granted = false;
 	const read = async () => {
 		const caller = await callerSession(locals.session ?? null);
 		if (!caller) return null;
 		if (!holdsGuestGrant(caller.scope) && !holdsHostGrant(caller.scope, caller.did)) return null;
-		if (!(await privateEventsBeta(locals))) return null;
-		betaOn = true;
+		granted = true;
 		const { events, incomplete } = await myPrivateEvents(caller);
 		return { events, incomplete };
 	};
@@ -58,10 +53,10 @@ async function ownPrivateEvents(
 	try {
 		const found = await Promise.race([reading, late]);
 		if (found !== 'late') return found;
-		return betaOn ? { events: [], incomplete: true } : null;
+		return granted ? { events: [], incomplete: true } : null;
 	} catch (e) {
 		console.error(`[private-events] private events unread for the home page: ${errorKind(e)}`);
-		return betaOn ? { events: [], incomplete: true } : null;
+		return granted ? { events: [], incomplete: true } : null;
 	} finally {
 		clearTimeout(timer);
 	}

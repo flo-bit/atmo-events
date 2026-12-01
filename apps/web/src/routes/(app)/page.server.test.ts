@@ -17,22 +17,14 @@ vi.mock('#lib/server/edge-cache.js', () => ({
 	cachedRead: vi.fn((_key: string, _ttl: number, fn: () => unknown) => fn())
 }));
 vi.mock('#lib/dedupe-by-uri.js', () => ({ dedupeByUri: vi.fn((e: unknown[]) => e) }));
-// Private events: off unless a test turns them on.
-vi.mock('#lib/private-events/server/enabled.js', () => ({
-	privateEventsEnabled: vi.fn(() => false)
-}));
-vi.mock('#lib/private-events/server/beta.js', () => ({
-	privateEventsBeta: vi.fn(async () => false)
-}));
+// Private events: none unless a test grants them.
 vi.mock('#lib/private-events/server/caller.js', () => ({ callerSession: vi.fn(async () => null) }));
 vi.mock('#lib/private-events/server/events.js', () => ({ myPrivateEvents: vi.fn() }));
 
 import { waitUntil } from 'cloudflare:workers';
 import { load } from './+page.server';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
-import { privateEventsBeta } from '#lib/private-events/server/beta.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
-import { privateEventsEnabled } from '#lib/private-events/server/enabled.js';
 import { myPrivateEvents } from '#lib/private-events/server/events.js';
 import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { ongoingQuery } from '#lib/contrail/ongoing.js';
@@ -122,8 +114,6 @@ describe('your own private events in Your events', () => {
 		return { event: event as unknown as Parameters<typeof load>[0], setHeaders };
 	};
 	const turnOn = () => {
-		vi.mocked(privateEventsEnabled).mockReturnValue(true);
-		vi.mocked(privateEventsBeta).mockResolvedValue(true);
 		vi.mocked(callerSession).mockResolvedValue({ did: ME, scope: GUEST_SCOPE } as never);
 		vi.mocked(myPrivateEvents).mockResolvedValue({
 			events: [
@@ -147,32 +137,11 @@ describe('your own private events in Your events', () => {
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
 	});
 
-	it('reads none with the beta off, and changes nothing', async () => {
-		turnOn();
-		vi.mocked(privateEventsBeta).mockResolvedValue(false);
-		const { event, setHeaders } = signedIn();
-		const data = (await load(event)) as unknown as LoadResult;
-		expect(myPrivateEvents).not.toHaveBeenCalled();
-		expect(data.myUpcoming).toEqual([]);
-		expect(data.privateLinks).toEqual({});
-		expect(setHeaders).not.toHaveBeenCalled();
-	});
-
-	it('reads none with private events off, without even asking about the beta', async () => {
-		turnOn();
-		vi.mocked(privateEventsEnabled).mockReturnValue(false);
-		const { event } = signedIn();
-		await load(event);
-		expect(privateEventsBeta).not.toHaveBeenCalled();
-		expect(myPrivateEvents).not.toHaveBeenCalled();
-	});
-
 	it('reads none without a grant to read them, and asks their server nothing', async () => {
 		turnOn();
 		vi.mocked(callerSession).mockResolvedValue({ did: ME, scope: 'atproto' } as never);
 		const { event } = signedIn();
 		const data = (await load(event)) as unknown as LoadResult;
-		expect(privateEventsBeta).not.toHaveBeenCalled();
 		expect(myPrivateEvents).not.toHaveBeenCalled();
 		expect(data.privateEventsIncomplete).toBe(false);
 	});
@@ -182,15 +151,7 @@ describe('your own private events in Your events', () => {
 		vi.mocked(callerSession).mockResolvedValue(null);
 		const { event } = signedIn();
 		await load(event);
-		expect(privateEventsBeta).not.toHaveBeenCalled();
-	});
-
-	it('says nothing is missing with the beta off', async () => {
-		turnOn();
-		vi.mocked(privateEventsBeta).mockResolvedValue(false);
-		const { event } = signedIn();
-		const data = (await load(event)) as unknown as LoadResult;
-		expect(data.privateEventsIncomplete).toBe(false);
+		expect(myPrivateEvents).not.toHaveBeenCalled();
 	});
 
 	it('says some may be missing when some could not be read', async () => {

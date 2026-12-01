@@ -24,10 +24,7 @@ vi.mock('#lib/private-events/private-events.remote', () => ({
 	rsvpToPrivateEvent: mocks.rsvp,
 	cancelPrivateRsvp: vi.fn(),
 	addGuest: vi.fn(),
-	removeGuest: vi.fn(),
-	// The beta switch, off, for the offer a guest sees once they answer.
-	getPrivateEventsBeta: () => ({ ready: true, current: { canSave: true, on: false } }),
-	setPrivateEventsBeta: vi.fn()
+	removeGuest: vi.fn()
 }));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: vi.fn(),
@@ -142,17 +139,14 @@ describe('a private event’s page', () => {
 		expect(page.getByText("You're going!", { exact: true }).elements()).toHaveLength(0);
 	});
 
-	it('offers a guest who answers, with the beta off, a way to find it again', async () => {
+	it('stops asking a guest to answer once they have', async () => {
 		watchRequests();
 		render(EventPage, { data: guestView() } as never);
-		expect(page.getByTestId('find-again').elements()).toHaveLength(0);
+		const note = () =>
+			(page.getByTestId('private-note').elements()[0]?.textContent ?? '').replace(/\s+/g, ' ');
+		expect(note()).toContain('Answer to let the host know');
 		await page.getByRole('button', { name: 'Going', exact: true }).click();
-		const shown = (id: string) =>
-			(page.getByTestId(id).elements()[0]?.textContent ?? '').replace(/\s+/g, ' ');
-		await expect
-			.poll(() => shown('find-again'))
-			.toContain('Turn on private events to find this again in Your events, on the home page.');
-		expect(shown('private-note')).not.toContain('Answer to let the host know');
+		await expect.poll(note).not.toContain('Answer to let the host know');
 	});
 
 	it('sends its host to the private event’s own editor, not the public one', async () => {

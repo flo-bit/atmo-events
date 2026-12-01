@@ -6,10 +6,7 @@ vi.mock('#lib/atproto/network.js', async () => {
 	const standard = createAtprotoNetwork({ fetch: (input, init) => globalThis.fetch(input, init) });
 	return { atprotoNetwork: () => standard };
 });
-vi.mock('#lib/private-events/server/enabled.js', () => ({
-	privateEventsEnabled: () => true,
-	spacesServer: () => null
-}));
+vi.mock('#lib/private-events/server/spaces-server.js', () => ({ spacesServer: () => null }));
 
 const view = await import('./+page.server');
 const edit = await import('./edit/+page.server');

@@ -7,7 +7,7 @@ import { errorKind } from '#lib/spaces/server/xrpc.js';
 import { privateEventAccess } from '../permissions-asked';
 import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import { callerSession, type CallerSession } from './caller';
-import { privateEventsEnabled, spacesServer } from './enabled';
+import { spacesServer } from './spaces-server';
 import { readPrivateEventForEdit, type PrivateEventPage } from './events';
 
 interface EventPageRequest {
@@ -28,7 +28,6 @@ export async function loadEventPage(
 	notAvailable: string,
 	read: (caller: CallerSession, host: string) => Promise<PrivateEventPage | null>
 ) {
-	if (!privateEventsEnabled()) error(404, 'Not found');
 	setHeaders({ 'cache-control': 'no-store' });
 	const host = await getActor(params.actor, timeLimitedNetwork());
 	if (!host) error(404, notAvailable);
@@ -81,7 +80,6 @@ export async function loadEventPage(
 
 /** A host's own event for its edit page. Anyone else is told what a made-up address tells them. */
 export async function loadEditPage({ params, locals, setHeaders }: Omit<EventPageRequest, 'url'>) {
-	if (!privateEventsEnabled()) error(404, 'Not found');
 	setHeaders({ 'cache-control': 'no-store' });
 	const host = await getActor(params.actor, timeLimitedNetwork());
 	const caller = await callerSession(locals.session ?? null);

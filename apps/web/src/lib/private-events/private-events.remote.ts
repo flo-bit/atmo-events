@@ -1,11 +1,7 @@
-import { error } from '@sveltejs/kit';
-import { command, getRequestEvent, query } from '$app/server';
+import { command } from '$app/server';
 import * as v from 'valibot';
 import { RSVP_STATUSES, singleEvent } from './ids';
 import { asCaller } from './server/command';
-import { privateEventsBetaOn } from './beta';
-import { BetaNotSaved, canSaveBeta, readBetaRecord, saveBeta } from './server/beta';
-import { privateEventsEnabled } from './server/enabled';
 import {
 	addGuest as addGuestToEvent,
 	cancelPrivateEvent as cancelEvent,
@@ -55,36 +51,3 @@ export const addGuest = command(
 export const removeGuest = command(v.object({ rkey: rkeySchema, did: didSchema }), (input) =>
 	asCaller((caller) => removeGuestFromEvent(caller, input))
 );
-
-/** The signed-in person, for the beta switch, which lives in their public repo, not in a space. */
-function betaCaller() {
-	if (!privateEventsEnabled()) error(404, 'Not found');
-	const { locals } = getRequestEvent();
-	if (!locals.client || !locals.did) error(401, 'Sign in first');
-	return { client: locals.client, did: locals.did };
-}
-
-export const getPrivateEventsBeta = query(async () => {
-	const { client, did } = betaCaller();
-	const [canSave, found] = await Promise.all([
-		canSaveBeta(),
-		readBetaRecord(client, did, AbortSignal.timeout(5_000))
-	]);
-	return { canSave, on: privateEventsBetaOn(found?.record) };
-});
-
-export const setPrivateEventsBeta = command(v.object({ on: v.boolean() }), async ({ on }) => {
-	const { client, did } = betaCaller();
-	if (!(await canSaveBeta())) error(403, 'Authorize atmo to save this setting first.');
-	try {
-		await saveBeta(client, did, on);
-	} catch (e) {
-		error(
-			e instanceof BetaNotSaved ? 409 : 502,
-			e instanceof BetaNotSaved ? e.message : 'Could not reach your data server. Try again.'
-		);
-	}
-	// The page asks for the setting with the save (.updates), which needs the refresh to be done here.
-	await getPrivateEventsBeta().refresh();
-	return { on };
-});

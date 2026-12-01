@@ -34,10 +34,7 @@ vi.mock('#lib/private-events/server/people.js', () => ({
 		return new Map(found.filter(([, profile]) => profile !== null));
 	}
 }));
-vi.mock('#lib/private-events/server/enabled.js', () => ({
-	privateEventsEnabled: () => true,
-	spacesServer: () => null
-}));
+vi.mock('#lib/private-events/server/spaces-server.js', () => ({ spacesServer: () => null }));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	addGuest: vi.fn(),
 	removeGuest: vi.fn(),

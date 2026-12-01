@@ -53,13 +53,12 @@ const PUBLIC_WHAT = 'Anyone can view and it appears in discovery.';
 const UNLISTED_WHAT = 'Public to anyone with the link, but hidden from discovery.';
 const PRIVATE_WHAT = 'Only people you invite can see it.';
 
-/** The page's data, as its load returns it for a host with the beta on, or with it off. */
-function data(privateEvents = true, hostAccess: 'ask' | 'refused' | null = null) {
+/** The page's data, as its load returns it. */
+function data(hostAccess: 'ask' | 'refused' | null = null) {
 	return {
 		pageTitle: 'Create Event',
 		actorDid: mocks.user.did,
 		rkey: '3knewevent',
-		privateEvents,
 		hostAccess,
 		spacesServer: null
 	};
@@ -260,21 +259,6 @@ describe('a private event’s picture on /create', () => {
 		expect(saved()).not.toHaveProperty('media');
 		warned.mockRestore();
 	});
-
-	it('stays private when private events turn off while it saves', async () => {
-		let release: (blob: unknown) => void = () => {};
-		mocks.uploadBlob.mockImplementation(() => new Promise((done) => (release = done)));
-		filledIn();
-		const view = await render(CreatePage, { data: data() } as never);
-		await choosePrivate();
-		await publish().click();
-		await expect.poll(() => mocks.uploadBlob.mock.calls.length).toBe(1);
-		await view.rerender({ data: data(false) } as never);
-		await expect.element(page.getByTestId('private-off')).toBeVisible();
-		release(uploaded);
-		await expect.poll(() => mocks.savePrivateEvent.mock.calls.length).toBe(1);
-		expect(mocks.putRecord).not.toHaveBeenCalled();
-	});
 });
 
 describe('a link in a private event’s description on /create', () => {
@@ -313,7 +297,7 @@ describe('coming back from the permission step', () => {
 
 	it('without the permission, asks again, and Private waits for it', async () => {
 		at('?audience=private');
-		render(CreatePage, { data: data(true, 'ask') } as never);
+		render(CreatePage, { data: data('ask') } as never);
 		await expect.element(dialog()).toBeVisible();
 		await expect
 			.element(dialog().getByRole('button', { name: 'Allow atmo to host private events' }))
@@ -321,24 +305,13 @@ describe('coming back from the permission step', () => {
 		await expect.element(makePrivate()).toBeDisabled();
 		await expect.element(choice('Public')).toBeChecked();
 	});
-
-	it('counts closing that dialog as a choice, so the draft stays if private events turn off', async () => {
-		at('?audience=private');
-		const view = await render(CreatePage, { data: data(true, 'ask') } as never);
-		await expect.element(dialog()).toBeVisible();
-		await userEvent.keyboard('{Escape}');
-		await expect.element(dialog()).not.toBeInTheDocument();
-		await view.rerender({ data: data(false) } as never);
-		await expect.element(publish()).toBeVisible();
-		expect(page.getByTestId('private-off').elements()).toHaveLength(0);
-	});
 });
 
 describe('asking for the permission to host on /create', () => {
 	const askFirst = () => page.getByTestId('ask-first');
 
 	it('asks above the editor before anything is typed, and comes back to /create with Private not yet picked', async () => {
-		render(CreatePage, { data: data(true, 'ask') } as never);
+		render(CreatePage, { data: data('ask') } as never);
 		await expect.element(askFirst()).toBeVisible();
 		await expect.element(publish()).toBeVisible();
 		expect(dialog().elements()).toHaveLength(0);
@@ -352,7 +325,7 @@ describe('asking for the permission to host on /create', () => {
 
 	it('says so when the ask could not start, and keeps offering it', async () => {
 		mocks.requestPermissions.mockRejectedValueOnce(new Error('offline'));
-		render(CreatePage, { data: data(true, 'ask') } as never);
+		render(CreatePage, { data: data('ask') } as never);
 		await askFirst().getByRole('button', { name: 'Allow private events' }).click();
 		await expect.element(askFirst().getByRole('alert')).toBeVisible();
 		await expect
@@ -361,7 +334,7 @@ describe('asking for the permission to host on /create', () => {
 	});
 
 	it('does not ask again above the editor right after the server said no', async () => {
-		render(CreatePage, { data: data(true, 'refused') } as never);
+		render(CreatePage, { data: data('refused') } as never);
 		await expect.element(publish()).toBeVisible();
 		expect(askFirst().elements()).toHaveLength(0);
 	});
@@ -370,53 +343,5 @@ describe('asking for the permission to host on /create', () => {
 		render(CreatePage, { data: data() } as never);
 		await expect.element(publish()).toBeVisible();
 		expect(askFirst().elements()).toHaveLength(0);
-	});
-});
-
-// Private events read as off when someone turned the beta off, or when the setting couldn't be read
-// in time. The editor is then the public one, and a public post can't be taken back.
-describe('a private choice, while private events are off', () => {
-	it('from a link, shows no editor, only how to turn them on', async () => {
-		at('?audience=private');
-		render(CreatePage, { data: data(false) } as never);
-		await expect.element(page.getByTestId('private-off')).toBeVisible();
-		await expect
-			.element(page.getByTestId('private-off').getByRole('link', { name: 'Settings' }))
-			.toHaveAttribute('href', '/settings');
-		expect(publish().elements()).toHaveLength(0);
-		expect(page.getByRole('radio').elements()).toHaveLength(0);
-	});
-
-	it('gives a draft chosen as Private no editor when private events turn off mid-edit', async () => {
-		const view = await render(CreatePage, { data: data() } as never);
-		await choosePrivate();
-		await view.rerender({ data: data(false) } as never);
-		await expect.poll(() => publish().elements()).toHaveLength(0);
-		await expect.element(page.getByTestId('private-off')).toBeVisible();
-	});
-
-	it('publishes a draft chosen as Unlisted unlisted when private events turn off mid-edit', async () => {
-		filledIn();
-		const view = await render(CreatePage, { data: data() } as never);
-		await choice('Unlisted').click();
-		await expect.element(choice('Unlisted')).toBeChecked();
-		await view.rerender({ data: data(false) } as never);
-		await expect.poll(() => choice('Private').elements()).toHaveLength(0);
-		await publish().click();
-		await expect
-			.poll(() => mocks.putRecord)
-			.toHaveBeenCalledWith(
-				expect.objectContaining({
-					record: expect.objectContaining({ preferences: { showInDiscovery: false } })
-				})
-			);
-	});
-
-	it('leaves a plain /create as it was: the editor, with Public and Unlisted only', async () => {
-		render(CreatePage, { data: data(false) } as never);
-		await expect.element(publish()).toBeVisible();
-		expect(page.getByTestId('private-off').elements()).toHaveLength(0);
-		await expect.element(choice('Unlisted')).toBeVisible();
-		expect(choice('Private').elements()).toHaveLength(0);
 	});
 });
