@@ -20,6 +20,8 @@
 	let permissions = $derived(getLoginPermissions({ meetings: meetingLogin }));
 	// Signing up asks for the same permissions as logging in, so they are chosen first.
 	let choosingSignup = $state(false);
+	// A new dialog each time, so it never opens with an earlier attempt's error or choices.
+	let signupRound = $state(0);
 </script>
 
 <LoginDialog
@@ -33,14 +35,17 @@
 	}}
 	signup={() => {
 		atProtoLoginModalState.hide();
+		signupRound++;
 		choosingSignup = true;
 	}}
 />
-<SignupPermissions
-	bind:open={choosingSignup}
-	{permissions}
-	signup={async (options) => {
-		await signup({ ...options, meetings: meetingLogin });
-		return false;
-	}}
-/>
+{#key signupRound}
+	<SignupPermissions
+		bind:open={choosingSignup}
+		{permissions}
+		signup={async (options) => {
+			await signup({ ...options, meetings: meetingLogin });
+			return false;
+		}}
+	/>
+{/key}
