@@ -190,6 +190,8 @@ describe('exchangeSpaceCredential', () => {
 
 	it.each([
 		['the holder’s session does not read the space', 'delegate', 403, 'ScopeMissingError'],
+		// A group host's own name for it, from a group's session.
+		['a group host says the session does not read the space', 'delegate', 403, 'ScopeMissing'],
 		['the authority does not let the holder in', 'exchange', 400, 'AccountNotAuthorized'],
 		['the authority does not let the app in', 'exchange', 400, 'AppNotAuthorized'],
 		['the authority does not say which it refused', 'exchange', 400, 'NotAuthorized'],
