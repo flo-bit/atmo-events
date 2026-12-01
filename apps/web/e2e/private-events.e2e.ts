@@ -4,7 +4,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type Page } from 'playwright';
 import { ATMO, EVENT, PDS, authorize, createPerson, records, signIn, type Person } from './network';
-import { turnOnPrivateEventsBeta } from './private-events-gate';
 
 const run = Date.now().toString(36);
 const eventName = `Secret dinner ${run}`;
@@ -44,14 +43,11 @@ describe('a private event on a PDS with spaces', () => {
 		host = await createPerson(`phost${run}`);
 		guest = await createPerson(`pguest${run}`);
 		outsider = await createPerson(`pout${run}`);
-		await turnOnPrivateEventsBeta(host);
 
+		// Private events are asked for at login, by default, so hosting needs no further step.
 		hostPage = await signIn(browser, host);
 		await hostPage.goto(`${ATMO}/create`, { waitUntil: 'networkidle' });
-		// Hosting asks for its own permission, at the PDS, before anything is typed.
-		await allow(hostPage, host, /^allow private events$/i);
-		expect(new URL(hostPage.url()).pathname).toBe('/create');
-		await expect.poll(() => hostPage.getByTestId('ask-first').count()).toBe(0);
+		expect(await hostPage.getByTestId('ask-first').count()).toBe(0);
 
 		await hostPage.locator('main [contenteditable=true]').first().click();
 		await hostPage.keyboard.type(eventName);
@@ -109,9 +105,6 @@ describe('a private event on a PDS with spaces', () => {
 	it('shows the guest the event, and takes their answer', async () => {
 		const page = await signIn(browser, guest);
 		await page.goto(`${ATMO}${eventPath}`, { waitUntil: 'networkidle' });
-		// A guest grants atmo access to private events once, at their own PDS.
-		await allow(page, guest, /^allow atmo to open private events$/i);
-		expect(new URL(page.url()).pathname).toBe(eventPath);
 		await page.getByRole('heading', { name: eventName }).first().waitFor();
 
 		await page.getByRole('button', { name: /^going$/i }).click();
@@ -137,10 +130,13 @@ describe('a private event on a PDS with spaces', () => {
 		await hostPage.context().close();
 	});
 
-	it('keeps someone who was not added out', async () => {
-		const page = await signIn(browser, outsider);
+	it('keeps someone who was not added out, also once they allow private events', async () => {
+		// They untick private events at login, so the event's page asks first, and they allow it
+		// there, at their PDS.
+		const page = await signIn(browser, outsider, { untick: [/^private events$/i] });
 		await page.goto(`${ATMO}${eventPath}`, { waitUntil: 'networkidle' });
 		await allow(page, outsider, /^allow atmo to open private events$/i);
+		expect(new URL(page.url()).pathname).toBe(eventPath);
 		const response = await page.reload({ waitUntil: 'networkidle' });
 		expect(response?.status()).toBe(404);
 		await page.getByText("This event isn't available").first().waitFor();

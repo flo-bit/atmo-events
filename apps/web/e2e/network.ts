@@ -83,15 +83,10 @@ export async function createPerson(name: string): Promise<Person> {
 	return { handle, password, did, token: accessJwt };
 }
 
-/** Writes a record to the person's repo without atmo, under `rkey` when given. */
-export async function createRecord(who: Person, collection: string, record: object, rkey?: string) {
+/** Writes a record to the person's repo without atmo. */
+export async function createRecord(who: Person, collection: string, record: object) {
 	return xrpc<{ uri: string; cid: string }>('com.atproto.repo.createRecord', {
-		body: {
-			repo: who.did,
-			collection,
-			...(rkey ? { rkey } : {}),
-			record: { $type: collection, ...record }
-		},
+		body: { repo: who.did, collection, record: { $type: collection, ...record } },
 		token: who.token
 	});
 }
@@ -152,6 +147,11 @@ export async function signUp(browser: Browser, name: string) {
 		.getByRole('button', { name: /^sign up$/i })
 		.click();
 	await page.getByRole('button', { name: /^continue to sign up/i }).click();
+	// Signing up asks for the same permissions as logging in, in a dialog of its own.
+	await page
+		.getByRole('dialog', { name: /^requested permissions$/i })
+		.getByRole('button', { name: /^continue$/i })
+		.click();
 	await leftAtmo(page);
 	await page.locator('input[name=handle]').fill(name);
 	await page.locator('button[type=submit]').click();
@@ -162,14 +162,19 @@ export async function signUp(browser: Browser, name: string) {
 	return { page, handle: await handleFor(name) };
 }
 
-/** A fresh browser, signed in to atmo through the person's PDS. */
-export async function signIn(browser: Browser, who: Person) {
+/** A fresh browser, signed in to atmo through the person's PDS. Every permission the login dialog
+ *  offers is asked for, as it is by default, except those named in `untick`. */
+export async function signIn(browser: Browser, who: Person, { untick = [] as RegExp[] } = {}) {
 	const page = await newBrowser(browser);
 	await page.locator('input[name=handle]').fill(who.handle);
 	await page
 		.getByRole('button', { name: /^log in/i })
 		.last()
 		.click();
+	for (const name of untick) {
+		const box = page.getByRole('dialog').getByRole('checkbox', { name });
+		await box.uncheck();
+	}
 	await page.getByRole('button', { name: /^continue to log in/i }).click();
 	await leftAtmo(page);
 	await page.locator('input[name=password]').fill(who.password);
