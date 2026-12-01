@@ -945,7 +945,7 @@ describe('every write', () => {
 				if (sent.body?.repo) expect(sent.body.repo).toBe(GUEST);
 				if (isAnswer(what)) continue;
 				for (const space of [sent.body?.space, sent.query.get('space')]) {
-					if (space) expect(space).toMatch(new RegExp(`^at://${GUEST}/`));
+					if (space) expect(space).toMatch(new RegExp(`^at:space/${GUEST}/`));
 				}
 			}
 		}

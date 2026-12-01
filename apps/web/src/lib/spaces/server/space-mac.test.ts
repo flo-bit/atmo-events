@@ -47,7 +47,7 @@ const VECTOR = {
 };
 
 const RECORD = {
-	uri: 'at://did:plc:24sh6i7iuw4wqpqztvnzztob/space/group.opensocial.members/self/did:plc:24sh6i7iuw4wqpqztvnzztob/group.opensocial.acceptance/self',
+	uri: 'at:space/did:plc:24sh6i7iuw4wqpqztvnzztob/group.opensocial.members/self/did:plc:24sh6i7iuw4wqpqztvnzztob/group.opensocial.acceptance/self',
 	cid: 'bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm'
 };
 

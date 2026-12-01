@@ -1,8 +1,9 @@
-// Addresses in a space, as the permissioned data proposal writes them. Values only, so pages can
-// import them.
+// Addresses in a space, as the permissioned data proposal writes them since the November 24 alpha:
+// `at:space/{authority}/{type}/{key}`. A PDS on that alpha refuses the earlier
+// `at://{authority}/space/…` form as an invalid space-ref. Values only, so pages can import them.
 
 export function spaceUri(authority: string, type: string, key: string): string {
-	return `at://${authority}/space/${type}/${key}`;
+	return `at:space/${authority}/${type}/${key}`;
 }
 
 /** A space record's URI, in the form `getRecord` returns. */
@@ -19,6 +20,6 @@ export function spaceRecordUri(
 export function parseSpaceUri(
 	uri: string
 ): { authority: string; type: string; key: string } | null {
-	const match = /^at:\/\/([^/]+)\/space\/([^/]+)\/([^/]+)$/.exec(uri);
+	const match = /^at:space\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(uri);
 	return match ? { authority: match[1], type: match[2], key: match[3] } : null;
 }

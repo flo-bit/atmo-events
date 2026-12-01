@@ -19,7 +19,7 @@ const event = (uri: string, name: string): FlatEventRecord => ({
 	createdAt: '2026-06-01T00:00:00Z'
 });
 const DINNER = event(
-	'at://did:plc:host/space/community.lexicon.calendar.collection/3ldinner/did:plc:host/community.lexicon.calendar.event/3ldinner',
+	'at:space/did:plc:host/community.lexicon.calendar.collection/3ldinner/did:plc:host/community.lexicon.calendar.event/3ldinner',
 	'Dinner'
 );
 const PICNIC = event('at://did:plc:host/community.lexicon.calendar.event/3lpicnic', 'Picnic');
