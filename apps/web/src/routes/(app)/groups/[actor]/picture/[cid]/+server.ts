@@ -1,0 +1,71 @@
+import { groupsEnabled } from '#lib/groups/server/enabled.js';
+import {
+	readCachedProfiles,
+	readPublicPicture,
+	resolveGroup,
+	storeCachedProfile
+} from '#lib/groups/server/group.js';
+import { allowedHostOrigin } from '#lib/groups/server/host-api.js';
+import { isPictureCid } from '#lib/private-events/pictures.js';
+import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { errorKind } from '#lib/spaces/server/xrpc.js';
+
+// A public group's picture. Its bytes are kept in the group's meta space, which a browser cannot
+// read on its own, so atmo reads them as anyone, at the host the group's DID document names, and
+// passes them on: only the picture the copy of its profile kept here names, and only while that
+// host lets anyone read the space.
+
+/** For a picture that isn't served: not a group, not its picture, not public. Not cached, so one
+ *  just set shows at once. */
+function notFound(): Response {
+	return new Response('Not found', {
+		status: 404,
+		headers: {
+			'content-type': 'text/plain; charset=utf-8',
+			'cache-control': 'no-store',
+			'x-content-type-options': 'nosniff'
+		}
+	});
+}
+
+export async function GET({ params }) {
+	if (!groupsEnabled() || !isPictureCid(params.cid)) return notFound();
+	const group = await resolveGroup(params.actor);
+	const origin = group && allowedHostOrigin(group.pds);
+	if (!group || !origin) return notFound();
+	const picture = (await readCachedProfiles([group.did])).get(group.did)?.avatar;
+	if (picture?.cid !== params.cid) return notFound();
+
+	let bytes;
+	try {
+		bytes = await readPublicPicture(group.did, origin, picture.cid);
+	} catch (e) {
+		// A refusal of this site, which trying again would not change.
+		if (isSpaceAccessDenied(e)) return notFound();
+		console.error(`[groups] ${group.did}: its picture could not be read: ${errorKind(e)}`);
+		return new Response('This picture could not be read right now.', {
+			status: 503,
+			headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }
+		});
+	}
+	if (bytes === 'closed') {
+		// Private now, or deleted: its copy goes too, so its name stops showing with its picture.
+		await storeCachedProfile(group, { profile: null, public: false }).catch((e) => {
+			console.warn(`[groups] ${group.did}: the cached profile could not be removed:`, e);
+		});
+		return notFound();
+	}
+	if (!bytes) return notFound();
+
+	return new Response(bytes, {
+		headers: {
+			'content-type': picture.type,
+			// Anyone may read it, so a shared cache may keep it, for no longer than a group that turned
+			// private keeps showing its name.
+			'cache-control': 'public, max-age=300',
+			'x-content-type-options': 'nosniff',
+			// Bytes the host's server chose, so nothing in them may run if opened on their own.
+			'content-security-policy': "default-src 'none'; sandbox"
+		}
+	});
+}

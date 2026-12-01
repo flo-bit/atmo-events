@@ -37,6 +37,7 @@ export default defineConfig({
 			'@sketchyicons/svelte/icons/calendar',
 			'@sketchyicons/svelte/icons/message-circle',
 			'@sketchyicons/svelte/icons/handshake',
+			'@sketchyicons/svelte/icons/users',
 			// A page's commands import it. Browser tests mock them, but a slow run can still ask Vite
 			// for the real module, and a dependency found that late reloads the whole run.
 			'valibot'

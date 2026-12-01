@@ -5,6 +5,8 @@ import Calendar from '@sketchyicons/svelte/icons/calendar';
 import MessageCircle from '@sketchyicons/svelte/icons/message-circle';
 import Handshake from '@sketchyicons/svelte/icons/handshake';
 import LockKeyhole from '@sketchyicons/svelte/icons/lock-keyhole';
+import Users from '@sketchyicons/svelte/icons/users';
+import { JOIN_SCOPES } from '../groups/scopes.ts';
 import type { Capability } from '@svelte-atproto/oauth/permissions';
 import { HOST_SCOPES } from '../private-events/scopes.ts';
 
@@ -76,23 +78,40 @@ export const loginPermissions: readonly LoginPermission[] = [
 
 export interface LoginContext {
 	meetings?: boolean;
+	/** The sign-in a group's "Sign in to join" starts, which asks for what joining takes too, so
+	 *  the visitor makes one trip to their server, not two. */
+	groups?: boolean;
 }
 
-/** Meeting-page sign-in requests its tool permission in the first OAuth grant. */
+const meetingsPermission: LoginPermission = {
+	id: 'meetings',
+	icon: Handshake,
+	label: 'Meetings',
+	description: 'Save public connections to people you meet.',
+	scopes: [CONNECTION_SCOPE],
+	required: true
+};
+
+const groupsPermission: LoginPermission = {
+	id: 'groups',
+	icon: Users,
+	label: 'Groups',
+	description: 'Join groups and see the ones you are in.',
+	scopes: [...JOIN_SCOPES],
+	required: true
+};
+
+/** Meeting-page sign-in, and a group's "Sign in to join", request their tool permission in the
+ *  first OAuth grant. */
 export function getLoginPermissions({
-	meetings = false
+	meetings = false,
+	groups = false
 }: LoginContext = {}): readonly LoginPermission[] {
-	return meetings
+	return meetings || groups
 		? [
 				...loginPermissions,
-				{
-					id: 'meetings',
-					icon: Handshake,
-					label: 'Meetings',
-					description: 'Save public connections to people you meet.',
-					scopes: [CONNECTION_SCOPE],
-					required: true
-				}
+				...(meetings ? [meetingsPermission] : []),
+				...(groups ? [groupsPermission] : [])
 			]
 		: loginPermissions;
 }
@@ -103,12 +122,13 @@ const optionalLoginScopes: readonly string[] = [...HOST_SCOPES, blueskyPostingSc
 /** Always retain required permissions; tool permissions need an explicit context. */
 export function getLoginScopes(
 	selected: readonly string[] = [],
-	{ meetings = false }: LoginContext = {}
+	{ meetings = false, groups = false }: LoginContext = {}
 ): string[] {
 	return [
 		...requiredScopes,
 		...optionalLoginScopes.filter((scope) => selected.includes(scope)),
-		...(meetings ? [CONNECTION_SCOPE] : [])
+		...(meetings ? [CONNECTION_SCOPE] : []),
+		...(groups ? JOIN_SCOPES : [])
 	];
 }
 
