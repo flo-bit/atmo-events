@@ -8,6 +8,7 @@ import {
 import { page } from '$app/state';
 import { preferredClientCache } from './preferred-client.svelte';
 import { CONNECTION_SCOPE, connectionCapability } from '../meet/connection';
+import { HOST_SCOPES } from '../private-events/scopes';
 import {
 	login as oauthLogin,
 	signup as oauthSignup,
@@ -70,10 +71,11 @@ export function authorizeMeetings() {
 	});
 }
 
-export function signup(context?: LoginContext) {
+/** Without a selection, asks for every optional permission, as the dialog does by default. */
+export function signup(options?: LoginContext & { scopes?: readonly string[] }) {
 	if (!ALLOW_SIGNUP) throw new Error('Signup is not enabled');
 	return oauthSignup({
-		scope: getLoginScopes([blueskyPostingScope], context),
+		scope: getLoginScopes(options?.scopes ?? [...HOST_SCOPES, blueskyPostingScope], options),
 		saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN
 	});
 }

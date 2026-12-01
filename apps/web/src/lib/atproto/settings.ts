@@ -4,7 +4,9 @@ import { CONNECTION_SCOPE } from '../meet/connection.ts';
 import Calendar from '@sketchyicons/svelte/icons/calendar';
 import MessageCircle from '@sketchyicons/svelte/icons/message-circle';
 import Handshake from '@sketchyicons/svelte/icons/handshake';
+import LockKeyhole from '@sketchyicons/svelte/icons/lock-keyhole';
 import type { Capability } from '@svelte-atproto/oauth/permissions';
+import { HOST_SCOPES } from '../private-events/scopes.ts';
 
 // Shared with Vite: import only framework-free helpers, types and icon data.
 export const DEV_PORT = 5454;
@@ -55,9 +57,17 @@ export const loginPermissions: readonly LoginPermission[] = [
 		required: true
 	},
 	{
+		id: 'private-events',
+		icon: LockKeyhole,
+		label: 'Private events',
+		description: 'Host and join events only invited people can see.',
+		scopes: HOST_SCOPES,
+		defaultSelected: true
+	},
+	{
 		id: 'bluesky',
 		icon: MessageCircle,
-		label: 'Post to Bluesky',
+		label: 'Bluesky posts',
 		description: 'Share events directly from your account.',
 		scopes: [blueskyPostingScope],
 		defaultSelected: true
@@ -87,6 +97,9 @@ export function getLoginPermissions({
 		: loginPermissions;
 }
 
+/** Optional permissions a login or signup may ask for, when selected. */
+const optionalLoginScopes: readonly string[] = [...HOST_SCOPES, blueskyPostingScope];
+
 /** Always retain required permissions; tool permissions need an explicit context. */
 export function getLoginScopes(
 	selected: readonly string[] = [],
@@ -94,7 +107,7 @@ export function getLoginScopes(
 ): string[] {
 	return [
 		...requiredScopes,
-		...(selected.includes(blueskyPostingScope) ? [blueskyPostingScope] : []),
+		...optionalLoginScopes.filter((scope) => selected.includes(scope)),
 		...(meetings ? [CONNECTION_SCOPE] : [])
 	];
 }

@@ -19,7 +19,8 @@ import {
 } from './auth.svelte';
 import { CONNECTION_SCOPE, connectionCapability } from '../meet/connection';
 import { PREFERRED_CLIENT_COLLECTION, PREFERRED_CLIENT_SCOPE } from '@atmo-dev/kit/social';
-import { blueskyPostingScope, getLoginScopes, requiredScopes } from './settings';
+import { blueskyPostingScope, requiredScopes } from './settings';
+import { HOST_SCOPES } from '../private-events/scopes';
 import { preferredClientCache } from './preferred-client.svelte';
 
 beforeEach(() => {
@@ -46,7 +47,7 @@ describe('OAuth client integration', () => {
 	it('also includes meeting permission when creating an account from Meet', async () => {
 		await signup({ meetings: true });
 		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
-			scope: [...requiredScopes, blueskyPostingScope, CONNECTION_SCOPE],
+			scope: [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope, CONNECTION_SCOPE],
 			saveReturnTo: true
 		});
 	});
@@ -86,10 +87,26 @@ describe('OAuth client integration', () => {
 	});
 	it('requests ordinary signup scopes without the optional moderator grant', async () => {
 		await signup();
-		expect(getLoginScopes([blueskyPostingScope])).not.toContain(PREFERRED_CLIENT_SCOPE);
+		expect([...requiredScopes, ...HOST_SCOPES, blueskyPostingScope]).not.toContain(
+			PREFERRED_CLIENT_SCOPE
+		);
 		expect(mocks.requestPermissions).not.toHaveBeenCalled();
 		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
-			scope: getLoginScopes([blueskyPostingScope]),
+			scope: [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope],
+			saveReturnTo: true
+		});
+	});
+	it('signs up with only the permissions chosen', async () => {
+		await signup({ scopes: [...requiredScopes, blueskyPostingScope] });
+		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
+			scope: [...requiredScopes, blueskyPostingScope],
+			saveReturnTo: true
+		});
+	});
+	it('logs in with private events when they are chosen', async () => {
+		await login('alice.test', { scopes: [...requiredScopes, ...HOST_SCOPES] });
+		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.test', {
+			scope: [...requiredScopes, ...HOST_SCOPES],
 			saveReturnTo: true
 		});
 	});

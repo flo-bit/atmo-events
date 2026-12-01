@@ -1,6 +1,6 @@
 // What a person's own sign-in needs for private events. Values and pure checks only, so the OAuth
 // config and the login settings can import them.
-import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from './ids';
+import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from './ids.ts';
 
 /** The old beta switch's permission. Never asked for any more, but still declared: the OAuth library
  *  rebuilds a person's scope from what they asked for before, and refuses the whole request when part
