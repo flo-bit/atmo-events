@@ -338,6 +338,25 @@ describe('yourGroups', () => {
 		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([HERE]);
 	});
 
+	it("leaves out a group they confirmed in once its host's whole list leaves it out", async () => {
+		// Their PDS still lists both members spaces after they left, their confirmations gone.
+		listedAt[HERE] = [group('did:plc:a')];
+		hostOf['did:plc:a'] = HERE;
+		hostOf['did:plc:left'] = HERE;
+		hostOf['did:plc:gone'] = 'https://b.example';
+		listedAt['https://b.example'] = [];
+		const groups = (await listOf(person(undefined, ['did:plc:a', 'did:plc:left', 'did:plc:gone'])))
+			?.groups;
+		expect(groups?.map((g) => g.did)).toEqual(['did:plc:a']);
+	});
+
+	it('keeps a group they confirmed in when its host listed only part of their groups', async () => {
+		hostOf['did:plc:more'] = HERE;
+		mocks.actorGroups.mockResolvedValue({ groups: [group('did:plc:a')], cutOff: true });
+		const groups = (await listOf(person(undefined, ['did:plc:more'])))?.groups;
+		expect(groups?.map((g) => g.did)).toEqual(['did:plc:a', 'did:plc:more']);
+	});
+
 	it('leaves out a group they confirmed in at a host this site does not ask', async () => {
 		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'bad.example' });
 		listedAt[HERE] = [];

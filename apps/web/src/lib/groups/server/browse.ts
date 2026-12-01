@@ -18,7 +18,7 @@ import {
 	readGroupLabels,
 	resolveGroup
 } from './group';
-import { actorGroups, HostLacksMethod, hostLacks, type ActorGroup } from './host';
+import { actorGroups, HostLacksMethod, hostLacks, type ActorGroup, type ActorGroups } from './host';
 import { allowedHostOrigin } from './host-api';
 import { linkedGroups } from './sign-in';
 import { errorKind, xrpc } from './xrpc';
@@ -220,7 +220,8 @@ async function within<T>(reading: Promise<T>, deadline: number, what: string): P
 }
 
 /** The groups whose members spaces the person's own PDS lists them as having written in: their
- *  confirmations, by the spec's own `listSpaces`. */
+ *  confirmations, by the spec's own `listSpaces`. It goes on listing a space once the
+ *  confirmation in it is deleted, so a group here may be one they left. */
 async function confirmedGroups(caller: CallerSession): Promise<string[]> {
 	const dids: string[] = [];
 	let cursor: string | undefined;
@@ -260,20 +261,24 @@ export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'un
 	if (!canList && !canConfirm) return null;
 	const deadline = Date.now() + YOUR_GROUPS_LIMIT_MS;
 	const preferred = groupHostOrigin();
+	// A list cut off still shows the groups it holds.
 	const hostList = (origin: string) =>
-		within<ActorGroup[]>(
-			// A list cut off still shows the groups it holds.
-			actorGroups(caller, origin).then(({ groups }) => groups),
-			deadline,
-			`the list at ${origin}`
-		);
+		within(actorGroups(caller, origin), deadline, `the list at ${origin}`);
+	/** The hosts whose whole list came: each speaks for its own groups. */
+	const whole = new Set<string>();
+	const groupsOf = (origin: string, list: ActorGroups | null): ActorGroup[] | null => {
+		if (list && !list.cutOff) whole.add(origin);
+		return list && list.groups;
+	};
 
-	const [here, confirmed, linked, requested] = await Promise.all([
+	const [hereList, confirmed, linked, requested] = await Promise.all([
 		preferred && canList ? hostList(preferred) : null,
 		canConfirm ? within(confirmedGroups(caller), deadline, 'the confirmed groups') : null,
 		within(linkedGroups(caller.did), deadline, 'the linked groups'),
 		within(requestedGroups(caller.did), deadline, 'the requests to join')
 	]);
+
+	const here = preferred ? groupsOf(preferred, hereList) : null;
 
 	// Each group's host, from its DID document, for the groups that may name another one: those not
 	// on the preferred host's list, which speaks for its own, so however many they have there, those
@@ -298,7 +303,9 @@ export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'un
 				.filter((origin) => !hostLacks(origin, ACTOR_GROUPS_NSID))
 				.slice(0, OTHER_HOSTS_ASKED)
 		: [];
-	const elsewhere = await Promise.all(others.map(hostList));
+	const elsewhere = (await Promise.all(others.map(hostList))).map((list, i) =>
+		groupsOf(others[i], list)
+	);
 
 	// A host speaks only for its own groups: one it lists that names another host is left out, so
 	// no host can name another's group for it.
@@ -330,8 +337,14 @@ export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'un
 	for (const { did, handle, displayName } of lists.flat()) {
 		if (!groups.has(did)) groups.set(did, { did, name: displayName ?? handle, handle });
 	}
-	// Confirmed in, but on no list that came: at a host this site asks, as far as it can tell.
-	const unlisted = (confirmed ?? []).filter((did) => !groups.has(did) && hostOf.get(did) !== null);
+	// Confirmed in, but on no list that came: at a host this site asks, as far as it can tell, and
+	// not one whose whole list came without it. Their PDS still lists a members space once they
+	// leave, with their confirmation gone from it, and once an admin removes them.
+	const unlisted = (confirmed ?? []).filter((did) => {
+		if (groups.has(did)) return false;
+		const origin = hostOf.get(did);
+		return origin !== null && !(origin !== undefined && whole.has(origin));
+	});
 	if (unlisted.length > 0) {
 		const labels = await readGroupLabels(unlisted).catch(() => new Map<string, never>());
 		for (const did of unlisted) {
