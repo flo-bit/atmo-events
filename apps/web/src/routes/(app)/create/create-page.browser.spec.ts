@@ -308,40 +308,55 @@ describe('coming back from the permission step', () => {
 });
 
 describe('asking for the permission to host on /create', () => {
-	const askFirst = () => page.getByTestId('ask-first');
+	const notice = () => dialog().getByTestId('grant-notice');
+	const allow = () => dialog().getByRole('button', { name: 'Allow atmo to host private events' });
 
-	it('asks above the editor before anything is typed, and comes back to /create with Private not yet picked', async () => {
+	it('asks nothing above the editor, so a public event takes no extra step', async () => {
+		for (const access of ['ask', 'refused', null] as const) {
+			const screen = await render(CreatePage, { data: data(access) } as never);
+			await expect.element(publish()).toBeVisible();
+			expect(page.getByTestId('grant-notice').elements()).toHaveLength(0);
+			await screen.unmount();
+		}
+	});
+
+	it('asks in the dialog once Private is picked, and comes back to /create with Private', async () => {
 		render(CreatePage, { data: data('ask') } as never);
-		await expect.element(askFirst()).toBeVisible();
-		await expect.element(publish()).toBeVisible();
-		expect(dialog().elements()).toHaveLength(0);
-		await askFirst().getByRole('button', { name: 'Allow private events' }).click();
+		await choice('Private').click();
+		await expect.element(dialog()).toBeVisible();
+		await expect.element(makePrivate()).toBeDisabled();
+		await allow().click();
 		await expect.poll(() => mocks.requestPermissions).toHaveBeenCalledTimes(1);
 		// Marked as asked by this person, so the page can say their server said no.
 		expect(mocks.requestPermissions).toHaveBeenCalledWith(expect.any(Array), {
-			returnTo: `/create?asked=${encodeURIComponent(mocks.user.did)}`
+			returnTo: `/create?audience=private&asked=${encodeURIComponent(mocks.user.did)}`
 		});
 	});
 
 	it('says so when the ask could not start, and keeps offering it', async () => {
 		mocks.requestPermissions.mockRejectedValueOnce(new Error('offline'));
 		render(CreatePage, { data: data('ask') } as never);
-		await askFirst().getByRole('button', { name: 'Allow private events' }).click();
-		await expect.element(askFirst().getByRole('alert')).toBeVisible();
-		await expect
-			.element(askFirst().getByRole('button', { name: 'Allow private events' }))
-			.toBeEnabled();
+		await choice('Private').click();
+		await allow().click();
+		await expect.element(notice().getByRole('alert')).toBeVisible();
+		await expect.element(allow()).toBeEnabled();
 	});
 
-	it('does not ask again above the editor right after the server said no', async () => {
+	it('says their server said no once they come back without it, and offers to try again', async () => {
 		render(CreatePage, { data: data('refused') } as never);
-		await expect.element(publish()).toBeVisible();
-		expect(askFirst().elements()).toHaveLength(0);
+		await choice('Private').click();
+		await expect.element(notice().getByRole('status')).toBeVisible();
+		expect(notice().getByRole('status').element().textContent).toContain(
+			'give atmo permission for private events'
+		);
+		await expect.element(dialog().getByRole('button', { name: 'Try again' })).toBeEnabled();
+		await expect.element(makePrivate()).toBeDisabled();
 	});
 
 	it('has nothing to ask once atmo has the permission', async () => {
 		render(CreatePage, { data: data() } as never);
-		await expect.element(publish()).toBeVisible();
-		expect(askFirst().elements()).toHaveLength(0);
+		await choice('Private').click();
+		await expect.element(makePrivate()).toBeEnabled();
+		expect(notice().elements()).toHaveLength(0);
 	});
 });

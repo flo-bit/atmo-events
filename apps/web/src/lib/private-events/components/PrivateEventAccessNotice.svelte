@@ -67,8 +67,7 @@
 		<Button class="mt-3" disabled={busy} onclick={ask}>{label}</Button>
 	{:else}
 		<p class="text-base-700 dark:text-base-300 text-sm" role="status">
-			Your server did not give atmo permission for private events. Most servers can't do them yet:
-			it takes spaces support, the part of atproto that keeps them private.
+			Your server didn't give atmo permission for private events. It may not support them yet.
 		</p>
 		{#if spacesServer}<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
 				{@render pointer()}

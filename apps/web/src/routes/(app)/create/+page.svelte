@@ -110,23 +110,6 @@
 </script>
 
 {#if ready}
-	<!-- Asking leaves the page, and the editor keeps nothing, so ask before anything is typed. Once
-	     the server has said no, don't ask on every visit: picking Private says why. -->
-	{#if data.hostAccess === 'ask'}
-		<div class="px-6 pt-12" data-testid="ask-first">
-			<div class="mx-auto max-w-3xl">
-				<PrivateEventAccessNotice
-					access={data.hostAccess}
-					did={data.actorDid}
-					scopes={HOST_SCOPES}
-					purpose="To make a private event, atmo first needs your permission to keep it on your own server. Asking leaves this page, so do it before you start."
-					label="Allow private events"
-					returnTo="/create"
-					spacesServer={data.spacesServer}
-				/>
-			</div>
-		</div>
-	{/if}
 	<EventEditor
 		eventData={null}
 		actorDid={data.actorDid}

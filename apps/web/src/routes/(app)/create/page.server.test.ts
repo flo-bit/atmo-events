@@ -17,7 +17,7 @@ beforeEach(() => {
 	mocks.caller.mockResolvedValue(null);
 });
 
-describe('asking for the permission to host, above the editor on /create', () => {
+describe('asking for the permission to host on /create', () => {
 	beforeEach(() => mocks.caller.mockResolvedValue(withoutHostGrant));
 
 	it('is asked of someone without the permission yet', async () => {
@@ -36,5 +36,9 @@ describe('asking for the permission to host, above the editor on /create', () =>
 			scope: `atproto ${(await import('#lib/private-events/scopes.js')).HOST_SCOPE}`
 		});
 		expect((await run()).hostAccess).toBeNull();
+	});
+	it('is asked when the session can’t be read, rather than offering Private that can’t be saved', async () => {
+		mocks.caller.mockResolvedValue(null);
+		expect((await run()).hostAccess).toBe('ask');
 	});
 });
