@@ -7,7 +7,7 @@
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
 	import { readPendingImportPrefill } from '#lib/components/CreateEventModal.svelte';
 	import { page } from '$app/state';
-	import PrivateEventAccessNotice from '#lib/private-events/components/PrivateEventAccessNotice.svelte';
+	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 	import { createPrivateEventAdapter } from '#lib/private-events/editor-adapter.js';
 	import { PRIVATE_LINK_EMBEDS } from '#lib/private-events/embeds.js';
 	import { HOST_SCOPES } from '#lib/private-events/scopes.js';
@@ -131,7 +131,7 @@
 	</ul>
 	{#if data.hostAccess}
 		<div class="mt-4">
-			<PrivateEventAccessNotice
+			<SpacesAccessNotice
 				access={data.hostAccess}
 				did={data.actorDid}
 				scopes={HOST_SCOPES}

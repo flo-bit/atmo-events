@@ -1,0 +1,104 @@
+import { error } from '@sveltejs/kit';
+import { groupAccess } from '#lib/groups/permissions-asked.js';
+import { holdsParticipate } from '#lib/groups/scopes.js';
+import {
+	browseDeclared,
+	browseLinked,
+	browseUpcoming,
+	yourGroups
+} from '#lib/groups/server/browse.js';
+import { searchTerm, serverOrigin } from '#lib/groups/server/declared.js';
+import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
+import { newGroupUrl } from '#lib/groups/server/host-api.js';
+import { groupSignInAvailable } from '#lib/groups/server/sign-in.js';
+import { callerSession } from '#lib/private-events/server/caller.js';
+import { spacesServer } from '#lib/private-events/server/spaces-server.js';
+
+const LINK_NOTICES = {
+	'not-here': 'That is not a group at this site’s group host.',
+	failed:
+		"Posting for that group wasn't approved at the group host. Only someone with a role in the group can approve it.",
+	unreachable: "The group host couldn't be reached, so nothing changed. Try again shortly.",
+	expired: 'That took too long, so nothing changed. Try again.',
+	'other-account': 'That approval was made by a different account, so nothing changed. Try again.',
+	'signed-out':
+		'You were signed out before that finished, so nothing changed. Sign in and try again.',
+	'other-group':
+		'Nothing changed: the group approved at the group host was not the one you asked to post for. What you had approved before is unchanged.',
+	'no-posting':
+		"Your role in that group doesn't include posting events. An admin can change that at the group host; then try again here."
+} as const;
+
+/** Only a DID is passed on; the command that clears the note checks it in full. */
+const dropped = (group: string | null) => (group?.startsWith('did:') ? group : null);
+
+export async function load({ locals, url, setHeaders }) {
+	requireGroupsEnabled();
+	// The caller's own groups and linked ones lead the list, so it depends on who's asking.
+	setHeaders({ 'cache-control': 'no-store' });
+	const asked = url.searchParams.get('server');
+	const server = serverOrigin(asked);
+	if (asked !== null && !server) error(404, 'Not found');
+	const q = searchTerm(url.searchParams.get('q'));
+	const cursor = url.searchParams.get('cursor');
+	// One server's groups, or a search's, newest first; otherwise those with an event coming.
+	const declared = Boolean(server || q);
+	const canLink = Boolean(locals.did) && groupSignInAvailable();
+	// The person's own groups lead the whole list's first page.
+	const firstPage = !declared && !cursor;
+	const person = firstPage && locals.did ? await callerSession(locals.session ?? null) : null;
+	const [upcoming, found, own, linked] = await Promise.all([
+		declared ? null : browseUpcoming(cursor),
+		declared ? browseDeclared({ cursor, server, q }) : null,
+		person ? yourGroups(person) : null,
+		firstPage && locals.did ? browseLinked(locals.did) : []
+	]);
+	const yours = Array.isArray(own) ? own : null;
+	// A group in "Your groups" is shown there only.
+	const ownDids = new Set((yours ?? []).map((group) => group.did));
+	const access = person && !holdsParticipate(person.scope) ? groupAccess(url, person.did) : null;
+	const host = server ? new URL(server).host : null;
+	const link = url.searchParams.get('link');
+	return {
+		pageTitle: host ? `Groups at ${host}` : 'Groups',
+		pageDescription: 'Groups on atmo and the events they host.',
+		server: server && host ? { origin: server, host } : null,
+		/** What was searched for, as searched; null for no search. */
+		q,
+		/** The groups with an event coming, on the whole list. */
+		upcoming: upcoming?.groups ?? [],
+		/** On its first page: every server with declared groups, and its counts. */
+		servers: upcoming?.servers ?? [],
+		serversUnavailable: Boolean(upcoming?.serversUnavailable),
+		/** One server's groups, or a search's. */
+		groups: found?.groups ?? [],
+		cursor: (upcoming ?? found)?.cursor ?? null,
+		unavailable: Boolean((upcoming ?? found)?.unavailable),
+		canLink,
+		/** Where a group is made: the group host's own page. */
+		newGroupUrl: newGroupUrl(),
+		signedIn: Boolean(locals.did),
+		you: locals.did,
+		/** The groups the caller is in, at this site's group host; null when not asked, or not
+		 *  listed. */
+		yourGroups: yours,
+		/** Asked, but the group host did not answer. */
+		yourGroupsUnavailable: own === 'unavailable',
+		/** The groups the caller has linked, by this site's record of their links, private and
+		 *  unlisted ones too, but for those in yourGroups. */
+		linked: (linked ?? []).filter((group) => !ownDids.has(group.did)),
+		linkedUnavailable: linked === null,
+		/** What the caller's own sign-in needs to list their groups and join others. */
+		access,
+		spacesServer: access === 'refused' ? spacesServer() : null,
+		/** Back from leaving a group they no longer see, or from linking one. */
+		notice: url.searchParams.has('left')
+			? 'You left that group.'
+			: link && Object.hasOwn(LINK_NOTICES, link)
+				? LINK_NOTICES[link as keyof typeof LINK_NOTICES]
+				: null,
+		/** The group whose link was dropped for the person's role, sent here since its page would
+		 *  be a 404 to them: once the notice is shown, the note that says so again is cleared. */
+		roleDropped: link === 'no-posting' && locals.did ? dropped(url.searchParams.get('group')) : null
+	};
+}

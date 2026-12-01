@@ -22,6 +22,7 @@ import {
 	blueskyPostingScope,
 	type LoginContext
 } from './settings';
+import { signInReturnTo } from '../groups/ask-access';
 
 export const user = {
 	get profile() {
@@ -41,14 +42,20 @@ export const user = {
 	}
 };
 
-export function login(handle: string, options?: LoginContext & { scopes?: readonly string[] }) {
+/** `did` is the account picked in the log-in, when it was picked rather than typed. */
+export async function login(
+	handle: string,
+	options?: LoginContext & { scopes?: readonly string[]; did?: string }
+) {
 	let normalized = handle.trim().replace(/^@/, '');
 	if (!normalized.startsWith('did:') && !normalized.includes('.') && normalized.length > 3) {
 		normalized += '.bsky.social';
 	}
+	const returnTo = options?.groups ? await signInReturnTo(options.did ?? normalized) : undefined;
 	return oauthLogin(normalized, {
 		scope: getLoginScopes(options?.scopes, options),
-		saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN
+		saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN,
+		...(returnTo ? { returnTo } : {})
 	});
 }
 

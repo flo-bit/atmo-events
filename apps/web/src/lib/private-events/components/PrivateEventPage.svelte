@@ -11,7 +11,7 @@
 	import type { loadEventPage } from '../server/event-page';
 	import { holdPrivateEmbeds } from '../embeds';
 	import GuestList from './GuestList.svelte';
-	import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
+	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
 	// A private event's page: the event, and its guest list for its host.
 	let { data }: { data: Awaited<ReturnType<typeof loadEventPage>> } = $props();
@@ -78,7 +78,7 @@
 			<p class="text-base-600 dark:text-base-400 mt-2">Sign in to see whether you were invited.</p>
 			<Button class="mt-4" onclick={() => atProtoLoginModalState.show()}>Sign in</Button>
 		{:else}
-			<PrivateEventAccessNotice
+			<SpacesAccessNotice
 				access={data.access}
 				did={data.did}
 				scopes={data.isHost ? HOST_SCOPES : GUEST_SCOPES}

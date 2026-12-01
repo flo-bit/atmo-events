@@ -1,0 +1,202 @@
+// A person's own acts at the group host: join, cancel a request, leave, the list of their groups,
+// and their own request read back. Each goes to the host as the person, by service auth their PDS signs for the host's DID
+// and the exact method. The host decides every one: there is no check here it does not also make.
+import type { CallerSession } from '#lib/private-events/server/caller.js';
+import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
+import {
+	ACTOR_GROUPS_NSID,
+	CANCEL_JOIN_REQUEST_NSID,
+	JOIN_REQUEST_NSID,
+	LEAVE_GROUP_NSID,
+	REQUEST_JOIN_NSID
+} from '../scopes';
+import { withdrawConfirmation } from './confirmation';
+import { groupHostInfo } from './host-api';
+import { answerError, readXrpc, XrpcError } from './xrpc';
+
+const GET_SERVICE_AUTH = 'com.atproto.server.getServiceAuth';
+
+/** Why the host did not do what the person asked, each worded for them on the group's page. */
+export type GroupActionRefusal =
+	/** The spec's: the group joins by invitation only. */
+	| 'join-closed'
+	/** The spec's: the host has no such group. */
+	| 'group-not-found'
+	/** The host's own `LastConfigurer`: the only one left who could run the group may not leave. */
+	| 'last-admin'
+	/** Their PDS would not vouch for them to the host: the permission is missing. */
+	| 'no-permission';
+
+export class GroupActionRefused extends Error {
+	constructor(readonly reason: GroupActionRefusal) {
+		super(`the group host refused: ${reason}`);
+		this.name = 'GroupActionRefused';
+	}
+}
+
+/** The person's own server or session failed them before the host was asked: a refresh that no
+ *  longer works, or their PDS not answering, or refusing the call for another reason. */
+export class OwnServerFailed extends Error {
+	constructor(readonly cause: unknown) {
+		super("the person's own server did not vouch for them");
+		this.name = 'OwnServerFailed';
+	}
+}
+
+const REFUSALS: Record<string, GroupActionRefusal> = {
+	JoinClosed: 'join-closed',
+	GroupNotFound: 'group-not-found',
+	// The group host's own name, not in the spec's leaveGroup lexicon.
+	LastConfigurer: 'last-admin'
+};
+
+type HostRequest = { body: Record<string, unknown> } | { query: Record<string, string> };
+
+/** Calls `nsid` at the group host as the person. A refusal the person can act on throws
+ *  `GroupActionRefused`; any other failure an `XrpcError`. */
+async function asPerson(
+	caller: CallerSession,
+	nsid: string,
+	request: HostRequest
+): Promise<Record<string, unknown>> {
+	const host = await groupHostInfo();
+	const auth = await caller
+		.handle(`/xrpc/${GET_SERVICE_AUTH}?${new URLSearchParams({ aud: host.did, lxm: nsid })}`, {
+			method: 'GET'
+		})
+		.then(readXrpc)
+		.catch((e) => {
+			throw new OwnServerFailed(e);
+		});
+	if (!auth.ok) {
+		console.warn(`[groups] ${caller.did}'s PDS gave no service auth for ${nsid}: ${auth.status}`);
+		if (auth.status === 403 || auth.error === 'ScopeMissingError') {
+			throw new GroupActionRefused('no-permission');
+		}
+		throw new OwnServerFailed(answerError(GET_SERVICE_AUTH, auth));
+	}
+	if (typeof auth.data.token !== 'string') throw new Error(`${GET_SERVICE_AUTH} returned no token`);
+
+	const authorization = `Bearer ${auth.data.token}`;
+	const res =
+		'query' in request
+			? await fetchOtherServer(
+					new URL(`/xrpc/${nsid}?${new URLSearchParams(request.query)}`, host.origin),
+					{ method: 'GET', headers: { authorization } }
+				)
+			: await fetchOtherServer(new URL(`/xrpc/${nsid}`, host.origin), {
+					method: 'POST',
+					headers: { authorization, 'content-type': 'application/json' },
+					body: JSON.stringify(request.body)
+				});
+	const answer = await readXrpc(res);
+	if (answer.ok) return answer.data;
+	const reason = answer.error ? REFUSALS[answer.error] : undefined;
+	if (reason) throw new GroupActionRefused(reason);
+	throw answerError(nsid, answer);
+}
+
+export type JoinOutcome = 'joined' | 'pending';
+
+/** An open group admits at once; one that approves its members queues the request, and asking
+ *  again is answered with the request still waiting. A member is answered with their membership.
+ *  The confirmation is the caller's to write (../members.remote.ts). */
+export async function requestJoin(
+	caller: CallerSession,
+	groupDid: string,
+	message: string | null
+): Promise<JoinOutcome> {
+	const answer = await asPerson(caller, REQUEST_JOIN_NSID, {
+		body: { group: groupDid, ...(message ? { message } : {}) }
+	});
+	if (answer.status === 'admitted') return 'joined';
+	if (answer.status === 'pending') return 'pending';
+	throw new Error(`${REQUEST_JOIN_NSID} answered status ${String(answer.status)}`);
+}
+
+/** `cancelled` now; `not-waiting` when the host had no request waiting (`JoinRequestNotFound`),
+ *  which it answers alike for one its admins admitted, one they declined and one withdrawn
+ *  elsewhere: the caller looks into which. */
+export async function cancelJoinRequest(
+	caller: CallerSession,
+	groupDid: string
+): Promise<'cancelled' | 'not-waiting'> {
+	try {
+		await asPerson(caller, CANCEL_JOIN_REQUEST_NSID, { body: { group: groupDid } });
+		return 'cancelled';
+	} catch (e) {
+		if (e instanceof XrpcError && e.error === 'JoinRequestNotFound') return 'not-waiting';
+		throw e;
+	}
+}
+
+/** Whether the person's own request to join still waits, by the host's own
+ *  `org.atgrp.internal.getJoinRequest`. The host answers with none once its admins decided it,
+ *  either way, or it was withdrawn, and never says which. */
+export async function ownJoinRequest(caller: CallerSession, groupDid: string): Promise<boolean> {
+	const answer = await asPerson(caller, JOIN_REQUEST_NSID, { query: { group: groupDid } });
+	return answer.request !== undefined && answer.request !== null;
+}
+
+/** The spec asks a member who leaves to delete their confirmation too, in no order. It goes only
+ *  once the host has taken the leave, so a leave it refuses, such as the last admin's, or one that
+ *  fails, leaves them a member who is still confirmed. Not a member already (the host's own
+ *  `NotAMember`) is what they asked for, and their confirmation goes as well. */
+export async function leaveGroup(caller: CallerSession, groupDid: string): Promise<void> {
+	try {
+		await asPerson(caller, LEAVE_GROUP_NSID, { body: { group: groupDid } });
+	} catch (e) {
+		if (!(e instanceof XrpcError && e.error === 'NotAMember')) throw e;
+	}
+	await withdrawConfirmation(caller, groupDid);
+}
+
+export interface ActorGroup {
+	did: string;
+	handle: string;
+	/** Only when the person may read the group's meta space. */
+	displayName: string | null;
+}
+
+const ACTOR_GROUPS_LIMIT = 100;
+const MAX_ACTOR_GROUP_PAGES = 5;
+
+export interface ActorGroups {
+	groups: ActorGroup[];
+	/** The host had more pages when listing stopped, or offered more that could not be read, so a
+	 *  group missing from `groups` may still be one the person is in. */
+	cutOff: boolean;
+}
+
+/** The groups the person is in at the group host. The spec has no way to list them, so this is the
+ *  host's own `org.atgrp.internal.getActorGroups`, and the one place that calls it. */
+export async function actorGroups(caller: CallerSession): Promise<ActorGroups> {
+	const groups: ActorGroup[] = [];
+	let cursor: string | undefined;
+	let cutOff = false;
+	for (let page = 0; page < MAX_ACTOR_GROUP_PAGES; page++) {
+		const answer = await asPerson(caller, ACTOR_GROUPS_NSID, {
+			query: { actor: caller.did, limit: String(ACTOR_GROUPS_LIMIT), ...(cursor ? { cursor } : {}) }
+		});
+		const listed = Array.isArray(answer.groups) ? answer.groups : [];
+		for (const entry of listed) {
+			const { did, handle, displayName } = (entry ?? {}) as Record<string, unknown>;
+			if (typeof did !== 'string' || !did.startsWith('did:') || typeof handle !== 'string') {
+				continue;
+			}
+			const name = typeof displayName === 'string' ? displayName.trim() : '';
+			groups.push({ did, handle, displayName: name || null });
+		}
+		const next = typeof answer.cursor === 'string' && answer.cursor ? answer.cursor : undefined;
+		if (!next) break;
+		// A cursor that repeats, or one given with an empty page, leads nowhere, though the host
+		// still says there is more.
+		if (next === cursor || listed.length === 0) {
+			cutOff = true;
+			break;
+		}
+		cursor = next;
+		cutOff = page === MAX_ACTOR_GROUP_PAGES - 1;
+	}
+	return { groups, cutOff };
+}

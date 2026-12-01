@@ -11,6 +11,8 @@ import { ALLOW_SIGNUP, DEV_PORT, REDIRECT_PATH, scopes, signUpPDS } from '../set
 import { atprotoNetwork } from '../network';
 import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
+import { groupsEnabled } from '../../groups/server/enabled';
 
 const pending = new Map<string, Promise<unknown>>();
 
@@ -39,7 +41,13 @@ export function getAuth(): AtprotoAuth {
 		cookieSecret: env.COOKIE_SECRET,
 		clientAssertionKey: env.CLIENT_ASSERTION_KEY,
 		// The beta scope is declared only so people who once asked for it can still ask for more.
-		scope: [...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE],
+		scope: [
+			...scopes,
+			...HOST_SCOPES,
+			LEGACY_BETA_SCOPE,
+			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.
+			...(groupsEnabled() ? GROUP_PERSON_SCOPES : [])
+		],
 		signupPDS: ALLOW_SIGNUP
 			? (PUBLIC_SIGNUP_PDS_URL ?? signUpPDS[dev ? 'development' : 'production'])
 			: undefined,
