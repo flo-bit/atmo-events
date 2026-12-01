@@ -597,8 +597,9 @@ export async function myPrivateEvents(caller: CallerSession): Promise<MyPrivateE
 	let unread = 0;
 	const events = await Promise.all(
 		spaces.map(async (uri): Promise<MyPrivateEvent | null> => {
+			// Not a private calendar's address: skip it.
 			const parsed = parseSpaceUri(uri);
-			if (!parsed) return null;
+			if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
 			const address = singleEvent(parsed.authority, parsed.key);
 			const event = await readEvent(reader, address).catch((e) => {
 				console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
