@@ -16,6 +16,18 @@ import {
 } from '@svelte-atproto/oauth/client';
 export { logout } from '@svelte-atproto/oauth/client';
 import {
+	arrival,
+	clearAttempt,
+	mayRetry,
+	optionalPermissions,
+	rejectedForScope,
+	rememberAttempt,
+	requiredScopesFor,
+	takeAttempt,
+	withoutAuthError,
+	type LoginAttempt
+} from './login-retry';
+import {
 	ALLOW_SIGNUP,
 	REDIRECT_TO_LAST_PAGE_ON_LOGIN,
 	getLoginScopes,
@@ -41,15 +53,79 @@ export const user = {
 	}
 };
 
+/** Starts a sign-in (or, without a handle, a sign-up) and navigates to the person's server. */
+function begin(handle: string | undefined, scope: string[], returnTo: string) {
+	const options = { scope, saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN, returnTo };
+	return handle === undefined ? oauthSignup(options) : oauthLogin(handle, options);
+}
+
+/** Starts it and, if the server rejects the request for its scopes at once, starts it one more
+ *  time with the required permissions only. Never a third time. */
+async function start(handle: string | undefined, scope: string[], context: LoginContext) {
+	const attempt: LoginAttempt = {
+		...(handle === undefined ? {} : { handle }),
+		meetings: context.meetings === true,
+		optional: optionalPermissions(scope),
+		// The address bar's page, as the OAuth library takes it by default, but not as it is: it may
+		// still carry an earlier attempt's error.
+		returnTo: withoutAuthError(new URL(location.href)),
+		retried: false,
+		at: Date.now()
+	};
+	// Kept for the page they come back to: the server may only reject it there.
+	rememberAttempt(attempt);
+	try {
+		try {
+			await begin(handle, scope, attempt.returnTo);
+		} catch (error) {
+			if (!rejectedForScope(error) || !mayRetry(attempt)) throw error;
+			rememberAttempt({ ...attempt, retried: true });
+			await begin(handle, requiredScopesFor(context), attempt.returnTo);
+		}
+	} catch (error) {
+		// Nothing is under way any more, so there is nothing for a later page to resume or report.
+		clearAttempt();
+		throw error;
+	}
+}
+
+/** A line for the person: an alert when something failed. */
+export interface LoginNotice {
+	text: string;
+	alert: boolean;
+}
+
+const SIGN_IN_FAILED: LoginNotice = { text: 'Could not sign in. Try again.', alert: true };
+
+/** Call once on arriving at a page. A sign-in that came back rejected for its scopes is started
+ *  again with the required permissions only, once. Resolves to a line to show: that a sign-in
+ *  failed, or what someone now signed in could not be asked for. Else null. */
+export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNotice | null> {
+	const next = arrival(url, signedIn, takeAttempt());
+	if (next.kind === 'reduced') return { text: next.notice, alert: false };
+	if (next.kind === 'failed') return SIGN_IN_FAILED;
+	if (next.kind !== 'retry') return null;
+	const { attempt } = next;
+	rememberAttempt({ ...attempt, retried: true, at: Date.now() });
+	try {
+		await begin(
+			attempt.handle,
+			requiredScopesFor({ meetings: attempt.meetings }),
+			attempt.returnTo
+		);
+	} catch {
+		clearAttempt();
+		return SIGN_IN_FAILED;
+	}
+	return null;
+}
+
 export function login(handle: string, options?: LoginContext & { scopes?: readonly string[] }) {
 	let normalized = handle.trim().replace(/^@/, '');
 	if (!normalized.startsWith('did:') && !normalized.includes('.') && normalized.length > 3) {
 		normalized += '.bsky.social';
 	}
-	return oauthLogin(normalized, {
-		scope: getLoginScopes(options?.scopes, options),
-		saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN
-	});
+	return start(normalized, getLoginScopes(options?.scopes, options), options ?? {});
 }
 
 /** Incrementally authorize this setting without dropping any prior request tokens. */
@@ -74,8 +150,9 @@ export function authorizeMeetings() {
 /** Without a selection, asks for every optional permission, as the dialog does by default. */
 export function signup(options?: LoginContext & { scopes?: readonly string[] }) {
 	if (!ALLOW_SIGNUP) throw new Error('Signup is not enabled');
-	return oauthSignup({
-		scope: getLoginScopes(options?.scopes ?? [...HOST_SCOPES, blueskyPostingScope], options),
-		saveReturnTo: REDIRECT_TO_LAST_PAGE_ON_LOGIN
-	});
+	return start(
+		undefined,
+		getLoginScopes(options?.scopes ?? [...HOST_SCOPES, blueskyPostingScope], options),
+		options ?? {}
+	);
 }

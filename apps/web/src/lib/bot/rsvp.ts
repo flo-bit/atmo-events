@@ -1,13 +1,8 @@
-import { Client } from '@atcute/client';
+import type { Client } from '@atcute/client';
 import type { Did } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
-import {
-	TokenInvalidError,
-	TokenRefreshError,
-	TokenRevokedError,
-	AuthMethodUnsatisfiableError
-} from '@atcute/oauth-node-client';
-import { restoreRsvpSession } from './oauth';
+import { needsPermissions } from '@svelte-atproto/oauth/permissions';
+import { getAuth } from '#lib/atproto/server/oauth.js';
 import { getRsvpStatus, getViewerRsvpFromContrail } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_GOING_STATUS } from './config';
 import type { ResolvedEvent } from './resolve-event';
@@ -21,14 +16,38 @@ export type RsvpResult = 'ok' | 'no-token' | 'error';
 
 const RSVP_NSID = RSVP_COLLECTION as `${string}.${string}.${string}`;
 
-/** Whether an OAuth restore error means the session is genuinely unrecoverable. */
-function isSessionGone(e: unknown): boolean {
-	return (
-		e instanceof TokenInvalidError ||
-		e instanceof TokenRevokedError ||
-		e instanceof TokenRefreshError ||
-		e instanceof AuthMethodUnsatisfiableError
-	);
+const errorName = (e: unknown) => (e instanceof Error ? e.name : typeof e);
+
+/** What the reference PDS answers a write the grant has no scope for: 403 with this error name. */
+const SCOPE_MISSING = 'ScopeMissingError';
+
+/**
+ * What a refused write means. `no-token` makes the bot tell the person, in public, to sign in
+ * again, and drops their RSVP, so it needs proof: the grant is gone, or their server says the
+ * scope is missing. Anything else is retried on the next tick.
+ */
+async function writeRefusal(
+	userDid: Did,
+	response: { status: number; data?: unknown; headers?: Headers }
+): Promise<Exclude<RsvpResult, 'ok'>> {
+	if (needsPermissions(response)) return 'no-token';
+	if (response.status === 401) {
+		// A 401 also comes back when the token could not be refreshed just now (busy lock, storage
+		// or network), or when they signed in again since the restore, which leaves this session
+		// behind. When the grant is really gone, the session was deleted from storage on the way.
+		try {
+			return (await getAuth().api.getGrantInfo(userDid)) ? 'error' : 'no-token';
+		} catch {
+			return 'error';
+		}
+	}
+	if (
+		response.status === 403 &&
+		(response.data as { error?: unknown } | null | undefined)?.error === SCOPE_MISSING
+	) {
+		return 'no-token';
+	}
+	return 'error';
 }
 
 /**
@@ -37,24 +56,23 @@ function isSessionGone(e: unknown): boolean {
  * interested/notgoing we flip the existing record to going.
  */
 export async function rsvpOnBehalf(
-	env: Cloudflare.Env,
 	serverClient: Client,
 	userDid: Did,
 	event: ResolvedEvent
 ): Promise<RsvpResult> {
-	// No stored session at all ⇒ they've never signed in ⇒ nudge them (don't retry).
-	if ((await env.OAUTH_SESSIONS.get(userDid)) === null) return 'no-token';
-
-	let session;
+	// The library's own restore, under the same refresh lock as the person's own requests. The
+	// mention is what authorizes acting for them: they asked the bot to RSVP.
+	let restored;
 	try {
-		session = await restoreRsvpSession(userDid);
+		restored = await getAuth().api.restoreSession(userDid);
 	} catch (e) {
-		if (isSessionGone(e)) return 'no-token';
-		console.error('[bot] session restore failed (transient):', e);
+		// Not known whether the grant is gone (network, storage, busy lock): try again next tick.
+		console.error('[bot] session restore failed (transient):', errorName(e));
 		return 'error';
 	}
-
-	const client = new Client({ handler: session });
+	// Never signed in, signed out, revoked or expired ⇒ nudge them (don't retry).
+	if (!restored) return 'no-token';
+	const { client } = restored;
 
 	// Look up any existing RSVP so we don't duplicate, and can flip status.
 	let existing = null;
@@ -76,19 +94,26 @@ export async function rsvpOnBehalf(
 		subject: { uri: event.uri, cid: event.cid }
 	};
 
-	const response = existing
-		? await client.post('com.atproto.repo.putRecord', {
-				input: { repo: userDid, collection: RSVP_NSID, rkey: existing.rkey, record }
-			})
-		: await client.post('com.atproto.repo.createRecord', {
-				input: { repo: userDid, collection: RSVP_NSID, record }
-			});
+	let response;
+	try {
+		response = existing
+			? await client.post('com.atproto.repo.putRecord', {
+					input: { repo: userDid, collection: RSVP_NSID, rkey: existing.rkey, record }
+				})
+			: await client.post('com.atproto.repo.createRecord', {
+					input: { repo: userDid, collection: RSVP_NSID, record }
+				});
+	} catch (e) {
+		// The session could not be used after all (they signed in again since the restore, the
+		// lock was busy, the network failed). Nothing was written: try again next tick.
+		console.error('[bot] RSVP write did not go out:', errorName(e));
+		return 'error';
+	}
 
 	if (!response.ok) {
-		// 401/403 ⇒ token revoked or missing the RSVP write scope ⇒ ask them to re-auth.
-		if (response.status === 401 || response.status === 403) return 'no-token';
-		console.error('[bot] RSVP write failed:', response.status, response.data);
-		return 'error';
+		const refusal = await writeRefusal(userDid, response);
+		if (refusal === 'error') console.error('[bot] RSVP write failed:', response.status);
+		return refusal;
 	}
 
 	const createdUri = (response.data as { uri?: string })?.uri;

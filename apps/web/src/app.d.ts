@@ -23,8 +23,11 @@ declare global {
 	}
 	namespace Cloudflare {
 		interface Env {
-			OAUTH_SESSIONS: KVNamespace;
+			/** OAuth sessions and nothing else. Only the OAuth library reads or writes it. */
+			OAUTH_DB: D1Database;
 			OAUTH_STATES: KVNamespace;
+			/** The reply bot's own app-password session, under `bot:session:*`. */
+			BOT_SESSIONS: KVNamespace;
 			CLIENT_ASSERTION_KEY: string;
 			COOKIE_SECRET: string;
 			OAUTH_PUBLIC_URL: string;

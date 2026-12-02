@@ -26,7 +26,7 @@ const environment = (kv: object) =>
 	({
 		BOT_IDENTIFIER: 'bot.test',
 		BOT_APP_PASSWORD: 'password',
-		OAUTH_SESSIONS: kv
+		BOT_SESSIONS: kv
 	}) as unknown as Cloudflare.Env;
 function setup(saved: unknown = session) {
 	const kv = {
@@ -62,7 +62,7 @@ describe('reply bot password-session migration', () => {
 		const bot = await getBotHandle({
 			BOT_IDENTIFIER: 'bot.test',
 			BOT_APP_PASSWORD: 'password',
-			OAUTH_SESSIONS: kv
+			BOT_SESSIONS: kv
 		} as unknown as Cloudflare.Env);
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith(
 			{ service: DEFAULT_BOT_PDS, identifier: 'bot.test', password: 'password' },
@@ -166,7 +166,7 @@ describe('reply bot password-session migration', () => {
 		await getBotHandle({
 			BOT_IDENTIFIER: 'bot.test',
 			BOT_APP_PASSWORD: 'password',
-			OAUTH_SESSIONS: kv
+			BOT_SESSIONS: kv
 		} as unknown as Cloudflare.Env);
 		expect(mocks.login).toHaveBeenCalledWith(expect.anything(), { session: undefined });
 	});

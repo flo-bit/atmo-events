@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-	import { user, logout } from '#lib/atproto/auth.svelte.js';
+	import { user, logout, resumeLogin } from '#lib/atproto/auth.svelte.js';
 	import { AccountMenu, IconRail, IconButton, Icon, Button } from '@atmo-dev/kit';
 	import {
 		House,
@@ -19,17 +19,39 @@
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ModeWatcher } from 'mode-watcher';
+	import { onMount } from 'svelte';
 	import LoginModal from '#lib/components/LoginModal.svelte';
 	import CreateEventModal, { createEventModalState } from '#lib/components/CreateEventModal.svelte';
 	import AppFooter from '#lib/components/AppFooter.svelte';
 
 	let { children } = $props();
 	let navigationOpen = $state(false);
+	// One line about signing in or out, until the next page.
+	let notice = $state<{ text: string; alert: boolean } | null>(null);
 
 	afterNavigate(({ shallow, type }) => {
 		if (shallow && type === 'goto') return;
 
+		// Not on arrival: that is when a sign-in's line appears.
+		if (type !== 'enter') notice = null;
 		return (navigationOpen = false);
+	});
+
+	// Signing out can fail (offline, session storage unreachable): they are then still signed in.
+	async function signOut() {
+		notice = null;
+		try {
+			await logout();
+		} catch {
+			notice = { text: 'Could not sign out. Try again.', alert: true };
+		}
+	}
+
+	// A sign-in their server rejected for its permissions is tried once more without the optional
+	// ones. Say so when a sign-in failed, and once they are in, what could not be asked for.
+	onMount(async () => {
+		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn);
+		if (arrived) notice = arrived;
 	});
 
 	let path = $derived(page.url.pathname);
@@ -129,7 +151,7 @@
 					onprofile={close}
 					onsignout={() => {
 						close();
-						void logout();
+						void signOut();
 					}}
 				/>
 			{:else}
@@ -183,6 +205,14 @@
 </div>
 <LoginModal />
 <CreateEventModal />
+{#if notice}
+	<p
+		role={notice.alert ? 'alert' : 'status'}
+		class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
+	>
+		{notice.text}
+	</p>
+{/if}
 
 <!-- The only owner of description/social tags; routes return pageDescription and ogImage. -->
 <svelte:head>

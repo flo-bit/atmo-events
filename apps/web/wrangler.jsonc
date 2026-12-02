@@ -41,6 +41,17 @@
 			"database_name": "atmo-events-reports",
 			// Stable private storage; never replace during projection rebuilds.
 			"database_id": "451dce30-46b2-4e2d-a09c-f7ed4ccdfc4c"
+		},
+		{
+			// OAuth sessions and nothing else: refresh tokens and DPoP private keys. Never share it
+			// with app data, and never restore (Time Travel) or export it along with app data: a
+			// restore puts back refresh tokens that were used since, and each affected person loses
+			// their grant at the next refresh; an export contains everyone's tokens.
+			// Schema: migrations/oauth, applied by hand before a deploy that needs it.
+			"binding": "OAUTH_DB",
+			"database_name": "atmo-events-oauth",
+			"database_id": "377279d2-6a63-47e7-90e4-5e234993a201",
+			"migrations_dir": "migrations/oauth"
 		}
 	],
 	"r2_buckets": [
@@ -61,12 +72,14 @@
 	},
 	"kv_namespaces": [
 		{
-			"binding": "OAUTH_SESSIONS",
-			"id": "3922ab84a8bb4fecb46526e3577a0665"
-		},
-		{
 			"binding": "OAUTH_STATES",
 			"id": "46cfb5c0bb8c41378e757b46afd7dd35"
+		},
+		{
+			// The reply bot's app-password session (bot:session:*). This namespace was bound as
+			// OAUTH_SESSIONS and held people's OAuth sessions until they moved to OAUTH_DB.
+			"binding": "BOT_SESSIONS",
+			"id": "3922ab84a8bb4fecb46526e3577a0665"
 		}
 	]
 }
