@@ -206,7 +206,7 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
  *  would load a poster or an "Event Image" link from wherever it points without a click. Null for
  *  what isn't an event, since a PDS doesn't validate a space record and any host could write one
  *  that breaks their guests' pages, and with no start, which every page needs. */
-function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
+export function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
 	const value = { ...record.value };
 	const pictures = Array.isArray(value.media) ? value.media.filter(isPicture) : [];
 	delete value.media;
@@ -291,7 +291,7 @@ export interface Person {
 }
 
 /** Everyone a page shows, from one lookup of public profiles for all of them. */
-async function namePeople(dids: string[]): Promise<Map<string, Person>> {
+export async function namePeople(dids: string[]): Promise<Map<string, Person>> {
 	const unique = [...new Set(dids)];
 	const [profiles, handles] = await Promise.all([
 		publicProfiles(unique),
@@ -419,6 +419,14 @@ export async function readPrivateEventPage(
 		guests,
 		guestsCapped
 	};
+}
+
+/** The event alone, read with the caller's own access; null when it isn't there for them. */
+export async function readPrivateEvent(
+	caller: CallerSession,
+	address: EventAddress
+): Promise<FlatEventRecord | null> {
+	return readEvent(credentialSpaceReader(caller), address);
 }
 
 /** The caller's own event as stored, for its edit page; null when absent. */

@@ -9,6 +9,7 @@ import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import { callerSession, type CallerSession } from './caller';
 import { spacesServer } from './spaces-server';
 import { readPrivateEventForEdit, type PrivateEventPage } from './events';
+import { inviteLinksOf } from './invites';
 
 interface EventPageRequest {
 	params: { actor: string; rkey: string };
@@ -53,6 +54,8 @@ export async function loadEventPage(
 		error(503, 'This event could not be read right now. Try again shortly.');
 	});
 	if (!found) error(404, notAvailable);
+	// The host's own links that still work; null when they couldn't be read.
+	const inviteLinks = isHost ? await inviteLinksOf(caller, params.rkey) : null;
 
 	const { event, host: hostPerson, viewerStatus, ...rest } = found;
 	return {
@@ -73,6 +76,7 @@ export async function loadEventPage(
 		viewerRsvpRkey: viewerStatus ? params.rkey : null,
 		loggedIn: true,
 		isHost,
+		inviteLinks,
 		// Its answers and guests, as read.
 		...rest
 	};

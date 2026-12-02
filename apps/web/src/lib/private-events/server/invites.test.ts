@@ -1,0 +1,560 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
+import type { GrantInfo } from '@svelte-atproto/oauth/server';
+import { EVENT_COLLECTION, eventUri, singleEvent } from '../ids';
+import { GUEST_SCOPE, HOST_SCOPE } from '../scopes';
+import type { CallerSession } from './caller';
+import { createInvite, revokeInvites, verifyInvite, isVerifiedInvite } from './invite-store';
+import { inviteTestDb } from './invite-test-db';
+
+const mocks = vi.hoisted(() => ({
+	dev: { value: false },
+	getGrantInfo: vi.fn(),
+	readInvitedEvent: vi.fn(),
+	admitGuest: vi.fn(),
+	readPrivateEvent: vi.fn(),
+	readPrivateEventForEdit: vi.fn(),
+	putPrivateRsvp: vi.fn(),
+	callers: new Map<unknown, unknown>()
+}));
+vi.mock('$app/env', () => ({
+	get dev() {
+		return mocks.dev.value;
+	}
+}));
+vi.mock('#lib/atproto/server/oauth.js', () => ({
+	getAuth: () => ({ api: { getGrantInfo: mocks.getGrantInfo } })
+}));
+vi.mock('./invite-host', async (original) => ({
+	...(await original<typeof import('./invite-host')>()),
+	readInvitedEvent: mocks.readInvitedEvent,
+	admitGuest: mocks.admitGuest
+}));
+vi.mock('./events', async (original) => ({
+	...(await original<typeof import('./events')>()),
+	readPrivateEvent: mocks.readPrivateEvent,
+	readPrivateEventForEdit: mocks.readPrivateEventForEdit,
+	putPrivateRsvp: mocks.putPrivateRsvp,
+	namePeople: async (dids: string[]) =>
+		new Map(dids.map((did) => [did, { did, handle: 'host.example.com' }]))
+}));
+vi.mock('./people', () => ({ verifiedHandle: async () => 'host.example.com' }));
+vi.mock('./caller', () => ({
+	callerSession: async (session: unknown) => mocks.callers.get(session) ?? null
+}));
+
+const { InviteHostError } = await import('./invite-host');
+const { PrivateEventRefused } = await import('./events');
+const { answerInvite, createInviteLink, grantLasts, inviteLinksOf, openInvite, revokeInviteLinks } =
+	await import('./invites');
+
+const HOST = 'did:plc:hosthosthosthosthosthost';
+const GUEST = 'did:plc:guestguestguestguestgues';
+const RKEY = '3lzzzzzzzzzzz';
+const ADDRESS = singleEvent(HOST, RKEY);
+const URI = eventUri(ADDRESS);
+const HREF = `/p/host.example.com/private/${RKEY}`;
+const KEY = 'k'.repeat(64);
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse('2026-12-02T00:00:00Z');
+const RECORD = {
+	$type: EVENT_COLLECTION,
+	name: 'Dinner',
+	createdAt: '2026-12-01T00:00:00.000Z',
+	startsAt: '2026-12-07T18:00:00.000Z',
+	media: [{ role: 'thumbnail', content: {} }]
+};
+
+const hostCaller: CallerSession = { did: HOST, scope: HOST_SCOPE, handle: vi.fn() };
+const guestCaller: CallerSession = { did: GUEST, scope: GUEST_SCOPE, handle: vi.fn() };
+const ungranted: CallerSession = { did: GUEST, scope: 'atproto', handle: vi.fn() };
+
+let made: Awaited<ReturnType<typeof inviteTestDb>>;
+let link: { id: string; secret: string };
+const limit = { link: vi.fn(), person: vi.fn() };
+
+/** A request with its own session and cookie jar. */
+function request(caller: CallerSession | null, jar = new Map<string, string>()) {
+	const session = caller ? { of: caller.did } : null;
+	if (session) mocks.callers.set(session, caller);
+	const options = new Map<string, unknown>();
+	return {
+		jar,
+		options,
+		locals: { session: session as never },
+		cookies: {
+			get: (name: string) => jar.get(name),
+			set: (name: string, value: string, opts: unknown) => {
+				jar.set(name, value);
+				options.set(name, opts);
+			},
+			delete: (name: string) => void jar.delete(name)
+		},
+		getClientAddress: () => '192.0.2.7'
+	};
+}
+
+function grant(issuedDaysAgo: number, over: Partial<GrantInfo> = {}): GrantInfo {
+	const issued = NOW - issuedDaysAgo * DAY;
+	const session = 730 * DAY;
+	return {
+		refreshable: true,
+		assumed: { session, refresh: 90 * DAY, source: 'reference-pds' },
+		estimate: {
+			sessionEndsAt: new Date(issued + session),
+			refreshableUntil: new Date(NOW + 90 * DAY),
+			usableUntil: new Date(NOW + 90 * DAY),
+			usableUntilIfRefreshed: new Date(issued + session)
+		},
+		...over
+	} as GrantInfo;
+}
+
+beforeEach(async () => {
+	vi.resetAllMocks();
+	mocks.callers.clear();
+	mocks.dev.value = false;
+	made = inviteTestDb();
+	link = await createInvite(made.db, { hostDid: HOST, eventKey: RKEY });
+	made.queries.length = 0;
+	limit.link.mockResolvedValue({ success: true });
+	limit.person.mockResolvedValue({ success: true });
+	Object.assign(env, {
+		INVITES_DB: made.db,
+		COOKIE_SECRET: KEY,
+		INVITE_LINK_RATE_LIMITER: { limit: limit.link },
+		INVITE_PERSON_RATE_LIMITER: { limit: limit.person }
+	});
+	mocks.readInvitedEvent.mockResolvedValue({
+		uri: URI,
+		cid: 'bafyevent',
+		rkey: RKEY,
+		value: RECORD
+	});
+	mocks.admitGuest.mockResolvedValue(undefined);
+	mocks.readPrivateEvent.mockResolvedValue(null);
+	mocks.putPrivateRsvp.mockResolvedValue(undefined);
+	mocks.readPrivateEventForEdit.mockResolvedValue({ ...RECORD, did: HOST, rkey: RKEY });
+	mocks.getGrantInfo.mockResolvedValue(grant(1));
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('whether a host’s sign-in will last until the event ends (an estimate)', () => {
+	const until = NOW + 30 * DAY;
+	it('probably, when the grant’s assumed end is after the event', () => {
+		expect(grantLasts(grant(1), until, NOW)).toBe('probably');
+	});
+	it('asks for a new sign-in when the stored one ends first', () => {
+		expect(grantLasts(grant(720), until, NOW)).toBe('sign-in');
+	});
+	it('asks for a new sign-in when nothing is stored, or its times are unknown', () => {
+		expect(grantLasts(null, until, NOW)).toBe('sign-in');
+		const unknown = grant(1);
+		unknown.estimate.usableUntilIfRefreshed = null;
+		expect(grantLasts(unknown, until, NOW)).toBe('sign-in');
+	});
+	it('says so when even a new sign-in would end before the event', () => {
+		expect(grantLasts(grant(1), NOW + 800 * DAY, NOW)).toBe('too-far');
+	});
+	it('asks for a new sign-in from a grant that cannot be refreshed', () => {
+		const short = grant(0, { refreshable: false });
+		short.estimate.usableUntilIfRefreshed = new Date(NOW + 60 * 60 * 1000);
+		expect(grantLasts(short, until, NOW)).toBe('sign-in');
+	});
+});
+
+describe('a host making a link', () => {
+	it('gets its address once, with the secret in the fragment, and a verifier is stored', async () => {
+		const answer = await createInviteLink(hostCaller, RKEY, 'https://atmo.example', NOW);
+		if (answer.state !== 'made') throw new Error(answer.state);
+		const url = new URL(answer.url);
+		expect(url.origin + url.pathname).toBe(`https://atmo.example/invite/${answer.link.id}`);
+		expect(url.search).toBe('');
+		const invite = await verifyInvite(made.db, answer.link.id, url.hash.slice(1));
+		expect(invite).toEqual({ hostDid: HOST, eventKey: RKEY });
+		expect(mocks.readPrivateEventForEdit).toHaveBeenCalledWith(hostCaller, RKEY);
+		expect(mocks.getGrantInfo).toHaveBeenCalledExactlyOnceWith(HOST);
+	});
+
+	it('gets none for an event that is not theirs or not there', async () => {
+		mocks.readPrivateEventForEdit.mockResolvedValue(null);
+		await expect(createInviteLink(guestCaller, RKEY, 'https://atmo.example')).rejects.toThrow(
+			new PrivateEventRefused('no-event').message
+		);
+		mocks.readPrivateEventForEdit.mockRejectedValue(new PrivateEventRefused('no-grant'));
+		await expect(createInviteLink(ungranted, RKEY, 'https://atmo.example')).rejects.toThrow(
+			new PrivateEventRefused('no-grant').message
+		);
+		expect(await inviteLinksOf(guestCaller, RKEY)).toEqual([]);
+	});
+
+	it('is asked to sign in again first when the grant will not last to the event’s end', async () => {
+		mocks.getGrantInfo.mockResolvedValue(grant(729));
+		const before = await inviteLinksOf(hostCaller, RKEY);
+		expect(await createInviteLink(hostCaller, RKEY, 'https://atmo.example', NOW)).toEqual({
+			state: 'sign-in'
+		});
+		mocks.getGrantInfo.mockResolvedValue(null);
+		expect(await createInviteLink(hostCaller, RKEY, 'https://atmo.example', NOW)).toEqual({
+			state: 'sign-in'
+		});
+		expect(await inviteLinksOf(hostCaller, RKEY)).toEqual(before);
+	});
+
+	it('measures to the event’s end, or a day past its start without one', async () => {
+		// Ends in 3 days by the estimate: the event starts in 5.
+		mocks.getGrantInfo.mockResolvedValue(grant(727));
+		expect((await createInviteLink(hostCaller, RKEY, 'https://a.example', NOW)).state).toBe(
+			'sign-in'
+		);
+		mocks.readPrivateEventForEdit.mockResolvedValue({
+			...RECORD,
+			startsAt: '2026-12-02T12:00:00.000Z',
+			endsAt: '2026-12-04T12:00:00.000Z'
+		});
+		expect((await createInviteLink(hostCaller, RKEY, 'https://a.example', NOW)).state).toBe('made');
+		mocks.readPrivateEventForEdit.mockResolvedValue({
+			...RECORD,
+			startsAt: '2026-12-02T12:00:00.000Z',
+			endsAt: '2026-12-06T12:00:00.000Z'
+		});
+		expect((await createInviteLink(hostCaller, RKEY, 'https://a.example', NOW)).state).toBe(
+			'sign-in'
+		);
+	});
+
+	it('is refused, not given a link, when the grant cannot be read', async () => {
+		mocks.getGrantInfo.mockRejectedValue(new Error('d1 down'));
+		await expect(createInviteLink(hostCaller, RKEY, 'https://atmo.example')).rejects.toThrow(
+			new PrivateEventRefused('unchecked').message
+		);
+	});
+
+	it('sees their working links, and revokes one of their own', async () => {
+		expect(await inviteLinksOf(hostCaller, RKEY)).toEqual([
+			{ id: link.id, createdAt: expect.any(Number) }
+		]);
+		// Someone else naming the same link changes nothing.
+		await revokeInviteLinks(guestCaller, { rkey: RKEY, id: link.id });
+		expect(await inviteLinksOf(hostCaller, RKEY)).toHaveLength(1);
+		await revokeInviteLinks(hostCaller, { rkey: RKEY, id: link.id });
+		expect(await inviteLinksOf(hostCaller, RKEY)).toEqual([]);
+	});
+
+	it('is told when their links could not be read, not that there are none', async () => {
+		Object.assign(env, { INVITES_DB: undefined });
+		expect(await inviteLinksOf(hostCaller, RKEY)).toBeNull();
+	});
+});
+
+describe('opening a link', () => {
+	it('shows a signed-out holder the event, read with the host’s session, and no guest list', async () => {
+		const req = request(null);
+		const view = await openInvite(req, link);
+		if (view.state !== 'event') throw new Error(view.state);
+		expect(view.eventData).toMatchObject({
+			name: 'Dinner',
+			did: HOST,
+			rkey: RKEY,
+			cid: 'bafyevent'
+		});
+		expect(view.actorDid).toBe(HOST);
+		expect(view.hostProfile).toEqual({ did: HOST, handle: 'host.example.com' });
+		expect(view.granted).toBeNull();
+		// Nothing about other people, and no picture the page could not load.
+		expect(Object.keys(view).sort()).toEqual(
+			['actorDid', 'description', 'eventData', 'granted', 'hostProfile', 'rkey', 'state'].sort()
+		);
+		expect(view.eventData.media).toBeUndefined();
+		const [invite] = mocks.readInvitedEvent.mock.calls[0];
+		expect(isVerifiedInvite(invite)).toBe(true);
+		expect(invite).toEqual({ hostDid: HOST, eventKey: RKEY });
+		// Opening adds no one.
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
+	});
+
+	it('answers the same for a wrong secret, an unknown id, a malformed and a revoked link', async () => {
+		const wrong = 'A'.repeat(43);
+		const views = [
+			await openInvite(request(null), { id: link.id, secret: wrong }),
+			await openInvite(request(null), { id: 'A'.repeat(22), secret: link.secret }),
+			await openInvite(request(null), { id: 'nope', secret: link.secret }),
+			await openInvite(request(null), { id: link.id, secret: 'nope' }),
+			await openInvite(request(null), { id: link.id, secret: null })
+		];
+		await revokeInvites(made.db, { hostDid: HOST, eventKey: RKEY, id: link.id });
+		views.push(await openInvite(request(null), link));
+		for (const view of views) expect(view).toEqual({ state: 'invalid' });
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+	});
+
+	it('looks nothing up and counts nothing for what is not a link’s id', async () => {
+		expect(await openInvite(request(null), { id: '../../x', secret: link.secret })).toEqual({
+			state: 'invalid'
+		});
+		expect(made.queries).toEqual([]);
+		expect(limit.link).not.toHaveBeenCalled();
+	});
+
+	it('is limited per link and per person, before the link is looked up', async () => {
+		await openInvite(request(null), link);
+		expect(limit.link).toHaveBeenCalledExactlyOnceWith({ key: `link:${link.id}` });
+		expect(limit.person).toHaveBeenCalledExactlyOnceWith({ key: 'ip:192.0.2.7' });
+		await openInvite(request(guestCaller), link);
+		expect(limit.person).toHaveBeenLastCalledWith({ key: `did:${GUEST}` });
+
+		made.queries.length = 0;
+		mocks.readInvitedEvent.mockClear();
+		limit.link.mockResolvedValue({ success: false });
+		expect(await openInvite(request(null), link)).toEqual({ state: 'busy' });
+		limit.link.mockResolvedValue({ success: true });
+		limit.person.mockResolvedValue({ success: false });
+		expect(await openInvite(request(null), link)).toEqual({ state: 'busy' });
+		expect(made.queries).toEqual([]);
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+	});
+
+	it('refuses without its rate limiters outside development, and runs without them in it', async () => {
+		Object.assign(env, { INVITE_LINK_RATE_LIMITER: undefined });
+		expect(await openInvite(request(null), link)).toEqual({ state: 'unavailable' });
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+		mocks.dev.value = true;
+		expect((await openInvite(request(null), link)).state).toBe('event');
+	});
+
+	it('says the host must sign in again when their session is gone, and not that the link is bad', async () => {
+		mocks.readInvitedEvent.mockRejectedValue(new InviteHostError('host-away'));
+		expect(await openInvite(request(null), link)).toEqual({ state: 'host-away' });
+	});
+
+	it('says to try again for a failure that may pass, and that the event is gone when it is', async () => {
+		mocks.readInvitedEvent.mockRejectedValue(new InviteHostError('unavailable'));
+		expect(await openInvite(request(null), link)).toEqual({ state: 'unavailable' });
+		mocks.readInvitedEvent.mockRejectedValue(new InviteHostError('gone'));
+		expect(await openInvite(request(null), link)).toEqual({ state: 'gone' });
+		// A record that is not an event is not shown.
+		mocks.readInvitedEvent.mockResolvedValue({
+			uri: URI,
+			cid: 'c',
+			rkey: RKEY,
+			value: { name: 1 }
+		});
+		expect(await openInvite(request(null), link)).toEqual({ state: 'gone' });
+	});
+
+	it('says to try again when the links’ database cannot be read', async () => {
+		Object.assign(env, {
+			INVITES_DB: {
+				prepare: () => {
+					throw new Error('down');
+				}
+			}
+		});
+		expect(await openInvite(request(null), link)).toEqual({ state: 'unavailable' });
+	});
+
+	it('tells a signed-in holder whether their sign-in covers private events', async () => {
+		expect(await openInvite(request(guestCaller), link)).toMatchObject({ granted: true });
+		expect(await openInvite(request(ungranted), link)).toMatchObject({ granted: false });
+		// Without the grant their own access is not even tried.
+		expect(mocks.readPrivateEvent).toHaveBeenCalledTimes(1);
+	});
+
+	it('sends someone already on the list, and the host, to the event’s own page', async () => {
+		mocks.readPrivateEvent.mockResolvedValue({ name: 'Dinner' });
+		expect(await openInvite(request(guestCaller), link)).toEqual({ state: 'member', href: HREF });
+		expect(mocks.readPrivateEvent).toHaveBeenCalledWith(guestCaller, ADDRESS);
+		expect(await openInvite(request(hostCaller), link)).toEqual({ state: 'member', href: HREF });
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+	});
+});
+
+describe('a pending invitation, through a sign-in', () => {
+	it('is left in an HttpOnly cookie by a proven secret, and opens the link without it', async () => {
+		const req = request(null);
+		await openInvite(req, link);
+		const [[name, value]] = [...req.jar];
+		expect(name).toBe('__Host-invite_pending');
+		expect(req.options.get(name)).toEqual({
+			path: '/',
+			httpOnly: true,
+			secure: true,
+			sameSite: 'lax',
+			maxAge: 1800
+		});
+		expect(value.startsWith(`${link.id}.`)).toBe(true);
+		expect(value).not.toContain(link.secret);
+
+		// Back from the sign-in: no fragment, the same browser.
+		const back = request(guestCaller, req.jar);
+		expect((await openInvite(back, { id: link.id, secret: null })).state).toBe('event');
+	});
+
+	it('is not left by a wrong secret, and opens nothing in another browser', async () => {
+		const req = request(null);
+		await openInvite(req, { id: link.id, secret: 'A'.repeat(43) });
+		expect(req.jar.size).toBe(0);
+		expect(await openInvite(request(guestCaller), { id: link.id, secret: null })).toEqual({
+			state: 'invalid'
+		});
+	});
+
+	it('opens only its own link', async () => {
+		const other = await createInvite(made.db, { hostDid: HOST, eventKey: 'another' });
+		const req = request(null);
+		await openInvite(req, link);
+		expect(await openInvite(request(null, req.jar), { id: other.id, secret: null })).toEqual({
+			state: 'invalid'
+		});
+		// Its token under the other link's id opens nothing either.
+		const [[name, value]] = [...req.jar];
+		const swapped = new Map([[name, value.replace(link.id, other.id)]]);
+		expect(await openInvite(request(null, swapped), { id: other.id, secret: null })).toEqual({
+			state: 'invalid'
+		});
+	});
+
+	it('stops when the link is revoked', async () => {
+		const req = request(null);
+		await openInvite(req, link);
+		await revokeInvites(made.db, { hostDid: HOST, eventKey: RKEY, id: link.id });
+		expect(await openInvite(request(guestCaller, req.jar), { id: link.id, secret: null })).toEqual({
+			state: 'invalid'
+		});
+	});
+});
+
+describe('answering through a link', () => {
+	const going = { status: 'going' as const, cid: 'bafyevent' };
+
+	it('adds the signed-in person with the host’s session, then saves their answer with their own', async () => {
+		const order: string[] = [];
+		mocks.admitGuest.mockImplementation(async () => void order.push('admit'));
+		mocks.putPrivateRsvp.mockImplementation(async () => void order.push('rsvp'));
+		const req = request(guestCaller);
+		expect(await answerInvite(req, { ...link, ...going })).toEqual({
+			state: 'answered',
+			href: HREF
+		});
+		expect(order).toEqual(['admit', 'rsvp']);
+		const [invite, admitted] = mocks.admitGuest.mock.calls[0];
+		expect(isVerifiedInvite(invite)).toBe(true);
+		expect(invite).toEqual({ hostDid: HOST, eventKey: RKEY });
+		expect(admitted).toBe(guestCaller);
+		expect(mocks.putPrivateRsvp).toHaveBeenCalledExactlyOnceWith(guestCaller, ADDRESS, going);
+		// The pending invitation is used up.
+		expect(req.jar.size).toBe(0);
+	});
+
+	it('adds the person for any answer, also Not going', async () => {
+		await answerInvite(request(guestCaller), { ...link, status: 'notgoing', cid: 'bafyevent' });
+		expect(mocks.admitGuest).toHaveBeenCalledOnce();
+		expect(mocks.putPrivateRsvp).toHaveBeenCalledWith(guestCaller, ADDRESS, {
+			status: 'notgoing',
+			cid: 'bafyevent'
+		});
+	});
+
+	it('takes the person from the session alone: input naming another changes nothing', async () => {
+		const input = { ...link, ...going, did: HOST, host: GUEST, rkey: 'another', member: HOST };
+		await answerInvite(request(guestCaller), input);
+		expect(mocks.admitGuest.mock.calls[0][0]).toEqual({ hostDid: HOST, eventKey: RKEY });
+		expect(mocks.admitGuest.mock.calls[0][1]).toBe(guestCaller);
+	});
+
+	it('does nothing for someone signed out', async () => {
+		expect(await answerInvite(request(null), { ...link, ...going })).toEqual({
+			state: 'signed-out'
+		});
+		expect(made.queries).toEqual([]);
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+	});
+
+	it('re-checks the link: a wrong, unknown or revoked one adds no one', async () => {
+		expect(
+			await answerInvite(request(guestCaller), { ...link, secret: 'A'.repeat(43), ...going })
+		).toEqual({ state: 'invalid' });
+		expect(await answerInvite(request(guestCaller), { ...link, secret: null, ...going })).toEqual({
+			state: 'invalid'
+		});
+		await revokeInvites(made.db, { hostDid: HOST, eventKey: RKEY, id: link.id });
+		expect(await answerInvite(request(guestCaller), { ...link, ...going })).toEqual({
+			state: 'invalid'
+		});
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
+	});
+
+	it('is limited per link and per person before anything is done', async () => {
+		limit.person.mockResolvedValue({ success: false });
+		expect(await answerInvite(request(guestCaller), { ...link, ...going })).toEqual({
+			state: 'busy'
+		});
+		expect(limit.person).toHaveBeenCalledWith({ key: `did:${GUEST}` });
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+	});
+
+	it('does not add someone whose sign-in does not cover private events', async () => {
+		expect(await answerInvite(request(ungranted), { ...link, ...going })).toEqual({
+			state: 'no-grant'
+		});
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
+	});
+
+	it('says the host must sign in again, or to try again, and saves no answer', async () => {
+		for (const reason of ['host-away', 'unavailable', 'gone'] as const) {
+			mocks.admitGuest.mockRejectedValue(new InviteHostError(reason));
+			expect(await answerInvite(request(guestCaller), { ...link, ...going })).toEqual({
+				state: reason
+			});
+		}
+		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
+	});
+
+	it('keeps them added when the answer fails, and says it was not saved', async () => {
+		const refused = new PrivateEventRefused('changed');
+		mocks.putPrivateRsvp.mockRejectedValue(refused);
+		const req = request(guestCaller);
+		expect(await answerInvite(req, { ...link, ...going })).toEqual({
+			state: 'not-saved',
+			message: refused.message,
+			href: HREF
+		});
+		mocks.putPrivateRsvp.mockRejectedValue(new Error('network'));
+		expect(await answerInvite(req, { ...link, ...going })).toMatchObject({ state: 'not-saved' });
+		// Answering again is the same two steps.
+		mocks.putPrivateRsvp.mockResolvedValue(undefined);
+		expect((await answerInvite(req, { ...link, ...going })).state).toBe('answered');
+		expect(mocks.admitGuest).toHaveBeenCalledTimes(3);
+	});
+
+	it('works with the pending invitation in place of the secret', async () => {
+		const req = request(null);
+		await openInvite(req, link);
+		const back = request(guestCaller, req.jar);
+		expect((await answerInvite(back, { id: link.id, secret: null, ...going })).state).toBe(
+			'answered'
+		);
+	});
+
+	it('logs nothing that names the link, its secret or a person', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.putPrivateRsvp.mockRejectedValue(new Error(`about ${GUEST}`));
+		await answerInvite(request(guestCaller), { ...link, ...going });
+		Object.assign(env, {
+			INVITES_DB: {
+				prepare: () => {
+					throw new Error(link.secret);
+				}
+			}
+		});
+		await openInvite(request(guestCaller), link);
+		const lines = logged.mock.calls.map((call) => call.join(' ')).join('\n');
+		expect(lines).toContain('[invites]');
+		for (const secret of [link.id, link.secret, HOST, GUEST, RKEY]) {
+			expect(lines).not.toContain(secret);
+		}
+	});
+});
