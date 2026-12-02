@@ -1,6 +1,8 @@
 // Starts atmo's dev server on the local network for the e2e run, and stops it afterwards.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,8 @@ import { ATMO, ATMO_STATE_DIR } from './network';
 declare module 'vitest' {
 	export interface ProvidedContext {
 		cronSecret: string;
+		/** POST here restarts atmo's dev server, keeping its database and secrets. */
+		restartUrl: string;
 	}
 }
 
@@ -59,11 +63,46 @@ async function start(project: TestProject) {
 	// atmo gets the network's settings from `snowglobe run --app atmo`, and none of the test
 	// accounts' passwords. Nor Vitest's own variables (VITEST*, NODE_ENV=test): with them, the
 	// dev server stopped during startup.
-	const env = Object.fromEntries(
-		Object.entries(process.env).filter(
-			([name]) => !name.startsWith('E2E_') && !name.startsWith('VITEST') && name !== 'NODE_ENV'
-		)
-	);
+	const env = {
+		...Object.fromEntries(
+			Object.entries(process.env).filter(
+				([name]) => !name.startsWith('E2E_') && !name.startsWith('VITEST') && name !== 'NODE_ENV'
+			)
+		),
+		CRON_SECRET: cronSecret,
+		// The same for every start in this run: sign-in cookies are signed with it.
+		COOKIE_SECRET: process.env.COOKIE_SECRET ?? randomBytes(32).toString('hex')
+	};
+
+	let server = await startAtmo(env);
+	// For the test that restarts atmo: a session must outlive the process that stored it.
+	const restartToken = randomBytes(16).toString('hex');
+	const control = createServer((request, response) => {
+		if (request.method !== 'POST' || request.url !== `/restart/${restartToken}`) {
+			response.writeHead(404).end();
+			return;
+		}
+		(async () => {
+			await server.stop();
+			server = await startAtmo(env);
+		})().then(
+			() => response.writeHead(204).end(),
+			(error) => response.writeHead(500).end(error instanceof Error ? error.message : 'failed')
+		);
+	});
+	await new Promise<void>((done) => control.listen(0, '127.0.0.1', done));
+	const { port } = control.address() as AddressInfo;
+
+	project.provide('cronSecret', cronSecret);
+	project.provide('restartUrl', `http://127.0.0.1:${port}/restart/${restartToken}`);
+	return async () => {
+		control.close();
+		await server.stop();
+	};
+}
+
+/** atmo's dev server, once it answers. `stop` resolves when it is gone and the port is free. */
+async function startAtmo(env: Record<string, string | undefined>) {
 	const server = spawn(
 		'pnpm',
 		[
@@ -80,39 +119,39 @@ async function start(project: TestProject) {
 			// Fail rather than move to another port: the sign-in returns to this one.
 			'--strictPort'
 		],
-		{
-			cwd: repoRoot,
-			env: {
-				...env,
-				CRON_SECRET: cronSecret,
-				COOKIE_SECRET: process.env.COOKIE_SECRET ?? randomBytes(32).toString('hex')
-			},
-			stdio: ['ignore', 'pipe', 'pipe'],
-			detached: true
-		}
+		{ cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true }
 	);
 	let log = '';
 	server.stdout?.on('data', (chunk) => (log += chunk));
 	server.stderr?.on('data', (chunk) => (log += chunk));
-	const stop = () => {
+	// exitCode stays null when a signal ends the server, so check both.
+	const ended = () => server.exitCode !== null || server.signalCode !== null;
+	const signal = (name: NodeJS.Signals) => {
 		try {
-			if (server.pid) process.kill(-server.pid, 'SIGTERM');
+			if (server.pid) process.kill(-server.pid, name);
 		} catch {
 			// already gone
+		}
+	};
+	const stop = async () => {
+		signal('SIGTERM');
+		const deadline = Date.now() + 20_000;
+		while (!ended() || (await answers(ATMO))) {
+			if (Date.now() > deadline) {
+				signal('SIGKILL');
+				break;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 250));
 		}
 	};
 
 	const deadline = Date.now() + 120_000;
 	while (!(await answers(ATMO))) {
-		// exitCode stays null when a signal ends the server, so check both.
-		const ended = server.exitCode !== null || server.signalCode !== null;
-		if (ended || Date.now() > deadline) {
-			stop();
+		if (ended() || Date.now() > deadline) {
+			signal('SIGTERM');
 			throw new Error(`atmo's dev server did not start at ${ATMO}:\n${log.slice(-3000)}`);
 		}
 		await new Promise((resolve) => setTimeout(resolve, 1000));
 	}
-
-	project.provide('cronSecret', cronSecret);
-	return stop;
+	return { stop };
 }
