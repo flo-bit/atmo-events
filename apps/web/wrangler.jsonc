@@ -52,6 +52,16 @@
 			"database_name": "atmo-events-oauth",
 			"database_id": "377279d2-6a63-47e7-90e4-5e234993a201",
 			"migrations_dir": "migrations/oauth"
+		},
+		{
+			// Invite links to private events and nothing else: for each link a verifier of its
+			// secret, the host, the event's key, and when it was made and revoked. Never the secret.
+			// Not in DB, which is a projection that gets replaced, and not with the sessions.
+			// Schema: migrations/invites, applied by hand before a deploy that needs it.
+			"binding": "INVITES_DB",
+			"database_name": "atmo-events-invites",
+			"database_id": "bef06467-d9f2-40fc-9b18-431b3ae43e7b",
+			"migrations_dir": "migrations/invites"
 		}
 	],
 	"r2_buckets": [
@@ -65,6 +75,18 @@
 			"name": "STARTER_PACK_RATE_LIMITER",
 			"namespace_id": "1001",
 			"simple": { "limit": 10, "period": 60 }
+		},
+		{
+			// Every use of one invite link, by its id: opening it and answering through it.
+			"name": "INVITE_LINK_RATE_LIMITER",
+			"namespace_id": "1002",
+			"simple": { "limit": 120, "period": 60 }
+		},
+		{
+			// Every use of any invite link by one person: their account, or signed out their address.
+			"name": "INVITE_PERSON_RATE_LIMITER",
+			"namespace_id": "1003",
+			"simple": { "limit": 30, "period": 60 }
 		}
 	],
 	"triggers": {

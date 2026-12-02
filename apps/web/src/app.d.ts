@@ -18,6 +18,8 @@ declare global {
 			pageDescription?: string;
 			ogImage?: string;
 			reportSubject?: import('./lib/moderation/reporting').ReportSubject;
+			/** No description, title or image for link previews: the page is not to be shown around. */
+			noPreview?: boolean;
 		}
 		// interface PageState {}
 	}
@@ -25,6 +27,8 @@ declare global {
 		interface Env {
 			/** OAuth sessions and nothing else. Only the OAuth library reads or writes it. */
 			OAUTH_DB: D1Database;
+			/** Invite links to private events and nothing else; never a link's secret. */
+			INVITES_DB: D1Database;
 			OAUTH_STATES: KVNamespace;
 			/** The reply bot's own app-password session, under `bot:session:*`. */
 			BOT_SESSIONS: KVNamespace;
@@ -53,6 +57,10 @@ declare global {
 			BOT_PDS_URL?: string;
 			/** Public starter-pack creation is limited per client IP, without a DB table. */
 			STARTER_PACK_RATE_LIMITER?: RateLimit;
+			/** Uses of one invite link, by its id. */
+			INVITE_LINK_RATE_LIMITER?: RateLimit;
+			/** Uses of any invite link by one person. */
+			INVITE_PERSON_RATE_LIMITER?: RateLimit;
 			/** Optional geocoder for event address entry/maps, not location search. */
 			GEOCODER_URL?: string;
 			/** Geocoder API key (LocationIQ), set via `wrangler secret put`. When
