@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
-import { setRefresh } from '$app/navigation';
+import { setRefresh } from '#lib/meet/test-app.js';
 import '../../../app.css';
 import InviteLinks from './InviteLinks.svelte';
 

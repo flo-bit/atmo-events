@@ -52,7 +52,7 @@ async function link(): Promise<VerifiedInvite> {
 const refuse = (status: number, error?: string) => () =>
 	Response.json(error ? { error, message: `about ${GUEST} in ${SPACE}` } : {}, { status });
 
-let logged: ReturnType<typeof vi.spyOn>;
+let logged: { mock: { calls: unknown[][] } };
 beforeEach(() => {
 	vi.resetAllMocks();
 	sent = [];
@@ -192,7 +192,7 @@ describe('the host’s session, when it fails', () => {
 		it(`${name}: logs the operation and the failure's kind, and no one's name`, async () => {
 			answer = refuse(500, 'InternalServerError');
 			await expect(run()).rejects.toBeInstanceOf(InviteHostError);
-			const lines = logged.mock.calls.map((call) => call.join(' ')).join('\n');
+			const lines = logged.mock.calls.map((call: unknown[]) => call.join(' ')).join('\n');
 			expect(lines).toContain('[invites]');
 			for (const secret of [HOST, GUEST, RKEY, SPACE, 'about']) {
 				expect(lines).not.toContain(secret);
