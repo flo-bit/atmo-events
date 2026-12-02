@@ -5,7 +5,8 @@
 // The rejection arrives in one of two ways: at once, as `code` on the error from starting the
 // sign-in, or after a trip to the server, as `?error=auth_failed&error_code=invalid_scope` on the
 // page the person comes back to. The attempt is kept in this tab's sessionStorage in between: who,
-// what was asked for, and whether the one retry is spent.
+// what was asked for, where it comes back to, and whether the one retry is spent. It is removed
+// when read, and when a sign-in could not be started.
 import { getLoginScopes, loginPermissions, type LoginContext } from './settings.ts';
 
 const KEY = 'atmo:login-attempt';
@@ -18,6 +19,8 @@ export interface LoginAttempt {
 	meetings: boolean;
 	/** Labels of the optional permissions asked for; empty when there were none. */
 	optional: string[];
+	/** The page it comes back to, without an earlier attempt's error (`withoutAuthError`). */
+	returnTo: string;
 	/** The one retry is spent. */
 	retried: boolean;
 	at: number;
@@ -49,6 +52,15 @@ export function rememberAttempt(attempt: LoginAttempt, storage = tabStorage()): 
 	}
 }
 
+/** After a sign-in that could not be started: nothing is under way that a later page could resume. */
+export function clearAttempt(storage = tabStorage()): void {
+	try {
+		storage?.removeItem(KEY);
+	} catch {
+		// Nothing was stored either.
+	}
+}
+
 /** The attempt, once: reading it removes it, so nothing replays it. */
 export function takeAttempt(now = Date.now(), storage = tabStorage()): LoginAttempt | null {
 	try {
@@ -59,6 +71,7 @@ export function takeAttempt(now = Date.now(), storage = tabStorage()): LoginAtte
 			!value ||
 			(value.handle !== undefined && typeof value.handle !== 'string') ||
 			typeof value.meetings !== 'boolean' ||
+			typeof value.returnTo !== 'string' ||
 			!Array.isArray(value.optional) ||
 			value.optional.some((label) => typeof label !== 'string') ||
 			typeof value.retried !== 'boolean' ||
@@ -88,17 +101,20 @@ export function requiredScopesFor(context: LoginContext): string[] {
 	return getLoginScopes([], context);
 }
 
-/** Where the retry comes back to: the page, without the failed attempt's error. */
+/** A page's address without a failed attempt's error: where a sign-in started there comes back
+ *  to. Always written the same way, so two of them can be compared. */
 export function withoutAuthError(url: URL): string {
-	const clean = new URL(url);
-	clean.searchParams.delete('error');
-	clean.searchParams.delete('error_code');
-	return clean.pathname + clean.search;
+	const query = new URLSearchParams(url.search);
+	query.delete('error');
+	query.delete('error_code');
+	const search = query.toString();
+	return url.pathname + (search ? `?${search}` : '');
 }
 
 /** One short line for someone signed in with less than they asked for. */
 export function reducedLoginNotice(optional: readonly string[]): string {
-	return `${optional.join(' and ')} could not be requested.`;
+	const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(optional);
+	return `${names} could not be requested.`;
 }
 
 export type Arrival =
@@ -106,18 +122,26 @@ export type Arrival =
 	/** Signed in after the retry: say what is missing. */
 	| { kind: 'reduced'; notice: string }
 	/** Rejected for its scopes, and not retried yet. */
-	| { kind: 'retry'; attempt: LoginAttempt; returnTo: string };
+	| { kind: 'retry'; attempt: LoginAttempt }
+	/** A sign-in failed and is not tried again: say so. */
+	| { kind: 'failed' };
 
 /** What to do on arriving at a page, given the attempt this tab made (already taken). */
 export function arrival(url: URL, signedIn: boolean, attempt: LoginAttempt | null): Arrival {
-	if (!attempt) return { kind: 'none' };
 	if (signedIn) {
-		return attempt.retried && attempt.optional.length > 0
+		// Wherever they landed: signing in from /login ends on their profile.
+		return attempt?.retried && attempt.optional.length > 0
 			? { kind: 'reduced', notice: reducedLoginNotice(attempt.optional) }
 			: { kind: 'none' };
 	}
-	if (url.searchParams.get('error_code') !== 'invalid_scope' || !mayRetry(attempt)) {
-		return { kind: 'none' };
-	}
-	return { kind: 'retry', attempt, returnTo: withoutAuthError(url) };
+	// `auth_denied` is the person saying no at their server, which needs no telling.
+	if (url.searchParams.get('error') !== 'auth_failed') return { kind: 'none' };
+	// Only this tab's own attempt, coming back to the page it left from: an address someone
+	// passed on starts nothing.
+	return attempt &&
+		url.searchParams.get('error_code') === 'invalid_scope' &&
+		withoutAuthError(url) === attempt.returnTo &&
+		mayRetry(attempt)
+		? { kind: 'retry', attempt }
+		: { kind: 'failed' };
 }

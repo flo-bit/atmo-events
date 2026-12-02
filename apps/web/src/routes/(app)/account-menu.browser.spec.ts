@@ -11,16 +11,23 @@ const mocks = vi.hoisted(() => ({
 		profile: null as { displayName: string; handle: string; avatar?: string } | null
 	},
 	logout: vi.fn(async () => {}),
-	resumeLogin: vi.fn(async (): Promise<string | null> => null),
+	resumeLogin: vi.fn(async (): Promise<{ text: string; alert: boolean } | null> => null),
 	login: vi.fn(),
 	signup: vi.fn()
 }));
+// The layout's own callback, to call as SvelteKit does after a navigation.
+const navigation = vi.hoisted(() => ({
+	afterNavigate:
+		vi.fn<(callback: (navigation: { type: string; shallow?: boolean }) => void) => void>()
+}));
+const navigated = (type: string, shallow = false) =>
+	navigation.afterNavigate.mock.calls.at(-1)![0]({ type, shallow });
 vi.mock('#lib/atproto/auth.svelte.js', () => mocks);
 // Browser-test Kit aliases share one module, so preserve its other exports.
 vi.mock('$app/state', async (importOriginal) => ({
 	...(await importOriginal()),
 	page: { url: new URL('https://atmo.rsvp/events'), data: {} },
-	afterNavigate: vi.fn()
+	afterNavigate: navigation.afterNavigate
 }));
 // The legal footer's remote reporting transport is unrelated to navigation.
 vi.mock('#lib/components/AppFooter.svelte', () => ({ default: () => {} }));
@@ -77,12 +84,40 @@ describe('sidebar account menu', () => {
 	});
 
 	it('says in one line what a retried sign-in could not ask for', async () => {
-		mocks.resumeLogin.mockResolvedValueOnce('Private events could not be requested.');
+		mocks.resumeLogin.mockResolvedValueOnce({
+			text: 'Private events could not be requested.',
+			alert: false
+		});
 		await render(Layout, { children });
 		await expect
 			.element(page.getByRole('status'))
 			.toHaveTextContent('Private events could not be requested.');
 		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), true);
+	});
+
+	it('says so when they arrive from a sign-in that failed', async () => {
+		mocks.user.isLoggedIn = false;
+		mocks.resumeLogin.mockResolvedValueOnce({ text: 'Could not sign in. Try again.', alert: true });
+		await render(Layout, { children });
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Could not sign in. Try again.');
+		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), false);
+	});
+
+	it('keeps the line through the arrival itself, and drops it on the next page', async () => {
+		mocks.resumeLogin.mockResolvedValueOnce({ text: 'Could not sign in. Try again.', alert: true });
+		await render(Layout, { children });
+		const line = page.getByRole('alert');
+		await expect.element(line).toBeVisible();
+		// SvelteKit reports the page load itself as a navigation, after the line may have appeared.
+		navigated('enter');
+		await expect.element(line).toBeVisible();
+		// A shallow goto (a dialog's history entry) is not another page.
+		navigated('goto', true);
+		await expect.element(line).toBeVisible();
+		navigated('link');
+		await expect.element(line).not.toBeInTheDocument();
 	});
 
 	it('falls back to the DID when the profile is not loaded', async () => {

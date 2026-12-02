@@ -48,14 +48,10 @@
 	}
 
 	// A sign-in their server rejected for its permissions is tried once more without the optional
-	// ones; once they are in, say what is missing.
-	onMount(() => {
-		resumeLogin(new URL(location.href), user.isLoggedIn).then(
-			(text) => {
-				if (text) notice = { text, alert: false };
-			},
-			() => {} // The retry could not start. They are signed out, as the page shows.
-		);
+	// ones. Say so when a sign-in failed, and once they are in, what could not be asked for.
+	onMount(async () => {
+		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn);
+		if (arrived) notice = arrived;
 	});
 
 	let path = $derived(page.url.pathname);

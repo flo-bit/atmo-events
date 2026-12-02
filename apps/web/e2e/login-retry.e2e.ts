@@ -1,5 +1,5 @@
 // A sign-in the PDS rejects for its scopes is tried once more with the required permissions only,
-// and the person is told what could not be asked for.
+// and the person is told what could not be asked for. A sign-in that failed is said so.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
 import { ATMO, PDS, createPerson, hasStoredSession, signIn } from './network';
@@ -48,12 +48,27 @@ describe('a sign-in the PDS rejects for its scopes', () => {
 			'Private events and Bluesky posts could not be requested.'
 		);
 		expect(new URL(page.url()).search).toBe('');
-		expect(hasStoredSession(who.did)).toBe(true);
+		expect(await hasStoredSession(who.did)).toBe(true);
 
 		// The grant has no private events in it: making one asks for the permission first.
 		await page.goto(`${ATMO}/create`, { waitUntil: 'networkidle' });
 		expect(new URL(page.url()).pathname).toBe('/create');
 		await page.getByText('Private', { exact: true }).click();
 		await page.getByRole('dialog').getByTestId('grant-notice').waitFor({ timeout: 30_000 });
+	});
+});
+
+describe('a sign-in that failed at the callback', () => {
+	it('is said in one line, and a refusal by the person is not', async () => {
+		const context = await browser.newContext({ ignoreHTTPSErrors: true });
+		contexts.push(context);
+		const page = await context.newPage();
+		await page.goto(`${ATMO}/?error=auth_failed`, { waitUntil: 'networkidle' });
+		expect(await page.getByRole('alert').textContent()).toContain('Could not sign in. Try again.');
+
+		await page.goto(`${ATMO}/?error=auth_denied&error_code=access_denied`, {
+			waitUntil: 'networkidle'
+		});
+		expect(await page.getByText('Could not sign in').count()).toBe(0);
 	});
 });

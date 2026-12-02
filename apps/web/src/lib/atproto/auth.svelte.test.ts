@@ -38,7 +38,16 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	tab.clear();
 	mocks.page.data = {};
+	vi.stubGlobal('location', { href: 'https://atmo.rsvp/events' });
 });
+
+const EVENTS = new URL('https://atmo.rsvp/events');
+const reduced = {
+	text: 'Private events and Bluesky posts could not be requested.',
+	alert: false
+};
+const failed = { text: 'Could not sign in. Try again.', alert: true };
+const to = { saveReturnTo: true, returnTo: '/events' };
 
 describe('a sign-in the server rejects for its scopes', () => {
 	const full = [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope];
@@ -47,33 +56,45 @@ describe('a sign-in the server rejects for its scopes', () => {
 		mocks.login.mockRejectedValueOnce(invalidScope());
 		await login('alice.test', { scopes: full });
 		expect(mocks.login.mock.calls).toEqual([
-			['alice.test', { scope: full, saveReturnTo: true }],
-			['alice.test', { scope: requiredScopes, saveReturnTo: true }]
+			['alice.test', { scope: full, ...to }],
+			['alice.test', { scope: requiredScopes, ...to }]
 		]);
-		// Signed in after that retry: one line about what is missing.
-		expect(await resumeLogin(new URL('https://atmo.rsvp/events'), true)).toBe(
-			'Private events and Bluesky posts could not be requested.'
-		);
-		expect(await resumeLogin(new URL('https://atmo.rsvp/events'), true)).toBeNull();
+		// Signed in after that retry: one line about what is missing, once.
+		expect(await resumeLogin(EVENTS, true)).toEqual(reduced);
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 	});
-	it('gives up when the retry is rejected too', async () => {
+	it('gives up when the retry is rejected too, and leaves nothing behind', async () => {
 		mocks.login.mockRejectedValue(invalidScope());
 		await expect(login('alice.test', { scopes: full })).rejects.toThrow(
 			'Unable to start authorization'
 		);
 		expect(mocks.login).toHaveBeenCalledTimes(2);
-		// Nor from the page they are left on.
-		expect(await resumeLogin(REJECTED, false)).toBeNull();
+		expect(tab.size).toBe(0);
+		// Signing in some other way afterwards is not a sign-in with less than asked for.
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 		expect(mocks.login).toHaveBeenCalledTimes(2);
+	});
+	it('leaves nothing behind when the retry fails for another reason', async () => {
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		mocks.login.mockRejectedValueOnce(new Error('user aborted the login request'));
+		await expect(login('alice.test', { scopes: full })).rejects.toThrow('user aborted');
+		expect(tab.size).toBe(0);
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 	});
 	it('is not retried when only required permissions were asked for', async () => {
 		mocks.login.mockRejectedValue(invalidScope());
 		await expect(login('alice.test', { meetings: true })).rejects.toThrow();
 		expect(mocks.login).toHaveBeenCalledOnce();
+		expect(tab.size).toBe(0);
 	});
-	it('is not retried for another failure', async () => {
+	it('is not retried for another failure, which leaves nothing for a later page to resume', async () => {
 		mocks.login.mockRejectedValue(Object.assign(new Error('nope'), { code: 'invalid_request' }));
 		await expect(login('alice.test', { scopes: full })).rejects.toThrow('nope');
+		expect(mocks.login).toHaveBeenCalledOnce();
+		expect(tab.size).toBe(0);
+		// An address made to look like a rejection starts nothing; it only reads as a failed sign-in.
+		expect(await resumeLogin(REJECTED, false)).toEqual(failed);
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 		expect(mocks.login).toHaveBeenCalledOnce();
 	});
 	it('is started once more from the page they come back to, when rejected at their server', async () => {
@@ -81,21 +102,36 @@ describe('a sign-in the server rejects for its scopes', () => {
 		expect(await resumeLogin(REJECTED, false)).toBeNull();
 		expect(mocks.login).toHaveBeenLastCalledWith('alice.test', {
 			scope: [...requiredScopes, CONNECTION_SCOPE],
-			saveReturnTo: true,
-			returnTo: '/events'
+			...to
 		});
 		expect(mocks.login).toHaveBeenCalledTimes(2);
-		// Rejected again: nothing more happens, however often the page is opened.
-		expect(await resumeLogin(REJECTED, false)).toBeNull();
-		expect(await resumeLogin(REJECTED, false)).toBeNull();
+		// Rejected again: nothing more is started, however often the page is opened.
+		expect(await resumeLogin(REJECTED, false)).toEqual(failed);
+		expect(await resumeLogin(REJECTED, false)).toEqual(failed);
 		expect(mocks.login).toHaveBeenCalledTimes(2);
+	});
+	it('is not started again from another page than the one it comes back to', async () => {
+		await login('alice.test', { scopes: full });
+		const elsewhere = new URL(
+			'https://atmo.rsvp/create?error=auth_failed&error_code=invalid_scope'
+		);
+		expect(await resumeLogin(elsewhere, false)).toEqual(failed);
+		expect(mocks.login).toHaveBeenCalledOnce();
+	});
+	it('says the sign-in failed, and leaves nothing behind, when that retry cannot be started', async () => {
+		await login('alice.test', { scopes: full });
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		expect(await resumeLogin(REJECTED, false)).toEqual(failed);
+		expect(mocks.login).toHaveBeenCalledTimes(2);
+		expect(tab.size).toBe(0);
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 	});
 	it('does the same for a sign-up', async () => {
 		mocks.signup.mockRejectedValueOnce(invalidScope());
 		await signup();
 		expect(mocks.signup.mock.calls).toEqual([
-			[{ scope: full, saveReturnTo: true }],
-			[{ scope: requiredScopes, saveReturnTo: true }]
+			[{ scope: full, ...to }],
+			[{ scope: requiredScopes, ...to }]
 		]);
 		expect(mocks.login).not.toHaveBeenCalled();
 
@@ -103,18 +139,39 @@ describe('a sign-in the server rejects for its scopes', () => {
 		mocks.signup.mockClear();
 		await signup();
 		await resumeLogin(REJECTED, false);
-		expect(mocks.signup).toHaveBeenLastCalledWith({
-			scope: requiredScopes,
-			saveReturnTo: true,
-			returnTo: '/events'
-		});
+		expect(mocks.signup).toHaveBeenLastCalledWith({ scope: requiredScopes, ...to });
 		expect(mocks.signup).toHaveBeenCalledTimes(2);
 	});
-	it('says nothing after an ordinary sign-in, and ignores an address nobody here signed in from', async () => {
+	it('says nothing after an ordinary sign-in', async () => {
 		await login('alice.test', { scopes: full });
-		expect(await resumeLogin(new URL('https://atmo.rsvp/events'), true)).toBeNull();
-		expect(await resumeLogin(REJECTED, false)).toBeNull();
+		expect(await resumeLogin(EVENTS, true)).toBeNull();
 		expect(mocks.login).toHaveBeenCalledOnce();
+	});
+});
+
+describe('a sign-in started on a page that still shows an earlier failure', () => {
+	it('comes back to the page without that failure in its address', async () => {
+		vi.stubGlobal('location', {
+			href: 'https://atmo.rsvp/events?tag=x&error=auth_failed&error_code=invalid_scope'
+		});
+		await login('alice.test');
+		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.test', {
+			scope: requiredScopes,
+			saveReturnTo: true,
+			returnTo: '/events?tag=x'
+		});
+	});
+});
+
+describe('arriving after a sign-in that failed', () => {
+	it('says so, also without an attempt of this tab', async () => {
+		expect(await resumeLogin(new URL('https://atmo.rsvp/?error=auth_failed'), false)).toEqual(
+			failed
+		);
+	});
+	it('says nothing when they said no at their server', async () => {
+		const denied = new URL('https://atmo.rsvp/?error=auth_denied&error_code=access_denied');
+		expect(await resumeLogin(denied, false)).toBeNull();
 	});
 });
 
@@ -123,7 +180,8 @@ describe('OAuth client integration', () => {
 		await login('alice.test', { meetings: true, scopes: [blueskyPostingScope, CONNECTION_SCOPE] });
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.test', {
 			scope: [...requiredScopes, blueskyPostingScope, CONNECTION_SCOPE],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 		expect(mocks.requestPermissions).not.toHaveBeenCalled();
 	});
@@ -131,14 +189,16 @@ describe('OAuth client integration', () => {
 		await login('alice.test', { meetings: true, scopes: [] });
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.test', {
 			scope: [...requiredScopes, CONNECTION_SCOPE],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('also includes meeting permission when creating an account from Meet', async () => {
 		await signup({ meetings: true });
 		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
 			scope: [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope, CONNECTION_SCOPE],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('progressively requests only permission to create meeting records', async () => {
@@ -165,14 +225,16 @@ describe('OAuth client integration', () => {
 		expect(mocks.requestPermissions).not.toHaveBeenCalled();
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.bsky.social', {
 			scope: requiredScopes,
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('passes an explicit optional selection without changing a DID', async () => {
 		await login('did:plc:alice', { scopes: [blueskyPostingScope] });
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('did:plc:alice', {
 			scope: [...requiredScopes, blueskyPostingScope],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('requests ordinary signup scopes without the optional moderator grant', async () => {
@@ -183,21 +245,24 @@ describe('OAuth client integration', () => {
 		expect(mocks.requestPermissions).not.toHaveBeenCalled();
 		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
 			scope: [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('signs up with only the permissions chosen', async () => {
 		await signup({ scopes: [...requiredScopes, blueskyPostingScope] });
 		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
 			scope: [...requiredScopes, blueskyPostingScope],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('logs in with private events when they are chosen', async () => {
 		await login('alice.test', { scopes: [...requiredScopes, ...HOST_SCOPES] });
 		expect(mocks.login).toHaveBeenCalledExactlyOnceWith('alice.test', {
 			scope: [...requiredScopes, ...HOST_SCOPES],
-			saveReturnTo: true
+			saveReturnTo: true,
+			returnTo: '/events'
 		});
 	});
 	it('does not infer posting permission from login', () => {
