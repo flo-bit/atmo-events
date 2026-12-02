@@ -4,10 +4,13 @@ import type { Did } from '@atcute/lexicons';
 
 const mocks = vi.hoisted(() => ({
 	restoreSession: vi.fn(),
+	getGrantInfo: vi.fn(),
 	viewerRsvp: vi.fn()
 }));
 vi.mock('#lib/atproto/server/oauth.js', () => ({
-	getAuth: () => ({ api: { restoreSession: mocks.restoreSession } })
+	getAuth: () => ({
+		api: { restoreSession: mocks.restoreSession, getGrantInfo: mocks.getGrantInfo }
+	})
 }));
 vi.mock('#lib/contrail.js', () => ({
 	getViewerRsvpFromContrail: mocks.viewerRsvp,
@@ -74,9 +77,66 @@ describe('the reply bot acting for a person', () => {
 			expect.objectContaining({ input: expect.objectContaining({ rkey: 'old' }) })
 		);
 	});
-	it('asks them to sign in again when their server refuses the write', async () => {
-		const post = vi.fn(async () => ({ ok: false, status: 401, data: {} }));
+});
+
+describe('a write their server refuses', () => {
+	const refused = (status: number, data: object = {}, headers = new Headers()) => {
+		const post = vi.fn(async () => ({ ok: false, status, data, headers }));
 		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+	};
+	let error: ReturnType<typeof vi.spyOn>;
+	beforeEach(() => {
+		error = vi.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	it('means signed out on a 401 only when the grant is gone from storage', async () => {
+		refused(401, { error: 'invalid_token' });
+		mocks.getGrantInfo.mockResolvedValue(null);
 		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('no-token');
+		expect(mocks.getGrantInfo).toHaveBeenCalledExactlyOnceWith(alice);
+	});
+	it('is retried on a 401 while a grant is still stored: a failed refresh, or a newer sign-in', async () => {
+		refused(401, { error: 'invalid_token' });
+		mocks.getGrantInfo.mockResolvedValue({ issuedAt: new Date() });
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+	});
+	it('is retried on a 401 when storage cannot say whether the grant is there', async () => {
+		refused(401);
+		mocks.getGrantInfo.mockRejectedValue(new Error('unavailable'));
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+	});
+	it.each([
+		['insufficient_scope in the body', { error: 'insufficient_scope' }, new Headers()],
+		[
+			'an insufficient_scope challenge',
+			{},
+			new Headers({ 'www-authenticate': 'DPoP error="insufficient_scope"' })
+		],
+		['the reference PDS’s ScopeMissingError', { error: 'ScopeMissingError' }, new Headers()]
+	])('means a missing permission on a 403 with %s', async (_name, data, headers) => {
+		refused(403, data, headers);
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('no-token');
+		expect(mocks.getGrantInfo).not.toHaveBeenCalled();
+	});
+	it('is retried on any other 403, which does not prove a missing permission', async () => {
+		refused(403, { error: 'AccountTakedown' });
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+		expect(mocks.getGrantInfo).not.toHaveBeenCalled();
+	});
+	it('is retried when the request never went out, as after a newer sign-in', async () => {
+		const gone = Object.assign(new Error('session was deleted by another process'), {
+			name: 'TokenRefreshError'
+		});
+		const post = vi.fn(async () => {
+			throw gone;
+		});
+		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+		expect(error).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'TokenRefreshError');
+	});
+	it('is retried on a server error, logging the status and nothing from the response', async () => {
+		refused(500, { error: 'InternalServerError', message: 'secret detail' });
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+		expect(error).toHaveBeenCalledExactlyOnceWith('[bot] RSVP write failed:', 500);
 	});
 });
