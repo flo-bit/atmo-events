@@ -52,14 +52,21 @@ describe('scheduled ingestion', () => {
 	});
 	it('offers the OAuth database for pruning with the time the tick started, and survives its failure', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		const before = Date.now();
-		mocks.ingest.mockImplementationOnce(() => new Promise((done) => setTimeout(done, 20)));
+		// The clock moves while ingestion runs, as it does on a tick that crosses into the next minute.
+		vi.useFakeTimers({ now: new Date('2026-12-02T03:17:59Z') });
+		mocks.ingest.mockImplementationOnce(async () => {
+			vi.setSystemTime(new Date('2026-12-02T03:18:20Z'));
+		});
 		mocks.pruneOAuthSessions.mockRejectedValueOnce(new Error('unavailable'));
-		expect((await POST(event())).status).toBe(200);
-		expect(mocks.pruneOAuthSessions).toHaveBeenCalledExactlyOnceWith(OAUTH_DB, expect.any(Date));
-		const at = (mocks.pruneOAuthSessions.mock.calls[0] as unknown[])[1] as Date;
-		expect(at.getTime()).toBeGreaterThanOrEqual(before);
-		expect(at.getTime()).toBeLessThan(before + 20);
+		try {
+			expect((await POST(event())).status).toBe(200);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(mocks.pruneOAuthSessions).toHaveBeenCalledExactlyOnceWith(
+			OAUTH_DB,
+			new Date('2026-12-02T03:17:59Z')
+		);
 	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

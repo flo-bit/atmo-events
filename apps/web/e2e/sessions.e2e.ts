@@ -38,17 +38,17 @@ describe('a sign-in kept in the session database', () => {
 
 	it('is stored when they sign in', async () => {
 		who = await createPerson(`sess${run}`);
-		expect(hasStoredSession(who.did)).toBe(false);
+		expect(await hasStoredSession(who.did)).toBe(false);
 		page = await signIn(browser, who);
 		contexts.push(page.context());
 		expect(await signedInAt(page)).toBe(true);
-		expect(hasStoredSession(who.did)).toBe(true);
+		expect(await hasStoredSession(who.did)).toBe(true);
 	});
 
 	it('is removed when they sign out, and the browser is signed out', async () => {
 		await page.goto(ATMO, { waitUntil: 'networkidle' });
 		await signOut(page);
-		expect(hasStoredSession(who.did)).toBe(false);
+		expect(await hasStoredSession(who.did)).toBe(false);
 		expect(await signedInAt(page)).toBe(false);
 	});
 
@@ -56,12 +56,12 @@ describe('a sign-in kept in the session database', () => {
 		await page.goto(ATMO, { waitUntil: 'networkidle' });
 		await signInAgain(page, who);
 		expect(await signedInAt(page)).toBe(true);
-		expect(hasStoredSession(who.did)).toBe(true);
+		expect(await hasStoredSession(who.did)).toBe(true);
 	});
 
 	it('survives a restart of atmo', async () => {
 		await restartAtmo(inject('restartUrl'));
-		expect(hasStoredSession(who.did)).toBe(true);
+		expect(await hasStoredSession(who.did)).toBe(true);
 		expect(await signedInAt(page)).toBe(true);
 	});
 });

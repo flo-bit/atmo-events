@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { existsSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +27,21 @@ async function answers(url: string) {
 	} catch {
 		return false;
 	}
+}
+
+/** Whether anything accepts connections on atmo's port, answering or not. */
+function listening() {
+	const { hostname, port } = new URL(ATMO);
+	return new Promise<boolean>((resolve) => {
+		const socket = connect({ host: hostname, port: Number(port) });
+		const done = (open: boolean) => {
+			socket.destroy();
+			resolve(open);
+		};
+		socket.setTimeout(2000, () => done(true));
+		socket.once('connect', () => done(true));
+		socket.once('error', () => done(false));
+	});
 }
 
 export default async function setup(project: TestProject) {
@@ -133,15 +148,22 @@ async function startAtmo(env: Record<string, string | undefined>) {
 			// already gone
 		}
 	};
+	const gone = async () => ended() && !(await listening());
+	const waitUntilGone = async (ms: number) => {
+		const deadline = Date.now() + ms;
+		while (!(await gone())) {
+			if (Date.now() > deadline) return false;
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+		return true;
+	};
 	const stop = async () => {
 		signal('SIGTERM');
-		const deadline = Date.now() + 20_000;
-		while (!ended() || (await answers(ATMO))) {
-			if (Date.now() > deadline) {
-				signal('SIGKILL');
-				break;
-			}
-			await new Promise((resolve) => setTimeout(resolve, 250));
+		if (await waitUntilGone(20_000)) return;
+		signal('SIGKILL');
+		// The next start needs this port (--strictPort), so do not return while it is taken.
+		if (!(await waitUntilGone(10_000))) {
+			throw new Error(`atmo's dev server did not stop: something still listens at ${ATMO}.`);
 		}
 	};
 

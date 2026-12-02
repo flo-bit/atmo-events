@@ -2,11 +2,11 @@
 // it: make accounts and write records at its PDS, run atmo's cron, and walk a browser through
 // sign-up and sign-in at the PDS.
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from 'playwright';
-import { localD1File } from '../scripts/backfill-local.mjs';
+import { localD1File, localDatabaseId } from '../scripts/backfill-local.mjs';
 
 /** atmo's dev server. Its loopback OAuth client returns here (DEV_PORT in src/lib/atproto/settings.ts). */
 export const ATMO = 'http://127.0.0.1:5454';
@@ -30,23 +30,48 @@ export const CDN = required('E2E_CDN');
 /** atmo's local database on this network, relative to apps/web (LOCAL_STATE_DIR in snowglobe.yml). */
 export const ATMO_STATE_DIR = required('E2E_ATMO_STATE_DIR');
 
-/** OAUTH_DB in wrangler.jsonc: local D1 keeps a database's file under its ID. */
-const OAUTH_DATABASE_ID = '377279d2-6a63-47e7-90e4-5e234993a201';
+const webRoot = fileURLToPath(new URL('..', import.meta.url));
+
+/** The file local D1 keeps atmo's session database in: OAUTH_DB of wrangler.jsonc, under the ID
+ *  local dev uses for it. */
+let sessionDatabase: Promise<string> | undefined;
+function sessionDatabaseFile() {
+	return (sessionDatabase ??= (async () => {
+		const { unstable_readConfig } = await import('wrangler');
+		const database = unstable_readConfig({
+			config: join(webRoot, 'wrangler.jsonc')
+		}).d1_databases.find((db) => db.binding === 'OAUTH_DB');
+		const id = database && localDatabaseId(database);
+		if (!id) throw new Error('wrangler.jsonc has no D1 database bound as OAUTH_DB');
+		return localD1File(resolve(webRoot, ATMO_STATE_DIR), id);
+	})());
+}
+
+const isBusy = (error: unknown) =>
+	/SQLITE_(BUSY|LOCKED)|database is locked/i.test(
+		`${(error as { code?: unknown })?.code ?? ''} ${error instanceof Error ? error.message : ''}`
+	);
 
 /** Whether atmo's own session database holds a session for the account, read from its file on
  *  disk, apart from atmo. Never the session itself. */
-export function hasStoredSession(did: string): boolean {
-	const webRoot = fileURLToPath(new URL('..', import.meta.url));
-	const file = localD1File(resolve(webRoot, ATMO_STATE_DIR), OAUTH_DATABASE_ID);
+export async function hasStoredSession(did: string): Promise<boolean> {
+	const file = await sessionDatabaseFile();
 	if (!existsSync(file)) return false;
-	const db = new DatabaseSync(file, { readOnly: true });
-	try {
-		const row = db
-			.prepare('SELECT 1 AS found FROM oauth_sessions WHERE did = ? AND session_json IS NOT NULL')
-			.get(did);
-		return row?.found === 1;
-	} finally {
-		db.close();
+	// atmo has the file open and writes to it: wait for a lock rather than fail on it, and try
+	// once more if it was still held (a checkpoint right after a restart).
+	for (let attempt = 0; ; attempt++) {
+		const db = new DatabaseSync(file, { readOnly: true, timeout: 2000 });
+		try {
+			const row = db
+				.prepare('SELECT 1 AS found FROM oauth_sessions WHERE did = ? AND session_json IS NOT NULL')
+				.get(did);
+			return row?.found === 1;
+		} catch (error) {
+			if (attempt >= 2 || !isBusy(error)) throw error;
+			await new Promise((done) => setTimeout(done, 500));
+		} finally {
+			db.close();
+		}
 	}
 }
 

@@ -90,7 +90,10 @@ describe('OAuth library configuration', () => {
 describe('the session table', () => {
 	it("is the library's schema, in the migration applied to OAUTH_DB", async () => {
 		const { d1SessionSchema } = await import('@svelte-atproto/oauth/server/stores/cloudflare');
-		const migration = readFileSync('migrations/oauth/0001_oauth_sessions.sql', 'utf8')
+		const migration = readFileSync(
+			new URL('../../../../migrations/oauth/0001_oauth_sessions.sql', import.meta.url),
+			'utf8'
+		)
 			.split('\n')
 			.filter((line) => !line.startsWith('--'))
 			.join('\n');

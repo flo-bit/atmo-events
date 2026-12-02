@@ -58,7 +58,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	try {
 		await pruneOAuthSessions(env.OAUTH_DB, startedAt);
 	} catch (e) {
-		console.error('[cron] pruneOAuthSessions failed:', e instanceof Error ? e.name : e);
+		console.error('[cron] pruneOAuthSessions failed:', e instanceof Error ? e.name : typeof e);
 	}
 	return new Response('OK');
 };
