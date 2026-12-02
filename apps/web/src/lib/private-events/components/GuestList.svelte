@@ -64,8 +64,8 @@
 		Guests
 	</h2>
 	<p class="text-base-600 dark:text-base-400 text-sm">
-		Anyone with an invite link can see this event, and joins by answering. Revoking a link keeps the
-		people who already joined. You can also add someone by handle.
+		Anyone with an invite link can see this event and joins by answering. Revoking a link keeps the
+		people who already joined.
 	</p>
 	<InviteLinks {rkey} links={inviteLinks} />
 	<form class="mt-3 flex gap-2" onsubmit={add}>

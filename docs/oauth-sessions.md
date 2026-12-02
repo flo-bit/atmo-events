@@ -11,7 +11,7 @@ that were already rotated, send the used refresh token again, and the PDS then d
   each affected person loses their grant at the next refresh. An export contains everyone's tokens.
   Never select `session_json` in a shell or a log.
 - **Only the library reads or writes it.** A request's own session is in `event.locals`. Code that
-  acts for another account (the reply bot, later invite links) calls
+  acts for another account (the reply bot, [invite links](invite-links.md)) calls
   `getAuth().api.restoreSession(did)` per request, after deciding itself that it may: the call
   does no authorization. There is no second OAuth client and no direct read of the table.
 - **Every signed-in page load queries this database three times, one after the other.** The
