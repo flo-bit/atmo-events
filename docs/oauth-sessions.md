@@ -40,3 +40,11 @@ with `wrangler dev`.
 
 Signing out deletes the stored session first and can fail (offline, database unreachable, lock
 busy). The person then stays signed in and is told so.
+
+## A sign-in rejected for its scopes
+
+Sign-in asks for private events by default. A server that knows Spaces but cannot resolve the
+space declaration rejects the whole request with `invalid_scope`. The app then starts the sign-in
+or sign-up once more with the required permissions only (`src/lib/atproto/login-retry.ts`), and
+once the person is in, says in one line what could not be requested. The attempt is kept in the
+tab's `sessionStorage` and marked as retried before the second request, so there is never a third.

@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 		profile: null as { displayName: string; handle: string; avatar?: string } | null
 	},
 	logout: vi.fn(async () => {}),
+	resumeLogin: vi.fn(async (): Promise<string | null> => null),
 	login: vi.fn(),
 	signup: vi.fn()
 }));
@@ -73,6 +74,15 @@ describe('sidebar account menu', () => {
 		await page.getByRole('menuitem', { name: 'Sign out' }).click();
 		expect(mocks.logout).toHaveBeenCalledTimes(2);
 		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+	});
+
+	it('says in one line what a retried sign-in could not ask for', async () => {
+		mocks.resumeLogin.mockResolvedValueOnce('Private events could not be requested.');
+		await render(Layout, { children });
+		await expect
+			.element(page.getByRole('status'))
+			.toHaveTextContent('Private events could not be requested.');
+		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), true);
 	});
 
 	it('falls back to the DID when the profile is not loaded', async () => {
