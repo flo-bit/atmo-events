@@ -1,13 +1,7 @@
-import { Client } from '@atcute/client';
+import type { Client } from '@atcute/client';
 import type { Did } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
-import {
-	TokenInvalidError,
-	TokenRefreshError,
-	TokenRevokedError,
-	AuthMethodUnsatisfiableError
-} from '@atcute/oauth-node-client';
-import { restoreRsvpSession } from './oauth';
+import { getAuth } from '#lib/atproto/server/oauth.js';
 import { getRsvpStatus, getViewerRsvpFromContrail } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_GOING_STATUS } from './config';
 import type { ResolvedEvent } from './resolve-event';
@@ -21,40 +15,29 @@ export type RsvpResult = 'ok' | 'no-token' | 'error';
 
 const RSVP_NSID = RSVP_COLLECTION as `${string}.${string}.${string}`;
 
-/** Whether an OAuth restore error means the session is genuinely unrecoverable. */
-function isSessionGone(e: unknown): boolean {
-	return (
-		e instanceof TokenInvalidError ||
-		e instanceof TokenRevokedError ||
-		e instanceof TokenRefreshError ||
-		e instanceof AuthMethodUnsatisfiableError
-	);
-}
-
 /**
  * RSVP `userDid` to `event` as "going", using their stored OAuth token.
  * Idempotent: if they're already going we no-op; if they previously RSVP'd
  * interested/notgoing we flip the existing record to going.
  */
 export async function rsvpOnBehalf(
-	env: Cloudflare.Env,
 	serverClient: Client,
 	userDid: Did,
 	event: ResolvedEvent
 ): Promise<RsvpResult> {
-	// No stored session at all ⇒ they've never signed in ⇒ nudge them (don't retry).
-	if ((await env.OAUTH_SESSIONS.get(userDid)) === null) return 'no-token';
-
-	let session;
+	// The library's own restore, under the same refresh lock as the person's own requests. The
+	// mention is what authorizes acting for them: they asked the bot to RSVP.
+	let restored;
 	try {
-		session = await restoreRsvpSession(userDid);
+		restored = await getAuth().api.restoreSession(userDid);
 	} catch (e) {
-		if (isSessionGone(e)) return 'no-token';
-		console.error('[bot] session restore failed (transient):', e);
+		// Not known whether the grant is gone (network, storage, busy lock): try again next tick.
+		console.error('[bot] session restore failed (transient):', e instanceof Error ? e.name : e);
 		return 'error';
 	}
-
-	const client = new Client({ handler: session });
+	// Never signed in, signed out, revoked or expired ⇒ nudge them (don't retry).
+	if (!restored) return 'no-token';
+	const { client } = restored;
 
 	// Look up any existing RSVP so we don't duplicate, and can flip status.
 	let existing = null;

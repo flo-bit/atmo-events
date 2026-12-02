@@ -1,8 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
 import { scopes, signUpPDS } from '../settings';
 import { dev } from '$app/env';
-import { oauthRequestLock } from './oauth';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
 
 const mocks = vi.hoisted(() => ({
@@ -10,9 +10,14 @@ const mocks = vi.hoisted(() => ({
 		api: {},
 		handlers: {},
 		handle: () => {}
-	}))
+	})),
+	d1: vi.fn<(binding: unknown, options?: unknown) => () => string>(() => () => 'd1-sessions')
 }));
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
+vi.mock('@svelte-atproto/oauth/server/stores/cloudflare', async (original) => ({
+	...(await original<typeof import('@svelte-atproto/oauth/server/stores/cloudflare')>()),
+	cloudflareD1Sessions: mocks.d1
+}));
 beforeEach(() => {
 	vi.resetModules();
 	vi.clearAllMocks();
@@ -50,69 +55,45 @@ describe('OAuth library configuration', () => {
 			expect.objectContaining({ origin: 'https://atmo.example' })
 		);
 	});
-	it('uses direct Worker bindings and retains state TTL and session keys', async () => {
-		const sessions = { put: vi.fn(), get: vi.fn(), delete: vi.fn(), list: vi.fn() };
-		const states = { ...sessions, put: vi.fn() };
-		const { env } = await import('cloudflare:workers');
-		Object.assign(env, { OAUTH_SESSIONS: sessions, OAUTH_STATES: states });
+	it('keeps sessions in the D1 store of OAUTH_DB, with the lock that store brings', async () => {
 		const { getAuth } = await import('./oauth');
 		getAuth();
 		const config = mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
-		const sessionStore = (
-			config.sessions as () => { set(key: string, value: unknown): Promise<void> }
-		)();
+		expect(mocks.d1).toHaveBeenCalledExactlyOnceWith('OAUTH_DB');
+		expect((config.sessions as () => unknown)()).toBe('d1-sessions');
+		// The store's own lock guards refreshes; a process-local one would only look like a lock.
+		expect(config.requestLock).toBeUndefined();
+	});
+	it('keeps callback state in KV, with its 10-minute lifetime', async () => {
+		const states = { put: vi.fn(), get: vi.fn(), delete: vi.fn(), list: vi.fn() };
+		const { env } = await import('cloudflare:workers');
+		Object.assign(env, { OAUTH_STATES: states });
+		const { getAuth } = await import('./oauth');
+		getAuth();
+		const config = mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
 		const stateStore = (
 			config.states as () => { set(key: string, value: unknown): Promise<void> }
 		)();
-		await sessionStore.set('did:plc:alice', { token: 'test' });
 		await stateStore.set('state', { requestedScope: ['atproto'] });
-		expect(sessions.put).toHaveBeenCalledWith('did:plc:alice', '{"token":"test"}', {
-			expirationTtl: undefined
-		});
 		expect(states.put).toHaveBeenCalledWith('state', '{"requestedScope":["atproto"]}', {
 			expirationTtl: 600
 		});
 	});
-	it('lets the library fall back to memory when local KV bindings are absent', async () => {
+	it('lets the library fall back to memory for state when the local KV binding is absent', async () => {
 		const { getAuth } = await import('./oauth');
 		getAuth();
 		const config = mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
-		expect((config.sessions as () => unknown)()).toBeUndefined();
 		expect((config.states as () => unknown)()).toBeUndefined();
 	});
 });
 
-describe('shared OAuth refresh lock', () => {
-	it('serializes interactive and background operations on the same session', async () => {
-		const gate = Promise.withResolvers<void>();
-		const order: string[] = [];
-		const first = oauthRequestLock('same-session', async () => {
-			order.push('first:start');
-			await gate.promise;
-			order.push('first:end');
-		});
-		const second = oauthRequestLock('same-session', async () => {
-			order.push('second');
-		});
-		await Promise.resolve();
-		expect(order).toEqual(['first:start']);
-		gate.resolve();
-		await Promise.all([first, second]);
-		expect(order).toEqual(['first:start', 'first:end', 'second']);
-	});
-	it('does not leave a session locked after a failed operation', async () => {
-		await expect(
-			oauthRequestLock('failed-session', async () => {
-				throw new Error('failure');
-			})
-		).rejects.toThrow('failure');
-		expect(await oauthRequestLock('failed-session', async () => 'next')).toBe('next');
-	});
-	it('does not block unrelated sessions', async () => {
-		const gate = Promise.withResolvers<void>();
-		const first = oauthRequestLock('one-session', async () => gate.promise);
-		expect(await oauthRequestLock('another-session', async () => 'ready')).toBe('ready');
-		gate.resolve();
-		await first;
+describe('the session table', () => {
+	it("is the library's schema, in the migration applied to OAUTH_DB", async () => {
+		const { d1SessionSchema } = await import('@svelte-atproto/oauth/server/stores/cloudflare');
+		const migration = readFileSync('migrations/oauth/0001_oauth_sessions.sql', 'utf8')
+			.split('\n')
+			.filter((line) => !line.startsWith('--'))
+			.join('\n');
+		expect(migration).toBe(d1SessionSchema());
 	});
 });

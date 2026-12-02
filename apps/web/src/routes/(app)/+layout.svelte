@@ -25,12 +25,24 @@
 
 	let { children } = $props();
 	let navigationOpen = $state(false);
+	let signOutFailed = $state(false);
 
 	afterNavigate(({ shallow, type }) => {
 		if (shallow && type === 'goto') return;
 
+		signOutFailed = false;
 		return (navigationOpen = false);
 	});
+
+	// Signing out can fail (offline, session storage unreachable): they are then still signed in.
+	async function signOut() {
+		signOutFailed = false;
+		try {
+			await logout();
+		} catch {
+			signOutFailed = true;
+		}
+	}
 
 	let path = $derived(page.url.pathname);
 	// Profiles, event details and tools use their own page heading.
@@ -129,7 +141,7 @@
 					onprofile={close}
 					onsignout={() => {
 						close();
-						void logout();
+						void signOut();
 					}}
 				/>
 			{:else}
@@ -183,6 +195,14 @@
 </div>
 <LoginModal />
 <CreateEventModal />
+{#if signOutFailed}
+	<p
+		role="alert"
+		class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
+	>
+		Could not sign out. Try again.
+	</p>
+{/if}
 
 <!-- The only owner of description/social tags; routes return pageDescription and ogImage. -->
 <svelte:head>

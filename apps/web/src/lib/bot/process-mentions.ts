@@ -55,7 +55,7 @@ export async function processBotMentions(env: Cloudflare.Env, db: D1Database): P
 
 		for (const mention of todo) {
 			try {
-				await handleMention(env, db, bot, mention);
+				await handleMention(db, bot, mention);
 			} catch (e) {
 				// Leave unrecorded so the next tick retries this mention.
 				console.error('[bot] failed to handle mention', mention.uri, e);
@@ -66,12 +66,7 @@ export async function processBotMentions(env: Cloudflare.Env, db: D1Database): P
 	}
 }
 
-async function handleMention(
-	env: Cloudflare.Env,
-	db: D1Database,
-	bot: BotHandle,
-	mention: Mention
-): Promise<void> {
+async function handleMention(db: D1Database, bot: BotHandle, mention: Mention): Promise<void> {
 	const serverClient = getServerClient(db);
 	const record = mention.record as BotPostRecord;
 	const authorDid = mention.author.did;
@@ -127,7 +122,7 @@ async function handleMention(
 	}
 
 	// 4. RSVP on the replier's behalf.
-	const result = await rsvpOnBehalf(env, serverClient, authorDid, event);
+	const result = await rsvpOnBehalf(serverClient, authorDid, event);
 
 	if (result === 'ok') {
 		await likePost(bot.client, bot.did, parent);

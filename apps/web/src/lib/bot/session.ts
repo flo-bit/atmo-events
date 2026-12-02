@@ -12,7 +12,8 @@ export type BotHandle = {
 
 const sessionKey = (identifier: string) => `bot:session:${identifier}`;
 
-/** Reuse the existing bot session without changing its KV key or account. */
+/** Reuse the existing bot session without changing its KV key or account. This is the bot's own
+ *  app-password session; people's OAuth sessions are in OAUTH_DB, behind the OAuth library. */
 export async function getBotHandle(env: Cloudflare.Env): Promise<BotHandle | null> {
 	const identifier = env.BOT_IDENTIFIER;
 	const password = env.BOT_APP_PASSWORD;
@@ -21,7 +22,7 @@ export async function getBotHandle(env: Cloudflare.Env): Promise<BotHandle | nul
 		return null;
 	}
 
-	const kv = env.OAUTH_SESSIONS;
+	const kv = env.BOT_SESSIONS;
 	const key = sessionKey(identifier);
 	const service = env.BOT_PDS_URL || DEFAULT_BOT_PDS;
 	const saved = await loadSession(kv, key);

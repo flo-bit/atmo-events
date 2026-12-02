@@ -4,6 +4,7 @@ import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
 import { refreshCitySnapshot } from '#lib/server/cities.js';
 import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
+import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
 import type { RequestHandler } from './$types';
 
 export const POST: RequestHandler = async ({ request }) => {
@@ -11,6 +12,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		return new Response('Unauthorized', { status: 401 });
 	}
 	const db = env.DB;
+	// The other jobs can outlast the minute this tick belongs to.
+	const startedAt = new Date();
 	try {
 		await processBotMentions(env, db);
 	} catch (error) {
@@ -50,6 +53,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		await refreshCitySnapshot(db);
 	} catch (e) {
 		console.error('[cron] refreshCitySnapshot failed:', e);
+	}
+	// Once a day: sessions nobody used for 400 days, and rows of logins that never finished.
+	try {
+		await pruneOAuthSessions(env.OAUTH_DB, startedAt);
+	} catch (e) {
+		console.error('[cron] pruneOAuthSessions failed:', e instanceof Error ? e.name : e);
 	}
 	return new Response('OK');
 };

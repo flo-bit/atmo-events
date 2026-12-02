@@ -5,8 +5,10 @@ const mocks = vi.hoisted(() => ({
 	processBotMentions: vi.fn(async () => {}),
 	syncEventStarterPacks: vi.fn(async () => {}),
 	refreshTopicCounts: vi.fn(async () => {}),
-	refreshCitySnapshot: vi.fn(async () => {})
+	refreshCitySnapshot: vi.fn(async () => {}),
+	pruneOAuthSessions: vi.fn(async () => null)
 }));
+vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
 vi.mock('#lib/contrail/index.js', () => ({ ensureInit: vi.fn(async () => mocks) }));
 vi.mock('#lib/bot/process-mentions.js', () => ({ processBotMentions: mocks.processBotMentions }));
 vi.mock('#lib/starter-packs/runtime.js', () => ({
@@ -17,8 +19,9 @@ vi.mock('#lib/server/cities.js', () => ({ refreshCitySnapshot: mocks.refreshCity
 import { env } from 'cloudflare:workers';
 import { POST } from './+server';
 const DB = {};
+const OAUTH_DB = {};
 function event(secret = 'secret') {
-	Object.assign(env, { DB, CRON_SECRET: 'secret' });
+	Object.assign(env, { DB, OAUTH_DB, CRON_SECRET: 'secret' });
 	return {
 		request: new Request('https://atmo.rsvp/api/cron', {
 			method: 'POST',
@@ -46,6 +49,17 @@ describe('scheduled ingestion', () => {
 		expect(mocks.syncEventStarterPacks).toHaveBeenCalledExactlyOnceWith(env, DB);
 		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(1);
 		expect(mocks.refreshCitySnapshot).toHaveBeenCalledExactlyOnceWith(DB);
+	});
+	it('offers the OAuth database for pruning with the time the tick started, and survives its failure', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const before = Date.now();
+		mocks.ingest.mockImplementationOnce(() => new Promise((done) => setTimeout(done, 20)));
+		mocks.pruneOAuthSessions.mockRejectedValueOnce(new Error('unavailable'));
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.pruneOAuthSessions).toHaveBeenCalledExactlyOnceWith(OAUTH_DB, expect.any(Date));
+		const at = (mocks.pruneOAuthSessions.mock.calls[0] as unknown[])[1] as Date;
+		expect(at.getTime()).toBeGreaterThanOrEqual(before);
+		expect(at.getTime()).toBeLessThan(before + 20);
 	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

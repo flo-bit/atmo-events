@@ -60,6 +60,21 @@ describe('sidebar account menu', () => {
 		await expect.element(trigger).toHaveFocus();
 	});
 
+	it('says so when signing out failed, and clears it on the next try', async () => {
+		mocks.logout.mockRejectedValueOnce(new Error('Logout failed'));
+		await render(Layout, { children });
+		const trigger = page.getByRole('button', { name: 'Account menu', exact: true });
+		await trigger.click();
+		await page.getByRole('menuitem', { name: 'Sign out' }).click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Could not sign out. Try again.');
+		await trigger.click();
+		await page.getByRole('menuitem', { name: 'Sign out' }).click();
+		expect(mocks.logout).toHaveBeenCalledTimes(2);
+		await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+	});
+
 	it('falls back to the DID when the profile is not loaded', async () => {
 		mocks.user.profile = null;
 		await render(Layout, { children });

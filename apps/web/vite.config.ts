@@ -43,8 +43,6 @@ export default defineConfig(({ mode }) => {
 		},
 		resolve: {
 			alias: {
-				// OAuth 0.4.1 supports Kit 3 but its bundle retains this Kit 2 import.
-				'$app/environment': '$app/env',
 				...(process.env.VITEST
 					? {
 							'cloudflare:workers': fileURLToPath(

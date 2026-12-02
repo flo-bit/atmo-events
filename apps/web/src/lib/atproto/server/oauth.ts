@@ -1,34 +1,12 @@
 import { env } from 'cloudflare:workers';
 import { dev } from '$app/env';
 import { PUBLIC_SIGNUP_PDS_URL } from '$app/env/public';
-import {
-	createAtprotoAuth,
-	type AtprotoAuth,
-	type RequestLock
-} from '@svelte-atproto/oauth/server';
-import { cloudflareKV } from '@svelte-atproto/oauth/server/stores/cloudflare';
+import { createAtprotoAuth, type AtprotoAuth } from '@svelte-atproto/oauth/server';
+import { cloudflareD1Sessions, cloudflareKV } from '@svelte-atproto/oauth/server/stores/cloudflare';
 import { ALLOW_SIGNUP, DEV_PORT, REDIRECT_PATH, scopes, signUpPDS } from '../settings';
 import { atprotoNetwork } from '../network';
 import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
-
-const pending = new Map<string, Promise<unknown>>();
-
-/** Serialize interactive and bot refreshes in this process, as the library's
- * default lock does. This is not a distributed lock across Workers. */
-export const oauthRequestLock: RequestLock = async (name, operation) => {
-	const previous = pending.get(name);
-	const current = (async () => {
-		if (previous) await previous.catch(() => {});
-		return operation();
-	})();
-	pending.set(name, current);
-	try {
-		return await current;
-	} finally {
-		if (pending.get(name) === current) pending.delete(name);
-	}
-};
 
 let auth: AtprotoAuth | undefined;
 
@@ -46,11 +24,15 @@ export function getAuth(): AtprotoAuth {
 		redirectPath: REDIRECT_PATH,
 		devPort: DEV_PORT,
 		network: atprotoNetwork(),
-		requestLock: oauthRequestLock,
-		// Pass bindings directly: the library's name-based adapter still reads
-		// event.platform, which was removed in SvelteKit 3. Preserve KV keys and
-		// the 10-minute state TTL; missing local bindings fall back to memory.
-		sessions: () => (env.OAUTH_SESSIONS ? cloudflareKV(env.OAUTH_SESSIONS) : undefined),
+		// Sessions live in a D1 database of their own, with the lock that guards token refresh
+		// across Workers; no requestLock of ours. By name, so `vite dev` creates the table in the
+		// local database on first use. Deployed, the table comes from migrations/oauth, and a
+		// missing binding or table fails every sign-in rather than falling back to memory.
+		// Everything that needs a session goes through this library: api.restoreSession(did) for
+		// an account other than the one making the request.
+		sessions: cloudflareD1Sessions('OAUTH_DB'),
+		// Callback state stays in KV: a stale read fails one sign-in and cannot damage a grant.
+		// A missing local binding falls back to memory.
 		states: () => (env.OAUTH_STATES ? cloudflareKV(env.OAUTH_STATES, { ttl: 600 }) : undefined)
 	}));
 }
