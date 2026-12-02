@@ -60,6 +60,9 @@ describe('a sign-in kept in the session database', () => {
 	});
 
 	it('survives a restart of atmo', async () => {
+		// Off atmo first: an open page's dev client reloads it when the server comes back, which
+		// cuts off a navigation made at that moment.
+		await page.goto('about:blank');
 		await restartAtmo(inject('restartUrl'));
 		expect(await hasStoredSession(who.did)).toBe(true);
 		expect(await signedInAt(page)).toBe(true);
