@@ -26,6 +26,11 @@ vi.mock('#lib/private-events/private-events.remote', () => ({
 	addGuest: vi.fn(),
 	removeGuest: vi.fn()
 }));
+// The host's invite links are made and revoked by command too.
+vi.mock('#lib/private-events/invites.remote', () => ({
+	createInviteLink: vi.fn(),
+	revokeInviteLink: vi.fn()
+}));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: vi.fn(),
 	createRecord: vi.fn(),
@@ -180,6 +185,23 @@ describe('a private event’s page, for its host', () => {
 		mocks.user.did = HOST;
 		render(EventPage, { data: hostView() } as never);
 		await expect.element(page.getByTestId('guest-list')).toBeVisible();
+	});
+
+	it('offers the host an invite link, and lists the ones that exist', async () => {
+		watchRequests();
+		mocks.user.did = HOST;
+		render(EventPage, {
+			data: { ...hostView(), inviteLinks: [{ id: 'aaaaaaaaaaaaaaaaaaaaaa', createdAt: 1 }] }
+		} as never);
+		await expect.element(page.getByRole('button', { name: 'Copy invite link' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Revoke' })).toBeVisible();
+	});
+
+	it('offers a guest no invite link', async () => {
+		watchRequests();
+		render(EventPage, { data: guestView() } as never);
+		await expect.element(page.getByTestId('private-note')).toBeVisible();
+		expect(page.getByRole('button', { name: 'Copy invite link' }).elements()).toHaveLength(0);
 	});
 
 	it("names each guest on the host's list, with their avatar and handle", async () => {

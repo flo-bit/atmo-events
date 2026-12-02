@@ -1,0 +1,180 @@
+<script lang="ts">
+	import { Button } from '@atmo-dev/kit';
+	import { EventView } from '@atmo-dev/kit/events';
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { user } from '#lib/atproto/auth.svelte.js';
+	import { createInAppAdapter, type EditorAdapter } from '#lib/components/editor/adapter.js';
+	import { holdPrivateEmbeds } from '../embeds';
+	import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '../ids';
+	import { answerInvite, openInvite } from '../invites.remote';
+	import type { PrivateEventAccess } from '../permissions-asked';
+	import { GUEST_SCOPES } from '../scopes';
+	import type { InviteProblem, InviteView } from '../server/invites';
+	import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
+
+	// What an invite link shows: the event, without its guest list, and a way to answer, which is
+	// what puts someone on that list.
+	let {
+		id,
+		access,
+		spacesServer
+	}: {
+		id: string;
+		/** For someone signed in: whether they were just asked for private events. */
+		access: PrivateEventAccess | null;
+		spacesServer: { url: string; host: string } | null;
+	} = $props();
+	holdPrivateEmbeds();
+
+	type Problem = InviteProblem | 'no-fragment';
+	let view: InviteView | { state: 'opening' | Problem } = $state({ state: 'opening' });
+	/** The address's fragment. It never goes into an address again: only into a POST's body. */
+	let secret: string | null = null;
+
+	/** To the event's own page, at the address the server made for it (`privateEventPath`). */
+	function toEvent(href: string) {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve
+		return goto(href, { replaceState: true, refreshAll: true });
+	}
+
+	async function open() {
+		view = { state: 'opening' };
+		let found: InviteView;
+		try {
+			found = await openInvite({ id, secret });
+		} catch {
+			view = { state: 'unavailable' };
+			return;
+		}
+		if (found.state === 'member') {
+			await toEvent(found.href);
+			return;
+		}
+		// Without the fragment only this browser's own recent visit opens it.
+		view = found.state === 'invalid' && secret === null ? { state: 'no-fragment' } : found;
+	}
+
+	onMount(() => {
+		secret = location.hash.length > 1 ? location.hash.slice(1) : null;
+		void open();
+	});
+
+	let viewer = $derived({
+		isLoggedIn: user.isLoggedIn,
+		canPostToBluesky: false,
+		did: user.did ?? null,
+		handle: user.profile?.handle,
+		displayName: user.profile?.displayName,
+		avatar: user.profile?.avatar
+	});
+
+	function nothingElse(): never {
+		throw new Error('an invite link writes only an RSVP');
+	}
+
+	/** The view's RSVP goes to the server with the link, which adds them and saves it. */
+	let adapter: EditorAdapter = $derived({
+		...createInAppAdapter({ viewer }),
+		linkedRecords: undefined,
+		features: { delete: false, recurring: false, images: false, visibility: false },
+		async putRecord({ collection, record }) {
+			if (collection !== RSVP_COLLECTION) nothingElse();
+			const status = String(record.status).split('#')[1] as RsvpStatus;
+			if (!RSVP_STATUSES.includes(status)) throw new Error(`unknown RSVP ${record.status}`);
+			const subject = record.subject as { cid?: unknown } | undefined;
+			const cid = typeof subject?.cid === 'string' ? subject.cid : null;
+			const answer = await answerInvite({ id, secret, status, cid });
+			// On the list now, answered or not: the event's own page is theirs from here.
+			if (answer.state === 'answered' || answer.state === 'not-saved') {
+				await toEvent(answer.href);
+				return { uri: '' };
+			}
+			// Trying again helps with these two, and the view says so.
+			if (answer.state === 'unavailable' || answer.state === 'busy') {
+				throw new Error(answer.state);
+			}
+			if (answer.state === 'signed-out' || answer.state === 'no-grant') {
+				location.reload();
+			} else {
+				view = { state: answer.state };
+			}
+			throw new Error(answer.state);
+		},
+		deleteRecord: nothingElse,
+		createRecord: nothingElse,
+		uploadBlob: nothingElse,
+		onSaved() {},
+		// Never the index: it would publish who is going.
+		async notifyUpdate() {}
+	});
+
+	const PROBLEMS: Record<Problem, string> = {
+		invalid: "This invite link doesn't work. Ask the host for a new one.",
+		'no-fragment': 'Open the invite link you were sent again.',
+		'host-away': 'The host needs to sign in to atmo again before this link works. Let them know.',
+		unavailable: "This couldn't be loaded just now. Try again shortly.",
+		busy: 'Too many tries. Wait a minute, then try again.',
+		gone: "This event isn't available anymore."
+	};
+	const RETRY: readonly string[] = ['unavailable', 'busy'];
+</script>
+
+<svelte:head>
+	<meta name="robots" content="noindex, nofollow" />
+	<meta name="referrer" content="no-referrer" />
+</svelte:head>
+
+{#if view.state === 'event'}
+	{@const granted = view.granted}
+	<EventView
+		data={{
+			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,
+			description: view.description,
+			actorDid: view.actorDid,
+			rkey: view.rkey,
+			hostProfile: view.hostProfile,
+			// Never the guest list: it names other people.
+			attendees: { going: [], interested: [], goingCount: 0, interestedCount: 0 },
+			viewerRsvpStatus: null,
+			viewerRsvpRkey: null,
+			loggedIn: user.isLoggedIn
+		}}
+		{adapter}
+		{viewer}
+		pageUrl={new URL(page.url.origin + page.url.pathname)}
+		share={false}
+	>
+		{#snippet extraActions()}
+			{#if granted === false && access && user.did}
+				<PrivateEventAccessNotice
+					{access}
+					did={user.did}
+					scopes={GUEST_SCOPES}
+					purpose="Private events are kept on the host’s server. atmo needs your permission to open them for you and save your answer in your own account."
+					label="Allow atmo to open private events"
+					{spacesServer}
+				/>
+			{:else}
+				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="invite-note">
+					Private event. Answering adds you to its guest list.
+				</p>
+			{/if}
+		{/snippet}
+	</EventView>
+{:else if view.state !== 'member'}
+	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
+		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Invitation</h1>
+		{#if view.state === 'opening'}
+			<p class="text-base-600 dark:text-base-400 mt-2" role="status">Opening…</p>
+		{:else}
+			<p class="text-base-600 dark:text-base-400 mt-2" role="status" data-invite={view.state}>
+				{PROBLEMS[view.state]}
+			</p>
+			{#if RETRY.includes(view.state)}
+				<Button class="mt-4" variant="secondary" onclick={open}>Try again</Button>
+			{/if}
+		{/if}
+	</div>
+{/if}

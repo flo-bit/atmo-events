@@ -62,7 +62,12 @@
 				</p>
 			{/if}
 			{#if data.guests}
-				<GuestList rkey={data.rkey} guests={data.guests} capped={data.guestsCapped} />
+				<GuestList
+					rkey={data.rkey}
+					guests={data.guests}
+					capped={data.guestsCapped}
+					inviteLinks={data.inviteLinks}
+				/>
 			{:else}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
 					Private event. Only people the host added can see it.

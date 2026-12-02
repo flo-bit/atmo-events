@@ -127,7 +127,7 @@
 	<ul class="text-base-700 dark:text-base-300 mt-2 list-disc space-y-1.5 pl-5 text-sm">
 		<li>Private events are in beta. Use them at your own risk.</li>
 		<li>A private event can't be made public later.</li>
-		<li>Only people you invite by handle can see it.</li>
+		<li>Only people you invite, by link or by handle, can see it.</li>
 	</ul>
 	{#if data.hostAccess}
 		<div class="mt-4">

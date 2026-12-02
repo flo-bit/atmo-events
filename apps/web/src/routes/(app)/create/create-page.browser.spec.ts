@@ -149,7 +149,7 @@ describe('choosing who can see it on /create', () => {
 		for (const line of [
 			'Private events are in beta. Use them at your own risk.',
 			"A private event can't be made public later.",
-			'Only people you invite by handle can see it.'
+			'Only people you invite, by link or by handle, can see it.'
 		]) {
 			await expect.element(dialog().getByText(line, { exact: true })).toBeVisible();
 		}
