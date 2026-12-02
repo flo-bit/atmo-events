@@ -70,7 +70,7 @@
 				/>
 			{:else}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
-					Private event. Only people the host added can see it.
+					Private event. Only invited people can see it.
 					{#if !answered && !data.answersUnread}Answer to let the host know you saw it.{/if}
 				</p>
 			{/if}

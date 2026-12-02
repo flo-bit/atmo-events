@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { Button } from '@atmo-dev/kit';
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
-	import { askedReturnTo, type PrivateEventAccess } from '../permissions-asked';
+	import {
+		askedReturnTo,
+		forgetAsked,
+		rememberAsked,
+		type PrivateEventAccess
+	} from '../permissions-asked';
 
 	let {
 		access,
@@ -10,6 +15,7 @@
 		purpose,
 		label,
 		returnTo,
+		remember = 'address',
 		spacesServer = null
 	}: {
 		access: PrivateEventAccess;
@@ -21,6 +27,9 @@
 		label: string;
 		/** Where to come back to, when it isn't this address. */
 		returnTo?: string;
+		/** Where "they asked" is kept for the page they come back to. `tab` keeps the person's DID
+		 *  out of the address, and comes back to this page's path alone. */
+		remember?: 'address' | 'tab';
 		spacesServer?: { url: string; host: string } | null;
 	} = $props();
 
@@ -31,9 +40,15 @@
 		busy = true;
 		failure = null;
 		try {
-			const back = returnTo ?? location.pathname + location.search;
-			await requestPermissions([...scopes], { returnTo: askedReturnTo(back, did) });
+			if (remember === 'tab') {
+				rememberAsked(location.pathname, did);
+				await requestPermissions([...scopes], { returnTo: location.pathname });
+			} else {
+				const back = returnTo ?? location.pathname + location.search;
+				await requestPermissions([...scopes], { returnTo: askedReturnTo(back, did) });
+			}
 		} catch {
+			if (remember === 'tab') forgetAsked();
 			failure = 'That did not work. Try again.';
 		} finally {
 			busy = false;

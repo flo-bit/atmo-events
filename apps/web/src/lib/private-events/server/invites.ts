@@ -17,9 +17,9 @@ import { callerSession, type CallerSession } from './caller';
 import {
 	flatEvent,
 	namePeople,
+	ownPrivateSpace,
 	PrivateEventRefused,
 	putPrivateRsvp,
-	readPrivateEvent,
 	readPrivateEventForEdit
 } from './events';
 import { admitGuest, InviteHostError, readInvitedEvent, type HostFailure } from './invite-host';
@@ -90,6 +90,9 @@ export async function createInviteLink(
 		throw new PrivateEventRefused('unchecked');
 	});
 	if (!event) throw new PrivateEventRefused('no-event');
+	// As before any change to its list: a link lets people onto the whole space, so the space must
+	// be a single private event's own.
+	await ownPrivateSpace(caller, rkey, 'no-event');
 
 	const ends = Date.parse(event.endsAt ?? '');
 	const until = Number.isFinite(ends) ? ends : Date.parse(event.startsAt) + ASSUMED_LENGTH_MS;
@@ -170,31 +173,35 @@ export interface InvitedEvent {
 
 export type InviteView =
 	| { state: InviteProblem }
-	/** Already on the list: their own page of the event is the place to be. */
-	| { state: 'member'; href: string }
+	/** The host themselves: their own page of the event is the place to be. */
+	| { state: 'host'; href: string }
 	| InvitedEvent;
 
 export type InviteAnswer =
 	| { state: InviteProblem | 'signed-out' | 'no-grant' }
-	/** On the list now, but the answer was not saved; answering again is safe. */
-	| { state: 'not-saved'; message: string; href: string }
+	/** On the list now, but the answer was not saved: the event's own page takes it from here. */
+	| { state: 'not-saved'; href: string }
 	| { state: 'answered'; href: string };
 
 const PENDING_COOKIE = dev ? 'invite_pending' : '__Host-invite_pending';
+/** The same when it is set and when it is deleted. */
+const PENDING_COOKIE_FLAGS = { path: '/', httpOnly: true, secure: !dev, sameSite: 'lax' } as const;
 
-/** Both limits, the link's first. Outside development a missing limiter refuses, since a link's
- *  use reaches for the host's session. Keys are never logged. */
+/** Both limits, the person's first: someone over their own limit never counts against a link's,
+ *  so one client cannot use up a link for everyone else. Outside development a missing limiter
+ *  refuses, since a link's use reaches for the host's session. Keys are never logged. */
 async function withinLimits(id: string, person: string): Promise<'ok' | 'busy' | 'unavailable'> {
 	const limits: [RateLimit | undefined, string][] = [
-		[env.INVITE_LINK_RATE_LIMITER, `link:${id}`],
-		[env.INVITE_PERSON_RATE_LIMITER, person]
+		[env.INVITE_PERSON_RATE_LIMITER, person],
+		[env.INVITE_LINK_RATE_LIMITER, `link:${id}`]
 	];
+	// Both must be there before either counts anything.
+	if (!dev && limits.some(([limiter]) => !limiter)) {
+		console.error('[invites] a rate limiter is not bound');
+		return 'unavailable';
+	}
 	for (const [limiter, key] of limits) {
-		if (!limiter) {
-			if (dev) continue;
-			console.error('[invites] a rate limiter is not bound');
-			return 'unavailable';
-		}
+		if (!limiter) continue;
 		try {
 			if (!(await limiter.limit({ key })).success) return 'busy';
 		} catch (e) {
@@ -229,10 +236,7 @@ async function prove(
 			// HttpOnly, and never in an address: the fragment does not survive a sign-in.
 			const token = await pendingToken(invite, env.COOKIE_SECRET);
 			request.cookies.set(PENDING_COOKIE, `${id}.${token}`, {
-				path: '/',
-				httpOnly: true,
-				secure: !dev,
-				sameSite: 'lax',
+				...PENDING_COOKIE_FLAGS,
 				maxAge: PENDING_MAX_AGE_SECONDS
 			});
 		}
@@ -269,18 +273,10 @@ async function eventPath(address: EventAddress): Promise<string> {
 	return privateEventPath((await verifiedHandle(address.host)) ?? address.host, address.rkey);
 }
 
-/** Whether the event is already there for them, by their own access. A failure counts as no. */
-async function isOnTheList(caller: CallerSession, address: EventAddress): Promise<boolean> {
-	if (caller.did === address.host) return true;
-	if (!holdsGuestGrant(caller.scope)) return false;
-	return readPrivateEvent(caller, address).then(
-		(event) => event !== null,
-		() => false
-	);
-}
-
 /** What a link shows: the event, read with the host's session, and never who else is invited or
- *  has answered. Opening a link changes nothing anywhere: only an answer adds someone. */
+ *  has answered. Opening a link changes nothing anywhere: only an answer adds someone. And it
+ *  never uses the visitor's own session: a read with their access would show the host's server
+ *  who they are, when all they did was open a link. So someone already on the list sees this too. */
 export async function openInvite(
 	request: InviteRequest,
 	input: { id: string; secret: string | null }
@@ -289,9 +285,7 @@ export async function openInvite(
 	if ('state' in proof) return proof;
 	const { invite, caller } = proof;
 	const address = singleEvent(invite.hostDid, invite.eventKey);
-	if (caller && (await isOnTheList(caller, address))) {
-		return { state: 'member', href: await eventPath(address) };
-	}
+	if (caller?.did === address.host) return { state: 'host', href: await eventPath(address) };
 
 	let record;
 	try {
@@ -347,18 +341,16 @@ export async function answerInvite(
 		throw e;
 	}
 
+	// On the list from here on, so the event's own page is theirs and the pending invitation is done.
+	request.cookies.delete(PENDING_COOKIE, PENDING_COOKIE_FLAGS);
 	const href = await eventPath(address);
 	try {
 		await putPrivateRsvp(caller, address, { status: input.status, cid: input.cid });
 	} catch (e) {
-		if (e instanceof PrivateEventRefused) return { state: 'not-saved', message: e.message, href };
-		console.error(`[invites] answer not saved: ${errorKind(e)}`);
-		return {
-			state: 'not-saved',
-			message: new PrivateEventRefused('unchecked').message,
-			href
-		};
+		if (!(e instanceof PrivateEventRefused)) {
+			console.error(`[invites] answer not saved: ${errorKind(e)}`);
+		}
+		return { state: 'not-saved', href };
 	}
-	request.cookies.delete(PENDING_COOKIE, { path: '/' });
 	return { state: 'answered', href };
 }

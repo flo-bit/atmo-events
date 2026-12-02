@@ -10,22 +10,30 @@ own session can add a member. So atmo acts with the host's stored session when s
   The secret is in the fragment, so it reaches no server log, referrer or link preview. Only a
   SHA-256 verifier of it is stored, and the host sees the link once, when it is made. Links are
   reusable and have no use limit; a host has at most 10 working ones per event.
-- **Before making one**, `getGrantInfo` says whether the host's stored grant can be expected to
+- **Before making one**, the space is checked as before any change to its guest list: it must be
+  a single private event's own (a member space that nobody else can read and that does not publish
+  its members). Then `getGrantInfo` says whether the host's stored grant can be expected to
   last until the event ends (a day past its start when it has no end). If not, the host is asked to
   sign in again first. This is an estimate: it assumes the reference server's limits and that the
   grant keeps being used, and the host can sign out or revoke access at any time.
 - **Opening a link** is a POST from the page's script with the secret; the GET of the page looks
   nothing up. The server checks the verifier, restores the host's session, reads the event record
   from the host's own repo and returns the event. Never the guest list, and not the event's
-  pictures, which are served to people on the list only.
+  pictures, which are served to people on the list only. The visitor's own session is never used
+  to open a link, also when they are signed in: a read with their access would tell the host's
+  server who opened it. So a guest who opens a link again sees the same preview; only the host is
+  sent on to their event.
 - **Signing in** loses the fragment. A proven secret leaves a pending invitation in an HttpOnly
   cookie for 30 minutes: a MAC, under `COOKIE_SECRET`, over the link's id, an expiry and the stored
   verifier. It holds no secret, opens that one link only and stops with it. Nothing about the link
-  goes into `returnTo` beyond the page's own path.
+  goes into `returnTo` beyond the page's own path, and nothing about the person: that someone was
+  just asked for the private events permission is kept in the tab's `sessionStorage`, not in the
+  address as on an event's own page.
 - **Answering** re-checks the link, adds the signed-in person with the host's session
   (`putMembers`, read and write), then writes the RSVP with the person's own session into their
-  own repo. Each step can be tried again. Any answer makes them a member. After that the event's
-  own page is theirs, as for any guest.
+  own repo. Any answer makes them a member. After that the event's own page is theirs, as for any
+  guest. If they were added and the RSVP then failed, the page says so and points them at the
+  event's page to answer there.
 - **Revoking** stops a link for new people. People already added stay; "Remove" on the guest list
   removes them. Someone removed can come back through a link that still works. Cancelling an event
   revokes its links.
@@ -35,11 +43,12 @@ own session can add a member. So atmo acts with the host's stored session when s
 ## What the host's session is used for
 
 Two things, both in `src/lib/private-events/server/invite-host.ts`, and nowhere else: read the
-link's one event record, and add the request's own signed-in DID to the link's one space. The
+link's one event record, and add the request's own signed-in DID to the link's one space, after
+reading that space's policy to see it is still a single private event's. The
 account and the space come from the link's row, which only a proven secret (or pending invitation)
-selects; nothing in a request names a DID, a space or a member. Both limits (`INVITE_LINK_RATE_LIMITER`
-per link, `INVITE_PERSON_RATE_LIMITER` per account, or per address when signed out) are checked
-before the link is looked up, and outside development a missing limiter refuses.
+selects; nothing in a request names a DID, a space or a member. Both limits are checked before the link is looked up: first `INVITE_PERSON_RATE_LIMITER` (per
+account, or per address when signed out), then `INVITE_LINK_RATE_LIMITER` (per link), so someone
+over their own limit uses up none of a link's. Outside development a missing limiter refuses.
 
 ## The database
 

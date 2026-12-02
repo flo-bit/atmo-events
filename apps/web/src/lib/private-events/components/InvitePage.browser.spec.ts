@@ -70,8 +70,7 @@ function signIn() {
 	});
 }
 
-const show = (access: 'ask' | 'refused' | null = null) =>
-	render(InvitePage, { id: ID, access, spacesServer: null });
+const show = () => render(InvitePage, { id: ID, spacesServer: null });
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -79,6 +78,7 @@ beforeEach(() => {
 	Object.assign(mocks.user, { isLoggedIn: false, did: null, profile: null });
 	vi.stubGlobal('fetch', async () => Response.json([]));
 	history.replaceState(null, '', `#${SECRET}`);
+	sessionStorage.clear();
 	mocks.open.mockResolvedValue(invited());
 });
 afterEach(() => {
@@ -144,18 +144,28 @@ describe('an invite link’s page', () => {
 		await expect.poll(() => navigations).toEqual([HREF]);
 	});
 
-	it('goes to the event’s page too when they were added but the answer was not saved', async () => {
+	it('says plainly when they were added but the answer was not saved, and celebrates nothing', async () => {
 		signIn();
 		mocks.open.mockResolvedValue(invited(true));
-		mocks.answer.mockResolvedValue({ state: 'not-saved', message: 'no', href: HREF });
+		mocks.answer.mockResolvedValue({ state: 'not-saved', href: HREF });
 		show();
 		await page.getByRole('button', { name: 'Interested', exact: true }).click();
-		await expect.poll(() => navigations).toEqual([HREF]);
+		await expect
+			.poll(() => textOf(page.getByRole('alert')))
+			.toContain(
+				"You're on the guest list now, but your answer wasn't saved. Answer on the event's page."
+			);
+		await expect
+			.element(page.getByRole('link', { name: 'Open the event' }))
+			.toHaveAttribute('href', HREF);
+		// No answer is shown as given, and they are not moved on as if it had worked.
+		expect(page.getByText("You're Interested").elements()).toHaveLength(0);
+		expect(navigations).toEqual([]);
 	});
 
-	it('sends someone already on the list straight to the event', async () => {
+	it('sends the host straight to their event', async () => {
 		signIn();
-		mocks.open.mockResolvedValue({ state: 'member', href: HREF });
+		mocks.open.mockResolvedValue({ state: 'host', href: HREF });
 		show();
 		await expect.poll(() => navigations).toEqual([HREF]);
 	});
@@ -243,7 +253,7 @@ describe('an invite link’s page', () => {
 	it('asks a signed-in guest without the permission for it, in place of the answer buttons', async () => {
 		signIn();
 		mocks.open.mockResolvedValue(invited(false));
-		show('ask');
+		show();
 		await expect.element(page.getByRole('heading', { name: 'Secret dinner' })).toBeVisible();
 		await expect
 			.element(page.getByRole('button', { name: 'Allow atmo to open private events' }))
@@ -251,13 +261,56 @@ describe('an invite link’s page', () => {
 		expect(page.getByRole('button', { name: 'Going', exact: true }).elements()).toHaveLength(0);
 	});
 
-	it('tells a guest whose server did not grant private events so, after they asked', async () => {
+	it('asks for the permission with no one named in the address it comes back to', async () => {
 		signIn();
 		mocks.open.mockResolvedValue(invited(false));
-		show('refused');
+		show();
+		await page.getByRole('button', { name: 'Allow atmo to open private events' }).click();
+		await expect.poll(() => mocks.ask).toHaveBeenCalledOnce();
+		const [, options] = mocks.ask.mock.calls[0];
+		expect(options).toEqual({ returnTo: location.pathname });
+		expect(JSON.stringify(options)).not.toContain(GUEST);
+		// That they asked is kept in the tab.
+		expect(JSON.parse(sessionStorage.getItem('atmo:asked-private-events') ?? 'null')).toMatchObject(
+			{
+				path: location.pathname,
+				did: GUEST
+			}
+		);
+	});
+
+	it('tells a guest whose server did not grant private events so, after they asked, once', async () => {
+		signIn();
+		sessionStorage.setItem(
+			'atmo:asked-private-events',
+			JSON.stringify({ path: location.pathname, did: GUEST, at: Date.now() })
+		);
+		mocks.open.mockResolvedValue(invited(false));
+		show();
 		await expect
 			.poll(() => textOf(page.getByTestId('grant-notice')))
 			.toContain("Your server didn't give atmo permission for private events.");
 		expect(page.getByRole('button', { name: 'Going', exact: true }).elements()).toHaveLength(0);
+		expect(sessionStorage.getItem('atmo:asked-private-events')).toBeNull();
+	});
+
+	it('offers the ask to someone else who signs in on the tab that asked', async () => {
+		signIn();
+		sessionStorage.setItem(
+			'atmo:asked-private-events',
+			JSON.stringify({ path: location.pathname, did: 'did:plc:someoneelse', at: Date.now() })
+		);
+		mocks.open.mockResolvedValue(invited(false));
+		show();
+		await expect
+			.element(page.getByRole('button', { name: 'Allow atmo to open private events' }))
+			.toBeVisible();
+	});
+
+	it('offers no calendar entry that would point at the link', async () => {
+		show();
+		await expect.element(page.getByRole('heading', { name: 'Secret dinner' })).toBeVisible();
+		// The kit has no way to hide the button; the address it is given is the event's own page.
+		expect(document.body.innerHTML).not.toContain(`/invite/${ID}`);
 	});
 });

@@ -17,8 +17,9 @@
 
 	const NOTICES = {
 		// An estimate: how long a sign-in lasts is their server's to decide.
-		'sign-in': 'Sign in again first, so the link lasts until the event ends.',
-		'too-far': 'This event is too far off for a link to last. Make one closer to the date.',
+		'sign-in': 'Sign in again first, so the link is likely to last until the event ends.',
+		'too-far':
+			'This event is probably too far off for a link to last. Make one closer to the date.',
 		'too-many': 'Revoke a link before making another.'
 	} as const;
 
@@ -33,6 +34,7 @@
 		signInAgain = false;
 		copied = false;
 		try {
+			const isNew = !made;
 			if (!made) {
 				const answer = await createInviteLink({ rkey });
 				if (answer.state !== 'made') {
@@ -41,13 +43,14 @@
 					return;
 				}
 				made = answer.url;
-				await invalidateAll();
 			}
-			// A browser may refuse the clipboard; the link is shown either way.
+			// Before the page is read again: a browser lets a click copy only for a short while. It
+			// may refuse the clipboard anyway; the link is shown either way.
 			await navigator.clipboard.writeText(made).then(
 				() => (copied = true),
 				() => {}
 			);
+			if (isNew) await invalidateAll();
 		} catch (e) {
 			notice = refusal(e);
 		} finally {
@@ -75,7 +78,13 @@
 
 <div data-testid="invite-links">
 	<Button class="mt-2 w-full" size="sm" variant="secondary" disabled={busy} onclick={copy}>
-		{copied ? 'Link copied' : 'Copy invite link'}
+		<!-- A link's secret is kept nowhere, so one made earlier can't be copied again: with links
+		     already there and none made on this visit, the button makes another, and says so. -->
+		{copied
+			? 'Link copied'
+			: !made && links && links.length > 0
+				? 'New invite link'
+				: 'Copy invite link'}
 	</Button>
 	{#if made}
 		<Input

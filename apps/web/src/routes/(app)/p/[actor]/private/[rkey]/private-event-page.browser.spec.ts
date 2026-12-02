@@ -193,7 +193,7 @@ describe('a private event’s page, for its host', () => {
 		render(EventPage, {
 			data: { ...hostView(), inviteLinks: [{ id: 'aaaaaaaaaaaaaaaaaaaaaa', createdAt: 1 }] }
 		} as never);
-		await expect.element(page.getByRole('button', { name: 'Copy invite link' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'New invite link' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Revoke' })).toBeVisible();
 	});
 
@@ -201,7 +201,7 @@ describe('a private event’s page, for its host', () => {
 		watchRequests();
 		render(EventPage, { data: guestView() } as never);
 		await expect.element(page.getByTestId('private-note')).toBeVisible();
-		expect(page.getByRole('button', { name: 'Copy invite link' }).elements()).toHaveLength(0);
+		expect(page.getByRole('button', { name: /invite link/i }).elements()).toHaveLength(0);
 	});
 
 	it("names each guest on the host's list, with their avatar and handle", async () => {

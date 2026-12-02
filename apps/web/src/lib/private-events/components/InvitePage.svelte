@@ -7,29 +7,25 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter, type EditorAdapter } from '#lib/components/editor/adapter.js';
 	import { holdPrivateEmbeds } from '../embeds';
-	import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '../ids';
+	import { privateEventPath, RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '../ids';
 	import { answerInvite, openInvite } from '../invites.remote';
-	import type { PrivateEventAccess } from '../permissions-asked';
+	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
 	import type { InviteProblem, InviteView } from '../server/invites';
 	import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
 
 	// What an invite link shows: the event, without its guest list, and a way to answer, which is
 	// what puts someone on that list.
-	let {
-		id,
-		access,
-		spacesServer
-	}: {
-		id: string;
-		/** For someone signed in: whether they were just asked for private events. */
-		access: PrivateEventAccess | null;
-		spacesServer: { url: string; host: string } | null;
-	} = $props();
+	let { id, spacesServer }: { id: string; spacesServer: { url: string; host: string } | null } =
+		$props();
 	holdPrivateEmbeds();
 
 	type Problem = InviteProblem | 'no-fragment';
-	let view: InviteView | { state: 'opening' | Problem } = $state({ state: 'opening' });
+	let view: InviteView | { state: 'opening' | Problem } | { state: 'not-saved'; href: string } =
+		$state({ state: 'opening' });
+	/** For someone signed in: whether they were just asked for private events, from this page. Kept
+	 *  in the tab, never in the address, where it would sit beside the link's id. */
+	let access: PrivateEventAccess = $state('ask');
 	/** The address's fragment. It never goes into an address again: only into a POST's body. */
 	let secret: string | null = null;
 
@@ -48,7 +44,7 @@
 			view = { state: 'unavailable' };
 			return;
 		}
-		if (found.state === 'member') {
+		if (found.state === 'host') {
 			await toEvent(found.href);
 			return;
 		}
@@ -58,6 +54,7 @@
 
 	onMount(() => {
 		secret = location.hash.length > 1 ? location.hash.slice(1) : null;
+		if (user.did) access = takeAsked(location.pathname, user.did);
 		void open();
 	});
 
@@ -86,10 +83,15 @@
 			const subject = record.subject as { cid?: unknown } | undefined;
 			const cid = typeof subject?.cid === 'string' ? subject.cid : null;
 			const answer = await answerInvite({ id, secret, status, cid });
-			// On the list now, answered or not: the event's own page is theirs from here.
-			if (answer.state === 'answered' || answer.state === 'not-saved') {
+			// On the list now: the event's own page is theirs from here.
+			if (answer.state === 'answered') {
 				await toEvent(answer.href);
 				return { uri: '' };
+			}
+			// Added, but not answered. Thrown, so the view never shows an answer that was not saved.
+			if (answer.state === 'not-saved') {
+				view = answer;
+				throw new Error(answer.state);
 			}
 			// Trying again helps with these two, and the view says so.
 			if (answer.state === 'unavailable' || answer.state === 'busy') {
@@ -143,17 +145,21 @@
 		}}
 		{adapter}
 		{viewer}
-		pageUrl={new URL(page.url.origin + page.url.pathname)}
+		pageUrl={new URL(
+			privateEventPath(view.hostProfile.handle ?? view.actorDid, view.rkey),
+			page.url.origin
+		)}
 		share={false}
 	>
 		{#snippet extraActions()}
-			{#if granted === false && access && user.did}
+			{#if granted === false && user.did}
 				<PrivateEventAccessNotice
 					{access}
 					did={user.did}
 					scopes={GUEST_SCOPES}
 					purpose="Private events are kept on the host’s server. atmo needs your permission to open them for you and save your answer in your own account."
 					label="Allow atmo to open private events"
+					remember="tab"
 					{spacesServer}
 				/>
 			{:else}
@@ -163,11 +169,18 @@
 			{/if}
 		{/snippet}
 	</EventView>
-{:else if view.state !== 'member'}
+{:else if view.state !== 'host'}
 	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
 		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Invitation</h1>
 		{#if view.state === 'opening'}
 			<p class="text-base-600 dark:text-base-400 mt-2" role="status">Opening…</p>
+		{:else if view.state === 'not-saved'}
+			<p class="text-base-600 dark:text-base-400 mt-2" role="alert" data-invite="not-saved">
+				You're on the guest list now, but your answer wasn't saved. Answer on the event's page.
+			</p>
+			<!-- The address the server made for the event's own page (`privateEventPath`). -->
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+			<Button class="mt-4" href={view.href}>Open the event</Button>
 		{:else}
 			<p class="text-base-600 dark:text-base-400 mt-2" role="status" data-invite={view.state}>
 				{PROBLEMS[view.state]}

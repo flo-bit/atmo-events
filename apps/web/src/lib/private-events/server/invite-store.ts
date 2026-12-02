@@ -196,21 +196,28 @@ export async function createInvite(
 	input: { hostDid: string; eventKey: string },
 	now = Date.now()
 ): Promise<{ id: string; secret: string; createdAt: number }> {
-	const active = await db
-		.prepare(
-			'SELECT COUNT(*) AS count FROM invite_links WHERE host_did = ? AND event_key = ? AND revoked_at IS NULL'
-		)
-		.bind(input.hostDid, input.eventKey)
-		.first<{ count: number }>();
-	if (Number(active?.count ?? 0) >= MAX_ACTIVE_LINKS) throw new TooManyInviteLinks();
 	const id = random(16);
 	const secret = random(32);
-	await db
+	// One statement, so two requests at once cannot both take the last place.
+	const inserted = await db
 		.prepare(
-			'INSERT INTO invite_links (id, verifier, host_did, event_key, created_at) VALUES (?, ?, ?, ?, ?)'
+			`INSERT INTO invite_links (id, verifier, host_did, event_key, created_at)
+			 SELECT ?, ?, ?, ?, ?
+			 WHERE (SELECT COUNT(*) FROM invite_links
+			        WHERE host_did = ? AND event_key = ? AND revoked_at IS NULL) < ?`
 		)
-		.bind(id, base64url(await verifierBytes(id, secret)), input.hostDid, input.eventKey, now)
+		.bind(
+			id,
+			base64url(await verifierBytes(id, secret)),
+			input.hostDid,
+			input.eventKey,
+			now,
+			input.hostDid,
+			input.eventKey,
+			MAX_ACTIVE_LINKS
+		)
 		.run();
+	if (inserted.meta.changes === 0) throw new TooManyInviteLinks();
 	return { id, secret, createdAt: now };
 }
 

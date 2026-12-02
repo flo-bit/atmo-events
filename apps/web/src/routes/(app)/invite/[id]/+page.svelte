@@ -5,4 +5,7 @@
 	let { data } = $props();
 </script>
 
-<InvitePage id={page.params.id ?? ''} access={data.access} spacesServer={data.spacesServer} />
+<!-- Another link is another page: it reads its own fragment and opens anew. -->
+{#key page.params.id}
+	<InvitePage id={page.params.id ?? ''} spacesServer={data.spacesServer} />
+{/key}

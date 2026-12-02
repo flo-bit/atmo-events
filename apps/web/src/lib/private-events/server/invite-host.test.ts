@@ -49,6 +49,20 @@ async function link(): Promise<VerifiedInvite> {
 	return (await verifyInvite(db, made.id, made.secret))!;
 }
 
+const PRIVATE = { $type: 'com.atproto.memberspace.policy', publishPolicy: true };
+const GET_SPACE = '/xrpc/com.atproto.space.getSpace';
+const PUT_MEMBERS = '/xrpc/com.atproto.memberspace.putMembers';
+
+/** A host's server where the space is a single private event's, unless told otherwise. */
+const byMethod =
+	(policy: Record<string, unknown> | undefined = PRIVATE) =>
+	(one: Sent) =>
+		one.pathname === GET_SPACE
+			? Response.json({ space: SPACE, policy })
+			: one.pathname === PUT_MEMBERS
+				? Response.json({})
+				: Response.json({ uri: URI, cid: 'bafyevent', value: RECORD });
+
 const refuse = (status: number, error?: string) => () =>
 	Response.json(error ? { error, message: `about ${GUEST} in ${SPACE}` } : {}, { status });
 
@@ -56,7 +70,7 @@ let logged: { mock: { calls: unknown[][] } };
 beforeEach(() => {
 	vi.resetAllMocks();
 	sent = [];
-	answer = () => Response.json({ uri: URI, cid: 'bafyevent', value: RECORD });
+	answer = byMethod();
 	mocks.restoreSession.mockResolvedValue({ did: HOST, session: hostSession, client: {} });
 	mocks.getGrantInfo.mockResolvedValue({ did: HOST });
 	logged = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -76,11 +90,11 @@ describe('the host’s session, used for someone holding a link', () => {
 		]);
 	});
 
-	it('adds exactly the signed-in guest to the link’s space, to read and write', async () => {
-		answer = () => Response.json({});
+	it('adds exactly the signed-in guest to the link’s space, to read and write, after checking the space', async () => {
 		await admitGuest(await link(), guest);
 		expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith(HOST);
 		expect(sent).toEqual([
+			{ method: 'GET', pathname: GET_SPACE, query: { space: SPACE } },
 			{
 				method: 'POST',
 				pathname: '/xrpc/com.atproto.memberspace.putMembers',
@@ -92,6 +106,21 @@ describe('the host’s session, used for someone holding a link', () => {
 		expect(guest.handle).not.toHaveBeenCalled();
 	});
 
+	it('adds no one to a space that is no longer a single private event’s', async () => {
+		for (const policy of [
+			{ ...PRIVATE, publicRead: true },
+			{ ...PRIVATE, publishMembers: true },
+			{ $type: 'com.atproto.managedspace.policy' },
+			// A default argument would stand in for `undefined`: no policy at all is `{}` here.
+			{}
+		]) {
+			sent = [];
+			answer = byMethod(policy);
+			await expect(admitGuest(await link(), guest)).rejects.toMatchObject({ reason: 'gone' });
+			expect(sent.map((one) => one.pathname)).toEqual([GET_SPACE]);
+		}
+	});
+
 	it('does nothing to add the host to their own event', async () => {
 		await admitGuest(await link(), { ...guest, did: HOST });
 		expect(mocks.restoreSession).not.toHaveBeenCalled();
@@ -101,7 +130,6 @@ describe('the host’s session, used for someone holding a link', () => {
 	it('restores the session anew for each use, and keeps none', async () => {
 		const invite = await link();
 		await readInvitedEvent(invite);
-		answer = () => Response.json({});
 		await admitGuest(invite, guest);
 		expect(mocks.restoreSession).toHaveBeenCalledTimes(2);
 	});

@@ -2,7 +2,8 @@
 // Exactly two things, both written out here and nowhere else:
 //
 //   1. read that one event's record from the host's own repo in the event's space, and
-//   2. put the signed-in guest's own DID on that one space's list.
+//   2. put the signed-in guest's own DID on that one space's list, after reading that space's
+//      policy to see it is still a single private event's.
 //
 // Nothing in a request chooses the account to restore, the space or the person to add: the account
 // and the space come from the link's row, which only a proven secret selects (`VerifiedInvite`),
@@ -15,6 +16,7 @@ import type { SpaceRecord } from '#lib/spaces/server/space-read.js';
 import { errorKind, xrpc, XrpcError, type XrpcHandle } from '#lib/spaces/server/xrpc.js';
 import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
 import type { CallerSession } from './caller';
+import { policyRefusal } from './events';
 import { isVerifiedInvite, type VerifiedInvite } from './invite-store';
 
 /** Why the host's session could not do it.
@@ -128,16 +130,25 @@ export async function readInvitedEvent(invite: VerifiedInvite): Promise<SpaceRec
 
 /** 2. Puts the guest on the event's list, to read it and to write their own answer. The guest is
  *  the request's own signed-in session, never a DID from its input. Adding someone twice changes
- *  nothing, so this can be tried again. Throws `InviteHostError`. */
+ *  nothing, so this can be tried again. The space's policy is read first, as before any change a
+ *  host makes themselves: it was a single private event's when the link was made, and may not be
+ *  any more, and membership of a space of another shape is more than an invitation to one event.
+ *  Throws `InviteHostError`. */
 export async function admitGuest(invite: VerifiedInvite, guest: CallerSession): Promise<void> {
 	// The host is on their own event already.
 	if (guest.did === invite.hostDid) return;
-	await asHost(invite, 'guest admission', (handle) =>
-		xrpc(handle, 'com.atproto.memberspace.putMembers', {
-			body: {
-				space: privateEventSpace(invite.hostDid, invite.eventKey),
-				members: [{ did: guest.did, read: true, write: true }]
-			}
-		})
-	);
+	const space = privateEventSpace(invite.hostDid, invite.eventKey);
+	let shape: string | null = null;
+	await asHost(invite, 'guest admission', async (handle) => {
+		const found = await xrpc(handle, 'com.atproto.space.getSpace', { query: { space } });
+		shape = policyRefusal(found.policy);
+		if (shape) return {};
+		return xrpc(handle, 'com.atproto.memberspace.putMembers', {
+			body: { space, members: [{ did: guest.did, read: true, write: true }] }
+		});
+	});
+	if (shape) {
+		console.error(`[invites] guest not admitted: the space is ${shape}`);
+		throw new InviteHostError('gone');
+	}
 }

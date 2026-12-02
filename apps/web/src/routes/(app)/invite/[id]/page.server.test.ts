@@ -11,10 +11,13 @@ const { load } = await import('./+page.server');
 const GUEST = 'did:plc:guestguestguestguestgues';
 const ID = 'aaaaaaaaaaaaaaaaaaaaaa';
 
-function request(did: string | null, search = '') {
+function request(search = '') {
 	const setHeaders = vi.fn();
 	const url = new URL(`https://atmo.example/invite/${ID}${search}`);
-	return { event: { locals: { did }, url, setHeaders, params: { id: ID } } as never, setHeaders };
+	return {
+		event: { locals: { did: GUEST }, url, setHeaders, params: { id: ID } } as never,
+		setHeaders
+	};
 }
 
 beforeEach(() => {
@@ -24,24 +27,14 @@ beforeEach(() => {
 });
 
 describe('the GET of an invite link’s page', () => {
-	it('looks nothing up and restores no one: the same answer for every id', () => {
-		const { event, setHeaders } = request(null);
-		expect(load(event)).toEqual({
-			pageTitle: 'Invitation',
-			noPreview: true,
-			access: null,
-			spacesServer: null
-		});
+	it('looks nothing up and restores no one: the same answer for every id and visitor', () => {
+		const { event, setHeaders } = request();
+		expect(load(event)).toEqual({ pageTitle: 'Invitation', noPreview: true, spacesServer: null });
 		expect(setHeaders).toHaveBeenCalledExactlyOnceWith({ 'cache-control': 'private, no-store' });
 		expect(restoreSession).not.toHaveBeenCalled();
 	});
 
-	it('tells someone signed in only whether they were just asked for private events', () => {
-		expect(load(request(GUEST).event)).toMatchObject({ access: 'ask' });
-		expect(load(request(GUEST, `?asked=${GUEST}`).event)).toMatchObject({ access: 'refused' });
-		// An address passed on by someone else offers the ask.
-		expect(load(request(GUEST, '?asked=did:plc:someoneelse').event)).toMatchObject({
-			access: 'ask'
-		});
+	it('reads nothing about a person from its address', () => {
+		expect(load(request(`?asked=${GUEST}`).event)).toEqual(load(request().event));
 	});
 });

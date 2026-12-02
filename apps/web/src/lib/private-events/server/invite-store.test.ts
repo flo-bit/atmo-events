@@ -162,6 +162,13 @@ describe('an invite link, as stored', () => {
 		expect(await verifyInvite(db, elsewhere.id, elsewhere.secret)).not.toBeNull();
 	});
 
+	it('counts and inserts in one statement, so two at once cannot both take the last place', async () => {
+		const { db, queries } = inviteTestDb();
+		await createInvite(db, EVENT);
+		expect(queries).toHaveLength(1);
+		expect(queries[0]).toMatch(/^INSERT INTO invite_links[\s\S]*SELECT COUNT\(\*\)/);
+	});
+
 	it('is refused past the limit of working links to one event', async () => {
 		const { db } = inviteTestDb();
 		const made = [];

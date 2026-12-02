@@ -10,6 +10,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import {
 	ATMO,
 	PDS,
+	authorize,
 	createPerson,
 	hasStoredSession,
 	signIn,
@@ -127,7 +128,7 @@ describe('an invite link to a private event', () => {
 		expect(url.pathname).toMatch(/^\/invite\/[A-Za-z0-9_-]{22}$/);
 		expect(url.search).toBe('');
 		expect(url.hash).toMatch(/^#[A-Za-z0-9_-]{43}$/);
-		// The host sees that a link exists, and can revoke it.
+		// The host sees that a link exists, and can revoke it. Another click copies the same link.
 		const row = hostPage.locator('[data-invite-link]');
 		await expect.poll(() => row.count(), soon).toBe(1);
 		await row.getByRole('button', { name: /^revoke$/i }).waitFor();
@@ -212,9 +213,19 @@ describe('an invite link to a private event', () => {
 		await page.close();
 	});
 
-	it('sends the guest straight to the event when they open the link again', async () => {
+	it('shows a guest who opens the link again the same preview, and the host their own event', async () => {
+		// Nothing is read with the guest's own access on opening, so the link cannot tell that they
+		// are a guest already; they can answer again from here.
 		await guestPage.goto(link, { waitUntil: 'networkidle' });
-		await guestPage.waitForURL((url) => url.pathname === eventPath, { timeout: 30_000 });
+		await heading(guestPage).waitFor({ timeout: 30_000 });
+		await guestPage.getByText('Private event. Answering adds you to its guest list.').waitFor();
+		expect(new URL(guestPage.url()).pathname).toBe(new URL(link).pathname);
+		expect(await guestPage.getByTestId('guest-list').count()).toBe(0);
+
+		const page = await hostPage.context().newPage();
+		await page.goto(link, { waitUntil: 'networkidle' });
+		await page.waitForURL((url) => url.pathname === eventPath, { timeout: 30_000 });
+		await page.close();
 	});
 
 	it('stops working for a new person once revoked, while the earlier guest keeps access', async () => {
@@ -247,18 +258,51 @@ describe('an invite link to a private event', () => {
 		await heading(guestPage).waitFor({ timeout: 30_000 });
 	});
 
-	it('asks a guest who signed in without private events for them, and adds no one', async () => {
+	it('asks a guest who signed in without private events for them, with no one named in any address', async () => {
 		secondLink = await copyInviteLink(hostPage);
 		expect(secondLink).not.toBe(link);
-		const page = await signIn(browser, await createPerson(`inog${run}`), {
-			untick: [/^private events$/i]
-		});
+		const asker = await createPerson(`inog${run}`);
+		const page = await signIn(browser, asker, { untick: [/^private events$/i] });
 		contexts.push(page.context());
+		const visited: string[] = [];
+		page.on('request', (request) => visited.push(request.url()));
 		await page.goto(secondLink, { waitUntil: 'networkidle' });
 		await heading(page).waitFor({ timeout: 30_000 });
-		await page.getByRole('button', { name: /^allow atmo to open private events$/i }).waitFor();
+		const allow = page.getByRole('button', { name: /^allow atmo to open private events$/i });
+		await allow.waitFor();
 		expect(await page.getByRole('button', { name: /^going$/i }).count()).toBe(0);
 		await shot(page, '6-invite-needs-permission');
+		expect(await mayRead(asker, space)).toBe(false);
+
+		// They allow it at their PDS, which may ask for the password again.
+		await allow.click();
+		await page.waitForURL((url) => url.origin !== ATMO, { timeout: 30_000 });
+		const password = page.locator('input[name=password]');
+		const consent = page.getByRole('button', { name: /^authorize$/i });
+		await password.or(consent).first().waitFor({ timeout: 30_000 });
+		if (await password.isVisible()) {
+			await password.fill(asker.password);
+			await page.locator('button[type=submit]').last().click();
+			await password.waitFor({ state: 'detached', timeout: 45_000 });
+		}
+		await authorize(page);
+
+		// Back on the link's page: its address is the link's and nothing else, and no address atmo
+		// was asked for on the way holds the link's id beside the person.
+		const back = new URL(page.url());
+		expect(back.pathname).toBe(new URL(secondLink).pathname);
+		expect(back.search).toBe('');
+		const linkId = back.pathname.split('/').pop()!;
+		const did = encodeURIComponent(asker.did);
+		expect(
+			visited.filter(
+				(url) => url.includes(linkId) && (url.includes(asker.did) || url.includes(did))
+			)
+		).toEqual([]);
+		await heading(page).waitFor({ timeout: 30_000 });
+		await page.getByRole('button', { name: /^going$/i }).waitFor();
+		// Allowing it added no one either.
+		expect(await mayRead(asker, space)).toBe(false);
 	});
 
 	it('says the host must sign in again while the host is signed out', async () => {

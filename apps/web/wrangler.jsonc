@@ -79,13 +79,13 @@
 		{
 			// Every use of one invite link, by its id: opening it and answering through it.
 			"name": "INVITE_LINK_RATE_LIMITER",
-			"namespace_id": "1002",
+			"namespace_id": "10801",
 			"simple": { "limit": 120, "period": 60 }
 		},
 		{
 			// Every use of any invite link by one person: their account, or signed out their address.
 			"name": "INVITE_PERSON_RATE_LIMITER",
-			"namespace_id": "1003",
+			"namespace_id": "10802",
 			"simple": { "limit": 30, "period": 60 }
 		}
 	],

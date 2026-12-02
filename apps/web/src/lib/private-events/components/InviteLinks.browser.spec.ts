@@ -36,7 +36,8 @@ beforeEach(() => {
 	mocks.revoke.mockResolvedValue(undefined);
 });
 
-const copyButton = () => page.getByRole('button', { name: /copy invite link|link copied/i });
+const copyButton = () =>
+	page.getByRole('button', { name: /copy invite link|new invite link|link copied/i });
 
 describe('a host’s invite links', () => {
 	it('makes a link, copies it, shows it, and reads the page again', async () => {
@@ -48,6 +49,27 @@ describe('a host’s invite links', () => {
 		expect(clipboard).toEqual([URL_MADE]);
 		await expect.element(page.getByRole('textbox', { name: 'Invite link' })).toHaveValue(URL_MADE);
 		expect(refreshed).toHaveBeenCalledOnce();
+	});
+
+	it('copies before it reads the page again, while the click still allows it', async () => {
+		const order: string[] = [];
+		Object.defineProperty(navigator, 'clipboard', {
+			configurable: true,
+			value: { writeText: async () => void order.push('copy') }
+		});
+		refreshed.mockImplementation(async () => void order.push('refresh'));
+		render(InviteLinks, { rkey: '3kabc', links: [] });
+		await copyButton().click();
+		await expect.poll(() => order).toEqual(['copy', 'refresh']);
+	});
+
+	it('says it makes a new link when links exist and none was made on this visit', async () => {
+		render(InviteLinks, { rkey: '3kabc', links: [LINK] });
+		await expect.element(page.getByRole('button', { name: 'New invite link' })).toBeVisible();
+		expect(page.getByRole('button', { name: 'Copy invite link' }).elements()).toHaveLength(0);
+		await page.getByRole('button', { name: 'New invite link' }).click();
+		await expect.element(page.getByRole('button', { name: 'Link copied' })).toBeVisible();
+		expect(mocks.create).toHaveBeenCalledOnce();
 	});
 
 	it('copies the same link again rather than making another', async () => {
@@ -76,7 +98,7 @@ describe('a host’s invite links', () => {
 		await copyButton().click();
 		await expect
 			.poll(() => textOf(page.getByRole('alert')))
-			.toContain('Sign in again first, so the link lasts until the event ends.');
+			.toContain('Sign in again first, so the link is likely to last until the event ends.');
 		expect(clipboard).toEqual([]);
 		expect(page.getByRole('textbox', { name: 'Invite link' }).elements()).toHaveLength(0);
 		await page.getByRole('button', { name: 'Sign in again' }).click();
@@ -87,7 +109,7 @@ describe('a host’s invite links', () => {
 		mocks.create.mockResolvedValue({ state: 'too-far' });
 		render(InviteLinks, { rkey: '3kabc', links: [] });
 		await copyButton().click();
-		await expect.poll(() => textOf(page.getByRole('alert'))).toContain('too far off');
+		await expect.poll(() => textOf(page.getByRole('alert'))).toContain('probably too far off');
 		expect(page.getByRole('button', { name: 'Sign in again' }).elements()).toHaveLength(0);
 		mocks.create.mockResolvedValue({ state: 'too-many' });
 		await copyButton().click();

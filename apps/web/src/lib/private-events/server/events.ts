@@ -106,13 +106,22 @@ async function checkPrivateSpace(
 		if (isGone(e)) throw new PrivateEventRefused(whenGone);
 		throw e;
 	});
-	const policy = found.policy as
-		{ $type?: unknown; publicRead?: unknown; publishMembers?: unknown } | undefined;
-	if (policy?.$type !== 'com.atproto.memberspace.policy' || policy.publicRead === true) {
-		throw new PrivateEventRefused('not-private');
-	}
-	if (policy.publishMembers === true) throw new PrivateEventRefused('not-single');
+	const refused = policyRefusal(found.policy);
+	if (refused) throw new PrivateEventRefused(refused);
 	return space;
+}
+
+/** Why a space's policy, as `getSpace` gives it, is not a single private event's; null when it is.
+ *  One that anyone can read would publish what is written there. atmo never has a server show a
+ *  space's people to everyone on it, so one that does was made by something else under the same
+ *  type, and is not a single event's. */
+export function policyRefusal(value: unknown): 'not-private' | 'not-single' | null {
+	const policy = value as
+		{ $type?: unknown; publicRead?: unknown; publishMembers?: unknown } | null | undefined;
+	if (policy?.$type !== 'com.atproto.memberspace.policy' || policy.publicRead === true) {
+		return 'not-private';
+	}
+	return policy.publishMembers === true ? 'not-single' : null;
 }
 
 /** Makes a space of the caller's own if need be, then checks it. */
@@ -515,7 +524,7 @@ export async function deletePrivateRsvp(
 
 /** A private space of the caller's own, checked before anything is written to it: one that was never
  *  made (`whenGone`), that anyone can read, or that isn't a single event's, is refused. */
-async function ownPrivateSpace(
+export async function ownPrivateSpace(
 	caller: CallerSession,
 	spaceKey: string,
 	whenGone: Refusal
