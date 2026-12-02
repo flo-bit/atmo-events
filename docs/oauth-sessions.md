@@ -14,6 +14,12 @@ that were already rotated, send the used refresh token again, and the PDS then d
   acts for another account (the reply bot, later invite links) calls
   `getAuth().api.restoreSession(did)` per request, after deciding itself that it may: the call
   does no authorization. There is no second OAuth client and no direct read of the table.
+- **Every signed-in page load queries this database three times, one after the other.** The
+  request hook restores the session with one query, and the root layout's
+  `api.can(blueskyPostCapability)` makes two more (the token, then the stored permissions).
+  `/settings` and `/tools/meet` each call `api.can()` again, two more queries per call. The
+  database has one primary, in Western Europe, so someone on another continent pays that round trip
+  each time. Not measured yet; measure on the deployed Worker before changing it.
 - Callback state (10 minutes, single use) stays in KV as `OAUTH_STATES`.
 - The reply bot's own app-password session is in KV as `BOT_SESSIONS`, under `bot:session:*`. That
   namespace was `OAUTH_SESSIONS` before and still holds the OAuth sessions from then.
@@ -41,6 +47,14 @@ with `wrangler dev`.
 Signing out deletes the stored session first and can fail (offline, database unreachable, lock
 busy). The person then stays signed in and is told so.
 
+## A sign-in that fails
+
+A sign-in that fails at the callback comes back as `?error=auth_failed`, and the page says "Could
+not sign in. Try again." in the same place as a failed sign-out. It says nothing for
+`error=auth_denied`: that is the person declining at their server. The library does not log why a
+callback failed, so after a deploy this line on a real sign-in is the sign of a missing table or
+binding, not the Worker's log.
+
 ## A sign-in rejected for its scopes
 
 Sign-in asks for private events by default. A server that knows Spaces but cannot resolve the
@@ -48,3 +62,9 @@ space declaration rejects the whole request with `invalid_scope`. The app then s
 or sign-up once more with the required permissions only (`src/lib/atproto/login-retry.ts`), and
 once the person is in, says in one line what could not be requested. The attempt is kept in the
 tab's `sessionStorage` and marked as retried before the second request, so there is never a third.
+It is removed when read and when a sign-in could not be started, and a retry is resumed only on
+the page the attempt comes back to, with both `error=auth_failed` and `error_code=invalid_scope`.
+
+The reply bot treats a refused write the same careful way: it tells someone to sign in again only
+when their grant is gone from storage (after a 401) or their server names a missing scope (a 403
+with `insufficient_scope` or the reference PDS's `ScopeMissingError`). Anything else is retried.
