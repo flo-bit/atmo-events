@@ -11,7 +11,7 @@ import {
 	type SpaceHolder,
 	type SpaceHosts
 } from './space-credential';
-import { answerError, answerIsRecordNotFound, readXrpc } from './xrpc';
+import { answerError, answerIsRecordNotFound, readUpTo, readXrpc } from './xrpc';
 
 export interface SpaceRecord {
 	uri: string;
@@ -50,35 +50,6 @@ const MAX_WRITER_PAGES = 10;
 
 function asRecord(value: unknown): Record<string, unknown> {
 	return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-}
-
-/** The body, or null past `limit` bytes, read no further than that. */
-export async function readUpTo(
-	res: Response,
-	limit: number
-): Promise<Uint8Array<ArrayBuffer> | null> {
-	if (Number(res.headers.get('content-length')) > limit) {
-		await res.body?.cancel();
-		return null;
-	}
-	if (!res.body) return new Uint8Array();
-	const chunks: Uint8Array[] = [];
-	let length = 0;
-	for await (const chunk of res.body) {
-		length += chunk.byteLength;
-		if (length > limit) {
-			await res.body.cancel().catch(() => {});
-			return null;
-		}
-		chunks.push(chunk);
-	}
-	const bytes = new Uint8Array(length);
-	let at = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, at);
-		at += chunk.byteLength;
-	}
-	return bytes;
 }
 
 /** A space the holder may not read throws `SpaceAccessDenied`: no access, not an outage.

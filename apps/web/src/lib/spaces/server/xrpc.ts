@@ -32,9 +32,62 @@ type XrpcAnswer =
 	| { ok: true; status: number; data: Record<string, unknown> }
 	| { ok: false; status: number; error: string | null };
 
-/** For a caller that acts on the answer itself. A body that is not JSON reads as empty. */
-export async function readXrpc(res: Response): Promise<XrpcAnswer> {
-	const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+/** The body, or null past `limit` bytes, read no further than that. */
+export async function readUpTo(
+	res: Response,
+	limit: number
+): Promise<Uint8Array<ArrayBuffer> | null> {
+	if (Number(res.headers.get('content-length')) > limit) {
+		await res.body?.cancel();
+		return null;
+	}
+	if (!res.body) return new Uint8Array();
+	const chunks: Uint8Array[] = [];
+	let length = 0;
+	for await (const chunk of res.body) {
+		length += chunk.byteLength;
+		if (length > limit) {
+			await res.body.cancel().catch(() => {});
+			return null;
+		}
+		chunks.push(chunk);
+	}
+	const bytes = new Uint8Array(length);
+	let at = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, at);
+		at += chunk.byteLength;
+	}
+	return bytes;
+}
+
+/** An answer longer than a caller said it would read. */
+export class XrpcTooLong extends Error {
+	constructor(readonly nsid: string) {
+		super(`${nsid} answered with more than was asked for`);
+		this.name = 'XrpcTooLong';
+	}
+}
+
+/** For a caller that acts on the answer itself. A body that is not JSON reads as empty. With
+ *  `maxBytes`, no more than that is read, and a longer body reads as null rather than as empty,
+ *  which would pass for an answer. */
+export async function readXrpc(res: Response): Promise<XrpcAnswer>;
+export async function readXrpc(res: Response, maxBytes: number): Promise<XrpcAnswer | null>;
+export async function readXrpc(res: Response, maxBytes?: number): Promise<XrpcAnswer | null> {
+	let data: Record<string, unknown> | null;
+	if (maxBytes === undefined) {
+		data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+	} else {
+		const bytes = await readUpTo(res, maxBytes);
+		if (!bytes) return null;
+		try {
+			data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null;
+		} catch {
+			data = null;
+		}
+		if (typeof data !== 'object') data = null;
+	}
 	if (res.ok) return { ok: true, status: res.status, data: data ?? {} };
 	return {
 		ok: false,
@@ -47,11 +100,14 @@ export function answerError(nsid: string, answer: { status: number; error: strin
 	return new XrpcError(nsid, answer.status, answer.error);
 }
 
-/** Throws `XrpcError` on any answer but 2xx. */
+/** Throws `XrpcError` on any answer but 2xx. With `maxBytes`, for a server that is not to be
+ *  trusted with this Worker's memory, no more of an answer is read, and a longer one throws
+ *  `XrpcTooLong`. */
 export async function xrpc(
 	handle: XrpcHandle,
 	nsid: string,
-	request: XrpcRequest
+	request: XrpcRequest,
+	{ maxBytes }: { maxBytes?: number } = {}
 ): Promise<Record<string, unknown>> {
 	const res =
 		'query' in request
@@ -61,7 +117,8 @@ export async function xrpc(
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify(request.body)
 				});
-	const answer = await readXrpc(res);
+	const answer = maxBytes === undefined ? await readXrpc(res) : await readXrpc(res, maxBytes);
+	if (!answer) throw new XrpcTooLong(nsid);
 	if (answer.ok) return answer.data;
 	throw answerError(nsid, answer);
 }

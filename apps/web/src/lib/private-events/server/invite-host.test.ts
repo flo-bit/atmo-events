@@ -95,6 +95,15 @@ let record: Record<string, unknown>;
 let blob: () => Response;
 const member = (did: string, read = true) => ({ did, read, write: read });
 
+/** A page of the list as the reference PDS gives it out (@atproto/pds 0.6.1, listMembers.ts): the
+ *  members after the cursor, and as the next cursor the last one's DID, on every page that has
+ *  anyone on it. So a list is never over in one request: the last page asked for is empty. */
+function stockListMembers(cursor: string | undefined) {
+	const at = cursor ? memberPages.findIndex((page) => page.at(-1)?.did === cursor) + 1 : 0;
+	const members = memberPages[at] ?? [];
+	return { members, ...(members.length ? { cursor: members.at(-1)!.did } : {}) };
+}
+
 /** A host's server where the space is a single private event's, unless told otherwise. */
 const byMethod =
 	(policy: Record<string, unknown> | undefined = PRIVATE) =>
@@ -102,14 +111,7 @@ const byMethod =
 		if (one.pathname === GET_SPACE) return Response.json({ space: SPACE, policy });
 		if (one.pathname === PUT_MEMBERS) return Response.json({});
 		if (one.pathname === GET_BLOB) return blob();
-		if (one.pathname === LIST_MEMBERS) {
-			const at = one.query.cursor ? Number(one.query.cursor) : 0;
-			const more = at + 1 < memberPages.length;
-			return Response.json({
-				members: memberPages[at] ?? [],
-				...(more ? { cursor: String(at + 1) } : {})
-			});
-		}
+		if (one.pathname === LIST_MEMBERS) return Response.json(stockListMembers(one.query.cursor));
 		return Response.json({ uri: URI, cid: 'bafyevent', value: record });
 	};
 
@@ -209,40 +211,114 @@ describe('the host’s session, used for someone holding a link', () => {
 });
 
 describe('whether a visitor is on the list already, asked as the host', () => {
-	it('asks for the whole list of the link’s space, and names no one in what it sends', async () => {
+	const STRANGER = 'did:plc:strangerstrangerstranger';
+	const LISTED_UNREAD = 'did:plc:listedbutmaynotread00000';
+	const visitor = (did: string): CallerSession => ({ ...guest, did });
+	const listRequest = (cursor?: string) => ({
+		method: 'GET',
+		pathname: LIST_MEMBERS,
+		query: { space: SPACE, limit: '1000', ...(cursor ? { cursor } : {}) },
+		...GUARDED
+	});
+
+	it('asks for the whole list of the link’s space, page by page, and names no one in what it sends', async () => {
 		expect(await isOnGuestList(await link(), guest)).toBe(true);
 		expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith(HOST);
-		expect(sent).toEqual([
-			{
-				method: 'GET',
-				pathname: LIST_MEMBERS,
-				query: { space: SPACE, limit: '1000' },
-				...GUARDED
-			}
-		]);
+		// The reference PDS hands out a cursor with every page that has someone on it, so the list
+		// ends with an empty page.
+		expect(sent).toEqual([listRequest(), listRequest(GUEST)]);
 		// The visitor's own session is not what asks.
 		expect(guest.handle).not.toHaveBeenCalled();
 	});
 
-	it('sends the host’s server nothing that identifies the visitor, on the list or not', async () => {
-		const visitors = [GUEST, 'did:plc:strangerstrangerstranger', 'did:web:stranger.example.com'];
-		for (const did of visitors) {
+	it('sends the same requests, in full, for every visitor: member, listed without read, stranger, signed out', async () => {
+		// Several pages, as the reference PDS pages them, with a member who may read on the first
+		// and someone listed without the right to read on the second.
+		memberPages = [
+			[member('did:plc:aaaa'), member(GUEST), member('did:plc:bbbb')],
+			[member('did:plc:cccc'), member(LISTED_UNREAD, false)],
+			[member('did:plc:dddd')]
+		];
+		const everyone = [
+			visitor(GUEST),
+			visitor(LISTED_UNREAD),
+			visitor(STRANGER),
+			visitor('did:web:stranger.example.com'),
+			// On the last page, and the very DID the last cursor names.
+			visitor('did:plc:dddd'),
+			null
+		];
+		const wires: Sent[][] = [];
+		const answers: boolean[] = [];
+		for (const who of everyone) {
 			sent = [];
-			await isOnGuestList(await link(), { ...guest, did });
-			await readInvitedEvent(await link());
-			await readInvitedPicture(await link(), CID);
-			const wire = JSON.stringify(sent);
-			for (const part of [did, encodeURIComponent(did), did.split(':').at(-1)!]) {
-				expect(wire).not.toContain(part);
-			}
-			// The same requests whoever is asking.
-			expect(sent.map((one) => one.pathname)).toEqual([
-				LIST_MEMBERS,
-				GET_RECORD,
-				GET_RECORD,
-				GET_BLOB
-			]);
+			answers.push(await isOnGuestList(await link(), who));
+			wires.push(sent);
 		}
+		expect(answers).toEqual([true, false, false, false, true, false]);
+		// Method, address, query, headers, redirect and time limit of every request, in order.
+		for (const wire of wires) expect(wire).toEqual(wires[0]);
+		expect(wires[0]).toEqual([
+			listRequest(),
+			listRequest('did:plc:bbbb'),
+			listRequest(LISTED_UNREAD),
+			listRequest('did:plc:dddd')
+		]);
+		// Nothing of a visitor is in them, beyond what the server's own cursors say.
+		for (const did of [STRANGER, 'stranger.example.com']) {
+			expect(JSON.stringify(wires)).not.toContain(did.split(':').at(-1));
+		}
+	});
+
+	it('gives a server that puts one suspect on each page nothing to count', async () => {
+		// A host's own server: it ignores the limit, lists each suspect alone without the right to
+		// read, and invents cursors, to see how far the reading goes for each of them.
+		const suspects = [
+			'did:plc:suspect1',
+			'did:plc:suspect2',
+			'did:plc:suspect3',
+			'did:plc:suspect4'
+		];
+		answer = (one) => {
+			const at = one.query.cursor ? Number(one.query.cursor.slice(1)) : 0;
+			return Response.json(
+				at < suspects.length
+					? { members: [member(suspects[at], false)], cursor: `p${at + 1}` }
+					: { members: [] }
+			);
+		};
+		const counts: number[] = [];
+		const wires: Sent[][] = [];
+		for (const did of [...suspects, STRANGER]) {
+			sent = [];
+			expect(await isOnGuestList(await link(), visitor(did))).toBe(false);
+			counts.push(sent.length);
+			wires.push(sent);
+		}
+		expect(counts).toEqual([5, 5, 5, 5, 5]);
+		for (const wire of wires) expect(wire).toEqual(wires[0]);
+	});
+
+	it('reads the same pages when the suspects are listed with the right to read, until one is', async () => {
+		// The same server cannot single out a non-member this way either: only for someone it
+		// lists as a member does anything differ, and that is what follows, not what is read.
+		const suspects = ['did:plc:suspect1', 'did:plc:suspect2'];
+		answer = (one) => {
+			const at = one.query.cursor ? Number(one.query.cursor.slice(1)) : 0;
+			return Response.json(
+				at < suspects.length
+					? { members: [member(suspects[at])], cursor: `p${at + 1}` }
+					: { members: [] }
+			);
+		};
+		const wires: Sent[][] = [];
+		for (const did of [...suspects, STRANGER]) {
+			sent = [];
+			await isOnGuestList(await link(), visitor(did));
+			wires.push(sent);
+		}
+		expect(wires.map((wire) => wire.length)).toEqual([3, 3, 3]);
+		for (const wire of wires) expect(wire).toEqual(wires[0]);
 	});
 
 	it('says no for someone who is not on it, or was taken off it', async () => {
@@ -252,15 +328,25 @@ describe('whether a visitor is on the list already, asked as the host', () => {
 		expect(await isOnGuestList(await link(), guest)).toBe(false);
 	});
 
-	it('says no for someone listed without the right to read', async () => {
+	it('says no for someone listed without the right to read, wherever else they are listed', async () => {
 		memberPages = [[member(GUEST, false)]];
 		expect(await isOnGuestList(await link(), guest)).toBe(false);
+		// An entry that may read counts, whatever order a server lists them in.
+		memberPages = [[member(GUEST, false)], [member(GUEST)]];
+		expect(await isOnGuestList(await link(), guest)).toBe(true);
+		memberPages = [[member(GUEST)], [member(GUEST, false)]];
+		expect(await isOnGuestList(await link(), guest)).toBe(true);
 	});
 
 	it('reads on through the pages, and stops at the fifth', async () => {
 		memberPages = [[member('did:plc:a')], [member('did:plc:b')], [member(GUEST)]];
 		expect(await isOnGuestList(await link(), guest)).toBe(true);
-		expect(sent.map((one) => one.query.cursor)).toEqual([undefined, '1', '2']);
+		expect(sent.map((one) => one.query.cursor)).toEqual([
+			undefined,
+			'did:plc:a',
+			'did:plc:b',
+			GUEST
+		]);
 
 		sent = [];
 		memberPages = [
@@ -269,6 +355,16 @@ describe('whether a visitor is on the list already, asked as the host', () => {
 		];
 		expect(await isOnGuestList(await link(), guest)).toBe(false);
 		expect(sent).toHaveLength(5);
+	});
+
+	it('looks at no more of a page than it asked for, whatever the server sends', async () => {
+		const crowd = Array.from({ length: 1000 }, (_, i) => member(`did:plc:crowd${i}`));
+		// The visitor is the 1001st entry of a page that was to have a thousand.
+		answer = () => Response.json({ members: [...crowd, member(GUEST)] });
+		expect(await isOnGuestList(await link(), guest)).toBe(false);
+		// As the thousandth, they are found.
+		answer = () => Response.json({ members: [...crowd.slice(1), member(GUEST)] });
+		expect(await isOnGuestList(await link(), guest)).toBe(true);
 	});
 
 	it('copes with a list that is not one', async () => {
@@ -397,6 +493,42 @@ describe('a host’s server that is not to be trusted', () => {
 		blob = () =>
 			new Response(BYTES, { status: 302, headers: { location: 'https://elsewhere.example/' } });
 		await expect(readInvitedPicture(await link(), CID)).rejects.toBeInstanceOf(InviteHostError);
+	});
+
+	it('reads no more than a set amount of any JSON answer, and says to try again past it', async () => {
+		const honest = byMethod();
+		// Just past the limit, and far past it; with and without a length said up front.
+		const huge = JSON.stringify({ members: [], filler: 'x'.repeat(2 * 1024 * 1024) });
+		for (const [, pathname, run] of uses) {
+			if (pathname === GET_BLOB) continue;
+			for (const sized of [true, false]) {
+				sent = [];
+				answer = (one) =>
+					one.pathname === pathname
+						? new Response(huge, {
+								headers: {
+									'content-type': 'application/json',
+									...(sized ? { 'content-length': String(huge.length) } : {})
+								}
+							})
+						: honest(one);
+				await expect(run()).rejects.toMatchObject({ reason: 'unavailable' });
+				expect(sent.at(-1)?.pathname).toBe(pathname);
+			}
+		}
+		// Nor is the grant looked up for it: too long an answer says nothing about the grant.
+		expect(mocks.getGrantInfo).not.toHaveBeenCalled();
+	});
+
+	it('reads no more of an error’s body either', async () => {
+		blob = () =>
+			new Response(JSON.stringify({ error: 'BlobNotFound', filler: 'x'.repeat(3 * 1024 * 1024) }), {
+				status: 400
+			});
+		// Not taken for "no such blob": it was not read.
+		await expect(readInvitedPicture(await link(), CID)).rejects.toMatchObject({
+			reason: 'unavailable'
+		});
 	});
 
 	it('has a time limit on every request, and one on the whole use', async () => {

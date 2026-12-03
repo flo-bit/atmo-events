@@ -4,8 +4,9 @@
 //
 //   1. read that one event's record from the host's own repo in the event's space;
 //   2. read who is on that one space's list, to see whether the signed-in visitor is on it
-//      already. The whole list is asked for and looked through here: nothing about the visitor
-//      is sent, so the host's server learns only that its own app asked;
+//      already. The whole list is asked for and looked through here, the same pages whoever the
+//      visitor is: nothing about them is sent, so the host's server learns only that its own
+//      app asked;
 //   3. put the signed-in guest's own DID on that one space's list, after reading that space's
 //      policy to see it is still a single private event's;
 //   4. read one picture from the host's own repo in that space, after reading the event's record
@@ -17,16 +18,22 @@
 // picture's CID, and only among those the event's own record cites. The restored session never
 // leaves this file, and is restored anew for each call: the library pins it to the grant it came
 // from, and it must not outlive the request.
+//
+// The host's server is one the host chose, and may be theirs to run. So no request to it follows
+// a redirect, each has a time limit and so has the whole of one use, and no more than a set
+// amount of any answer is read.
 import type { Did } from '@atcute/lexicons';
 import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { getAuth } from '#lib/atproto/server/oauth.js';
-import { readUpTo, type SpaceRecord } from '#lib/spaces/server/space-read.js';
+import type { SpaceRecord } from '#lib/spaces/server/space-read.js';
 import {
 	answerError,
 	errorKind,
+	readUpTo,
 	readXrpc,
 	xrpc,
 	XrpcError,
+	XrpcTooLong,
 	type XrpcHandle
 } from '#lib/spaces/server/xrpc.js';
 import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
@@ -76,6 +83,8 @@ async function grantIsGone(hostDid: Did): Promise<boolean> {
 /** A failed call, sorted. Someone is told "the host must sign in again" only on proof; anything
  *  unproven is `unavailable`, so nobody is sent to act when trying again would do. */
 async function sort(hostDid: Did, e: unknown): Promise<InviteHostError> {
+	// An answer too long to read says nothing about the grant.
+	if (e instanceof XrpcTooLong) return new InviteHostError('unavailable');
 	if (e instanceof XrpcError) {
 		if (e.status === 400 && e.error && NOT_THERE[e.error]) return new InviteHostError('gone');
 		if (e.status === 403 && e.error && SCOPE_MISSING[e.error]) {
@@ -88,6 +97,11 @@ async function sort(hostDid: Did, e: unknown): Promise<InviteHostError> {
 	// A 401, or the request never went out (refresh failed, lock busy, network).
 	return new InviteHostError((await grantIsGone(hostDid)) ? 'host-away' : 'unavailable');
 }
+
+/** The most that is read of any JSON answer from the host's server. A record in a space is at
+ *  most 1 MiB as stored, somewhat more as JSON; a thousand members are far below that. */
+const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const CAPPED = { maxBytes: MAX_JSON_BYTES };
 
 /** The longest one use of the host's session may take, with every request it makes. */
 const USE_LIMIT_MS = 20_000;
@@ -130,14 +144,19 @@ async function asHost<T>(
  *  space key and record key. */
 async function eventRecord(invite: VerifiedInvite, handle: XrpcHandle): Promise<SpaceRecord> {
 	const address = singleEvent(invite.hostDid, invite.eventKey);
-	const found = await xrpc(handle, 'com.atproto.space.getRecord', {
-		query: {
-			space: privateEventSpace(address.host, address.spaceKey),
-			repo: address.host,
-			collection: EVENT_COLLECTION,
-			rkey: address.rkey
-		}
-	});
+	const found = await xrpc(
+		handle,
+		'com.atproto.space.getRecord',
+		{
+			query: {
+				space: privateEventSpace(address.host, address.spaceKey),
+				repo: address.host,
+				collection: EVENT_COLLECTION,
+				rkey: address.rkey
+			}
+		},
+		CAPPED
+	);
 	// The host's own server, over the host's own session, so there is no MAC to check; still only
 	// the record asked for is taken.
 	const uri = eventUri(address);
@@ -161,31 +180,47 @@ const MEMBERS_PAGE = 1000;
 const MAX_MEMBER_PAGES = 5;
 
 /** 2. Whether the signed-in visitor is on the event's list now, so someone the host took off it is
- *  not. The list is read page by page as the host and looked through here. The visitor's DID is
- *  compared on this side and goes into no request: the host's server must not learn who opened a
- *  link, and a lookup by DID would tell it. The visitor is the request's own signed-in session,
- *  never a DID from its input. Past the page limit the answer is no, and they see what a
+ *  not. The visitor is the request's own signed-in session, never a DID from its input.
+ *
+ *  The host's server must not learn who opened a link, and the host may run that server
+ *  themselves. So nothing here depends on who the visitor is, except the answer:
+ *
+ *  - their DID is compared on this side and goes into no request;
+ *  - the same pages are read whoever asks, to the end of the list or the page limit. Finding the
+ *    visitor stops nothing: a server that put one person on each page could otherwise count the
+ *    pages asked for and know which of them had opened the link;
+ *  - of each page no more is looked at than was asked for, whatever the server sends.
+ *
+ *  - it is read for someone signed out as well (`visitor` null), who is on no list: whether the
+ *    person opening a link is signed in to atmo is theirs to know too.
+ *
+ *  Only an entry that may read counts. Past the page limit the answer is no, and they see what a
  *  stranger sees. Throws `InviteHostError`. */
 export async function isOnGuestList(
 	invite: VerifiedInvite,
-	visitor: CallerSession
+	visitor: CallerSession | null
 ): Promise<boolean> {
 	const space = privateEventSpace(invite.hostDid, invite.eventKey);
 	return asHost(invite, 'guest list read', async (handle) => {
+		let listed = false;
 		let cursor: string | undefined;
 		for (let page = 0; page < MAX_MEMBER_PAGES; page++) {
-			const found = await xrpc(handle, 'com.atproto.memberspace.listMembers', {
-				query: { space, limit: String(MEMBERS_PAGE), ...(cursor ? { cursor } : {}) }
-			});
+			const found = await xrpc(
+				handle,
+				'com.atproto.memberspace.listMembers',
+				{ query: { space, limit: String(MEMBERS_PAGE), ...(cursor ? { cursor } : {}) } },
+				CAPPED
+			);
 			const members = Array.isArray(found.members) ? found.members : [];
-			for (const member of members) {
+			for (const member of members.slice(0, MEMBERS_PAGE)) {
 				const one = member as { did?: unknown; read?: unknown } | null;
-				if (one?.did === visitor.did) return one.read === true;
+				if (visitor && one?.did === visitor.did && one.read === true) listed = true;
 			}
+			// What ends the reading is the server's own: its cursor, or an empty page.
 			cursor = typeof found.cursor === 'string' ? found.cursor : undefined;
-			if (!cursor || members.length === 0) return false;
+			if (!cursor || members.length === 0) break;
 		}
-		return false;
+		return listed;
 	});
 }
 
@@ -201,12 +236,15 @@ export async function admitGuest(invite: VerifiedInvite, guest: CallerSession): 
 	const space = privateEventSpace(invite.hostDid, invite.eventKey);
 	let shape: string | null = null;
 	await asHost(invite, 'guest admission', async (handle) => {
-		const found = await xrpc(handle, 'com.atproto.space.getSpace', { query: { space } });
+		const found = await xrpc(handle, 'com.atproto.space.getSpace', { query: { space } }, CAPPED);
 		shape = policyRefusal(found.policy);
 		if (shape) return;
-		await xrpc(handle, 'com.atproto.memberspace.putMembers', {
-			body: { space, members: [{ did: guest.did, read: true, write: true }] }
-		});
+		await xrpc(
+			handle,
+			'com.atproto.memberspace.putMembers',
+			{ body: { space, members: [{ did: guest.did, read: true, write: true }] } },
+			CAPPED
+		);
 	});
 	if (shape) {
 		console.error(`[invites] guest not admitted: the space is ${shape}`);
@@ -240,8 +278,8 @@ export async function readInvitedPicture(
 		});
 		const res = await handle(`/xrpc/${GET_BLOB}?${query}`, { method: 'GET' });
 		if (!res.ok) {
-			const answer = await readXrpc(res);
-			const error = answer.ok ? null : answer.error;
+			const answer = await readXrpc(res, MAX_JSON_BYTES);
+			const error = !answer || answer.ok ? null : answer.error;
 			// Only these say the blob isn't there; anything else is sorted as a failure.
 			if (res.status === 404 || (res.status === 400 && error === 'BlobNotFound')) return null;
 			throw answerError(GET_BLOB, { status: res.status, error });
