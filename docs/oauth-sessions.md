@@ -26,6 +26,30 @@ that were already rotated, send the used refresh token again, and the PDS then d
 - The cron prunes once a day (03:17 UTC): sessions unused for 400 days, and rows left by logins
   that never finished.
 
+## Requests to other people's servers
+
+The library is given a network (`oauthNetwork` in `src/lib/spaces/server/other-servers.ts`) that
+puts a time limit on every request it makes, since the servers it talks to are ones other people
+chose. Left alone it gives most of them none: restoring a stored session reads the account's
+OAuth metadata first, and a server that never answered held whoever was waiting, which for the
+reply bot is the cron.
+
+- A read (GET) has 8 seconds: identity lookups, a server's OAuth metadata, a person's reads from
+  their own server.
+- Anything else has 20: pushed authorization requests, token requests (sign-in and refresh),
+  revocations, a person's writes and uploads. 20 seconds is what the library itself allows a token
+  refresh at most (the lease of the lock it runs under), so the limit cuts off no refresh the
+  library would still wait for.
+- Nothing but a read follows a redirect. A token or a client assertion is never posted on to
+  where a server points.
+
+A request keeps its own signal (a stored session's whole-use limit, the lock's deadline) and ends
+with whichever comes first.
+
+The reply bot's part of a cron tick has a budget: after 20 seconds it starts no further mention
+(the rest wait for the next tick), and after 30 the cron goes on to ingestion without it, leaving
+a mention under way to finish beside the other jobs.
+
 ## Schema
 
 `apps/web/migrations/oauth/0001_oauth_sessions.sql` is the library's `d1SessionSchema()`; a unit

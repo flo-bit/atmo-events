@@ -22,7 +22,7 @@ vi.mock('#lib/server/event-indexes.js', () => ({ ensureEventIndexes: mocks.ensur
 vi.mock('#lib/server/event-duplicates.js', () => ({
 	refreshEventDuplicates: mocks.refreshEventDuplicates
 }));
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import { POST } from './+server';
 const DB = {};
 const OAUTH_DB = {};
@@ -127,5 +127,49 @@ describe('scheduled ingestion', () => {
 		expect((await POST(event())).status).toBe(200);
 		expect(mocks.ingest).toHaveBeenCalledTimes(1);
 		expect(mocks.retryBackfill).toHaveBeenCalledTimes(1);
+	});
+	it('goes on to ingestion without the bot once it has waited 30 seconds, and lets the bot finish', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		vi.useFakeTimers();
+		let finish: () => void = () => {};
+		const slow = new Promise<void>((resolve) => (finish = resolve));
+		mocks.processBotMentions.mockReturnValueOnce(slow);
+		try {
+			const tick = POST(event());
+			await vi.advanceTimersByTimeAsync(29_000);
+			expect(mocks.ingest).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect((await tick).status).toBe(200);
+			expect(mocks.ingest).toHaveBeenCalledOnce();
+			expect(mocks.refreshCitySnapshot).toHaveBeenCalledOnce();
+			// Not cut off: kept alive until it is done.
+			expect(waitUntil).toHaveBeenCalledOnce();
+			let done = false;
+			void (vi.mocked(waitUntil).mock.calls[0][0] as Promise<unknown>).then(() => (done = true));
+			await vi.advanceTimersByTimeAsync(0);
+			expect(done).toBe(false);
+			finish();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(done).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('waits for a bot that is done in time, and leaves no timer behind', async () => {
+		vi.useFakeTimers();
+		try {
+			expect((await POST(event())).status).toBe(200);
+			expect(waitUntil).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('isolates a bot failure from the other jobs, also one that comes late', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.processBotMentions.mockRejectedValueOnce(new Error('bot PDS unavailable'));
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.ingest).toHaveBeenCalledOnce();
+		expect(error).toHaveBeenCalledWith('[bot] processBotMentions failed:', expect.any(Error));
 	});
 });

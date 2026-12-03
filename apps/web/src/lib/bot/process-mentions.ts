@@ -1,6 +1,6 @@
 import type { Did } from '@atcute/lexicons';
 import { getServerClient } from '#lib/contrail/index.js';
-import { MAX_MENTIONS_PER_RUN, NOTIF_LIMIT, REPLIES } from './config';
+import { BOT_BUDGET_MS, MAX_MENTIONS_PER_RUN, NOTIF_LIMIT, REPLIES } from './config';
 import { getBotHandle, type BotHandle } from './session';
 import {
 	ensureBotSchema,
@@ -27,7 +27,12 @@ type Mention = {
  * their post, or reply with a hint. Wrapped per-mention so one failure can't
  * stall the batch; unrecorded failures are retried on the next tick.
  */
-export async function processBotMentions(env: Cloudflare.Env, db: D1Database): Promise<void> {
+export async function processBotMentions(
+	env: Cloudflare.Env,
+	db: D1Database,
+	budgetMs = BOT_BUDGET_MS
+): Promise<void> {
+	const started = Date.now();
 	const bot = await getBotHandle(env);
 	if (!bot) return;
 
@@ -51,9 +56,20 @@ export async function processBotMentions(env: Cloudflare.Env, db: D1Database): P
 			db,
 			mentions.map((n) => n.uri)
 		);
-		const todo = mentions.filter((n) => !processed.has(n.uri)).slice(0, MAX_MENTIONS_PER_RUN);
+		const waiting = mentions.filter((n) => !processed.has(n.uri)).slice(0, MAX_MENTIONS_PER_RUN);
+		// A different mention first each minute. A tick may run out of time before it gets to all
+		// of them, and a mention that fails is tried again next tick: always starting with the same
+		// one would let a single slow mention keep everyone behind it waiting for good.
+		const first = waiting.length ? Math.floor(started / 60_000) % waiting.length : 0;
+		const todo = [...waiting.slice(first), ...waiting.slice(0, first)];
 
-		for (const mention of todo) {
+		for (const [at, mention] of todo.entries()) {
+			// Out of time for this tick: the rest stay unrecorded, and the next tick takes them.
+			// Never before the first, so that every tick gets at least one mention done.
+			if (at > 0 && Date.now() - started >= budgetMs) {
+				console.warn('[bot] out of time for this tick; mentions left for the next');
+				break;
+			}
 			try {
 				await handleMention(db, bot, mention);
 			} catch (e) {
