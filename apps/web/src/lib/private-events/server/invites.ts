@@ -157,7 +157,7 @@ export async function revokeInviteLinks(
 // ── For someone holding a link ─────────────────────────────────────────────────────────────────
 
 /** Why a link shows no event. `invalid` is one answer for a link that is malformed, unknown,
- *  wrong or revoked. `busy` is the rate limit. The rest are `HostFailure`. */
+ *  wrong or revoked. `busy` is a rate limit. The rest are `HostFailure`. */
 export type InviteProblem = 'invalid' | 'busy' | HostFailure;
 
 export interface InvitedEvent {
@@ -187,29 +187,40 @@ const PENDING_COOKIE = dev ? 'invite_pending' : '__Host-invite_pending';
 /** The same when it is set and when it is deleted. */
 const PENDING_COOKIE_FLAGS = { path: '/', httpOnly: true, secure: !dev, sameSite: 'lax' } as const;
 
-/** Both limits, the person's first: someone over their own limit never counts against a link's,
- *  so one client cannot use up a link for everyone else. Outside development a missing limiter
- *  refuses, since a link's use reaches for the host's session. Keys are never logged. */
-async function withinLimits(id: string, person: string): Promise<'ok' | 'busy' | 'unavailable'> {
-	const limits: [RateLimit | undefined, string][] = [
-		[env.INVITE_PERSON_RATE_LIMITER, person],
-		[env.INVITE_LINK_RATE_LIMITER, `link:${id}`]
-	];
-	// Both must be there before either counts anything.
-	if (!dev && limits.some(([limiter]) => !limiter)) {
-		console.error('[invites] a rate limiter is not bound');
+// Two limits, counted at different moments.
+//
+// The per-person one (their account, or signed out their address) counts every attempt, before
+// anything is looked up: it bounds what an attempt can cost, which without a proven link is one
+// read of the links' database.
+//
+// The per-link one counts only uses of a link that was proven, by its secret or by a pending
+// invitation, and counts them before the host's session is touched: it is there to protect that
+// session and the host's server. A link's id is not secret (it is in the address's path, so in
+// chat previews and browser history), and counting unproven attempts against it would let anyone
+// who knows the id alone keep the link answering "too many tries" for the people invited. Guessing
+// the secret needs no limit of its own: it has 256 random bits.
+//
+// Keys are never logged.
+
+type Limited = 'ok' | 'busy' | 'unavailable';
+
+/** Outside development a missing limiter refuses every use, before anything is counted or looked
+ *  up, since a link's use reaches for the host's session. */
+function limitersBound(): boolean {
+	if (dev || (env.INVITE_PERSON_RATE_LIMITER && env.INVITE_LINK_RATE_LIMITER)) return true;
+	console.error('[invites] a rate limiter is not bound');
+	return false;
+}
+
+async function withinLimit(limiter: RateLimit | undefined, key: string): Promise<Limited> {
+	// Only in development: `limitersBound` has refused otherwise.
+	if (!limiter) return 'ok';
+	try {
+		return (await limiter.limit({ key })).success ? 'ok' : 'busy';
+	} catch (e) {
+		console.error(`[invites] rate limit unchecked: ${errorKind(e)}`);
 		return 'unavailable';
 	}
-	for (const [limiter, key] of limits) {
-		if (!limiter) continue;
-		try {
-			if (!(await limiter.limit({ key })).success) return 'busy';
-		} catch (e) {
-			console.error(`[invites] rate limit unchecked: ${errorKind(e)}`);
-			return 'unavailable';
-		}
-	}
-	return 'ok';
 }
 
 /** Who the per-person limit counts: the account, or signed out the address. */
@@ -257,16 +268,23 @@ async function check(
 ): Promise<Proof> {
 	// Nothing is looked up, counted or restored for what is not a link's id.
 	if (!isInviteId(input.id)) return { state: 'invalid' };
+	if (!limitersBound()) return { state: 'unavailable' };
 	const caller = await callerSession(request.locals.session ?? null);
-	const limit = await withinLimits(input.id, personKey(request, caller));
-	if (limit !== 'ok') return { state: limit };
+	const person = await withinLimit(env.INVITE_PERSON_RATE_LIMITER, personKey(request, caller));
+	if (person !== 'ok') return { state: person };
+	let invite: VerifiedInvite | null;
 	try {
-		const invite = await prove(request, input.id, input.secret);
-		return invite ? { invite, caller } : { state: 'invalid' };
+		invite = await prove(request, input.id, input.secret);
 	} catch (e) {
 		console.error(`[invites] link unchecked: ${errorKind(e)}`);
 		return { state: 'unavailable' };
 	}
+	// One answer for every link that is not proven, and none of them counts against any link.
+	if (!invite) return { state: 'invalid' };
+	// Proven: from here on the host's session may be used, so this use counts against the link.
+	const link = await withinLimit(env.INVITE_LINK_RATE_LIMITER, `link:${input.id}`);
+	if (link !== 'ok') return { state: link };
+	return { invite, caller };
 }
 
 async function eventPath(address: EventAddress): Promise<string> {

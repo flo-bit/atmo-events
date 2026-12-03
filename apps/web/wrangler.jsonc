@@ -77,13 +77,18 @@
 			"simple": { "limit": 10, "period": 60 }
 		},
 		{
-			// Every use of one invite link, by its id: opening it and answering through it.
+			// Uses of one invite link, by its id, once the link is proven (by its secret, or by the
+			// pending invitation of a browser that showed it): opening it and answering through it.
+			// Counted before the host's session is used, which is what it protects. An attempt
+			// that proves nothing is never counted here: the id is in the address, not secret,
+			// and could otherwise be used to lock the invited people out.
 			"name": "INVITE_LINK_RATE_LIMITER",
 			"namespace_id": "10801",
 			"simple": { "limit": 120, "period": 60 }
 		},
 		{
-			// Every use of any invite link by one person: their account, or signed out their address.
+			// Every attempt on any invite link by one person, proven or not: their account, or
+			// signed out their address. Counted first, before anything is looked up.
 			"name": "INVITE_PERSON_RATE_LIMITER",
 			"namespace_id": "10802",
 			"simple": { "limit": 30, "period": 60 }

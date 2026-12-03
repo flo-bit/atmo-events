@@ -46,9 +46,18 @@ Two things, both in `src/lib/private-events/server/invite-host.ts`, and nowhere 
 link's one event record, and add the request's own signed-in DID to the link's one space, after
 reading that space's policy to see it is still a single private event's. The
 account and the space come from the link's row, which only a proven secret (or pending invitation)
-selects; nothing in a request names a DID, a space or a member. Both limits are checked before the link is looked up: first `INVITE_PERSON_RATE_LIMITER` (per
-account, or per address when signed out), then `INVITE_LINK_RATE_LIMITER` (per link), so someone
-over their own limit uses up none of a link's. Outside development a missing limiter refuses.
+selects; nothing in a request names a DID, a space or a member. There are two rate limits, counted at different moments:
+
+- `INVITE_PERSON_RATE_LIMITER` (30 a minute per account, or per address when signed out) counts
+  every attempt, before anything is looked up. It bounds what an attempt costs, which without a
+  proven link is one read of the links' database.
+- `INVITE_LINK_RATE_LIMITER` (120 a minute per link) counts only uses of a link that was proven,
+  by its secret or by a pending invitation, and before the host's session is touched. It protects
+  that session and the host's server. An attempt that proves nothing is never counted against a
+  link: a link's id is in the address and is not secret, so counting those would let anyone who
+  knows the id keep the link answering "Too many tries" for the people invited.
+
+Outside development a missing limiter refuses every use, before anything is counted or looked up.
 
 ## The database
 

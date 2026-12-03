@@ -76,7 +76,11 @@ let link: { id: string; secret: string };
 const limit = { link: vi.fn(), person: vi.fn() };
 
 /** A request with its own session and cookie jar. */
-function request(caller: CallerSession | null, jar = new Map<string, string>()) {
+function request(
+	caller: CallerSession | null,
+	jar = new Map<string, string>(),
+	address = '192.0.2.7'
+) {
 	const session = caller ? { of: caller.did } : null;
 	if (session) mocks.callers.set(session, caller);
 	const options = new Map<string, unknown>();
@@ -97,7 +101,7 @@ function request(caller: CallerSession | null, jar = new Map<string, string>()) 
 				deleted.set(name, opts);
 			}
 		},
-		getClientAddress: () => '192.0.2.7'
+		getClientAddress: () => address
 	};
 }
 
@@ -318,23 +322,134 @@ describe('opening a link', () => {
 		expect(limit.link).not.toHaveBeenCalled();
 	});
 
-	it('is limited per person, then per link, before the link is looked up', async () => {
+	it('counts each attempt per person before the link is looked up, and a proven link’s use before the host’s session', async () => {
 		const order: string[] = [];
 		limit.person.mockImplementation(async () => (order.push('person'), { success: true }));
 		limit.link.mockImplementation(async () => (order.push('link'), { success: true }));
+		mocks.readInvitedEvent.mockImplementation(async () => {
+			order.push('host session');
+			return { uri: URI, cid: 'bafyevent', rkey: RKEY, value: RECORD };
+		});
+		const queried = () => made.queries.length;
+		limit.person.mockImplementationOnce(async () => {
+			expect(queried()).toBe(0);
+			order.push('person');
+			return { success: true };
+		});
+		limit.link.mockImplementationOnce(async () => {
+			// The link was looked up and proven before it is counted.
+			expect(queried()).toBe(1);
+			order.push('link');
+			return { success: true };
+		});
 		await openInvite(request(null), link);
-		expect(order).toEqual(['person', 'link']);
+		expect(order).toEqual(['person', 'link', 'host session']);
 		expect(limit.link).toHaveBeenCalledExactlyOnceWith({ key: `link:${link.id}` });
 		expect(limit.person).toHaveBeenCalledExactlyOnceWith({ key: 'ip:192.0.2.7' });
 		await openInvite(request(guestCaller), link);
 		expect(limit.person).toHaveBeenLastCalledWith({ key: `did:${GUEST}` });
 
-		made.queries.length = 0;
-		mocks.readInvitedEvent.mockClear();
+		// Answering counts the same way, before the guest is added.
+		order.length = 0;
+		mocks.admitGuest.mockImplementation(async () => void order.push('host session'));
+		await answerInvite(request(guestCaller), { ...link, status: 'going', cid: 'bafyevent' });
+		expect(order).toEqual(['person', 'link', 'host session']);
+	});
+
+	it('keeps a proven link over its limit away from the host’s session', async () => {
 		limit.link.mockResolvedValue({ success: false });
 		expect(await openInvite(request(null), link)).toEqual({ state: 'busy' });
-		expect(made.queries).toEqual([]);
+		expect(
+			await answerInvite(request(guestCaller), { ...link, status: 'going', cid: 'bafyevent' })
+		).toEqual({ state: 'busy' });
 		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
+		limit.link.mockRejectedValue(new Error('down'));
+		expect(await openInvite(request(null), link)).toEqual({ state: 'unavailable' });
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+	});
+
+	it('counts nothing against a link for an attempt that proves nothing', async () => {
+		const pending = request(null);
+		await openInvite(pending, link);
+		const other = await createInvite(made.db, { hostDid: HOST, eventKey: 'another' });
+		const [[cookie, value]] = [...pending.jar];
+		limit.link.mockClear();
+		mocks.readInvitedEvent.mockClear();
+
+		const going = { status: 'going' as const, cid: 'bafyevent' };
+		const attempts = [
+			// A wrong secret, an unknown id, a malformed secret, no secret and no pending invitation.
+			() => openInvite(request(null), { id: link.id, secret: 'A'.repeat(43) }),
+			() => openInvite(request(null), { id: 'A'.repeat(22), secret: link.secret }),
+			() => openInvite(request(null), { id: link.id, secret: 'nope' }),
+			() => openInvite(request(null), { id: link.id, secret: null }),
+			// Another link's secret, and another link's pending invitation.
+			() => openInvite(request(null), { id: link.id, secret: other.secret }),
+			() =>
+				openInvite(request(null, new Map([[cookie, value.replace(link.id, other.id)]])), {
+					id: other.id,
+					secret: null
+				}),
+			// The same through an answer, signed in.
+			() => answerInvite(request(guestCaller), { id: link.id, secret: 'A'.repeat(43), ...going }),
+			() => answerInvite(request(guestCaller), { id: link.id, secret: null, ...going })
+		];
+		for (const attempt of attempts) expect(await attempt()).toEqual({ state: 'invalid' });
+		await revokeInvites(made.db, { hostDid: HOST, eventKey: RKEY, id: link.id });
+		expect(await openInvite(request(null), link)).toEqual({ state: 'invalid' });
+		expect(await openInvite(request(null, pending.jar), { id: link.id, secret: null })).toEqual({
+			state: 'invalid'
+		});
+
+		expect(limit.link).not.toHaveBeenCalled();
+		// Each was counted against the person, and none reached the host's session.
+		expect(limit.person).toHaveBeenCalledTimes(1 + attempts.length + 2);
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+		expect(mocks.admitGuest).not.toHaveBeenCalled();
+	});
+
+	it('cannot be locked for its holders by someone who knows only its id, from many addresses', async () => {
+		// Limiters that count, with the limits of wrangler.jsonc.
+		const counts = new Map<string, number>();
+		const counting = (max: number) => ({
+			limit: async ({ key }: { key: string }) => {
+				counts.set(key, (counts.get(key) ?? 0) + 1);
+				return { success: counts.get(key)! <= max };
+			}
+		});
+		Object.assign(env, {
+			INVITE_PERSON_RATE_LIMITER: counting(30),
+			INVITE_LINK_RATE_LIMITER: counting(120)
+		});
+
+		// Ten addresses, each trying as often as its own limit allows and then some: 400 attempts
+		// in the minute, where 120 on the link would once have been enough.
+		const answers = new Map<string, number>();
+		for (let address = 0; address < 10; address++) {
+			for (let attempt = 0; attempt < 40; attempt++) {
+				const view = await openInvite(request(null, new Map(), `198.51.100.${address}`), {
+					id: link.id,
+					secret: 'A'.repeat(43)
+				});
+				answers.set(view.state, (answers.get(view.state) ?? 0) + 1);
+			}
+		}
+		// Each address got 30 "doesn't work" and then its own "too many tries".
+		expect(Object.fromEntries(answers)).toEqual({ invalid: 300, busy: 100 });
+		expect(counts.get(`link:${link.id}`)).toBeUndefined();
+		// One read of the links' database for each attempt within a person's limit, and no more.
+		expect(made.queries).toHaveLength(300);
+		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
+
+		// Someone the host invited, in the same minute: they see the event, and can answer.
+		expect((await openInvite(request(null), link)).state).toBe('event');
+		expect(
+			(await answerInvite(request(guestCaller), { ...link, status: 'going', cid: 'bafyevent' }))
+				.state
+		).toBe('answered');
+		expect(counts.get(`link:${link.id}`)).toBe(2);
 	});
 
 	it('does not count someone over their own limit against the link’s', async () => {
@@ -347,6 +462,7 @@ describe('opening a link', () => {
 		).toEqual({ state: 'busy' });
 		expect(limit.person).toHaveBeenCalledTimes(6);
 		expect(limit.link).not.toHaveBeenCalled();
+		// Nothing is looked up for them either.
 		expect(made.queries).toEqual([]);
 		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
 	});
@@ -365,6 +481,8 @@ describe('opening a link', () => {
 		}
 		expect(limit.link).not.toHaveBeenCalled();
 		expect(limit.person).not.toHaveBeenCalled();
+		// Refused before the link is looked up, too.
+		expect(made.queries).toEqual([]);
 		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
 		expect(mocks.admitGuest).not.toHaveBeenCalled();
 		mocks.dev.value = true;
@@ -557,7 +675,7 @@ describe('answering through a link', () => {
 		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
 	});
 
-	it('is limited per link and per person before anything is done', async () => {
+	it('is limited per person before anything is done', async () => {
 		limit.person.mockResolvedValue({ success: false });
 		expect(await answerInvite(request(guestCaller), { ...link, ...going })).toEqual({
 			state: 'busy'
