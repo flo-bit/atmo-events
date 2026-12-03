@@ -17,6 +17,8 @@ declare global {
 			pageTitle?: string;
 			pageDescription?: string;
 			ogImage?: string;
+			/** The link preview's title, when it is not the page's. */
+			ogTitle?: string;
 			reportSubject?: import('./lib/moderation/reporting').ReportSubject;
 			/** No description, title or image for link previews: the page is not to be shown around. */
 			noPreview?: boolean;

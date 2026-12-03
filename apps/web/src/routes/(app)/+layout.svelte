@@ -214,11 +214,11 @@
 	</p>
 {/if}
 
-<!-- The only owner of description/social tags; routes return pageDescription and ogImage. -->
+<!-- The only owner of description/social tags; routes return pageDescription, ogImage and ogTitle. -->
 <svelte:head>
 	{#if !page.data.noPreview}
 		<meta name="description" content={description} />
-		<meta property="og:title" content={page.data.pageTitle ?? 'atmo.rsvp'} />
+		<meta property="og:title" content={page.data.ogTitle ?? page.data.pageTitle ?? 'atmo.rsvp'} />
 		<meta property="og:description" content={description} />
 		<meta property="og:image" content={ogImage} />
 		<meta property="og:site_name" content="atmo.rsvp" />
