@@ -153,7 +153,17 @@ describe('an invite link to a private event', () => {
 		const row = hostPage.locator('[data-invite-link]');
 		await expect.poll(() => row.count(), soon).toBe(1);
 		await row.getByRole('button', { name: /^revoke$/i }).waitFor();
+		// Its row is one line beside Revoke, in the page's real sidebar.
+		const date = row.locator(':scope > span').first();
+		const { height, lineHeight, cut } = await date.evaluate((el) => ({
+			height: el.getBoundingClientRect().height,
+			lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+			cut: el.scrollWidth > el.clientWidth
+		}));
+		expect(height).toBeLessThan(lineHeight * 1.5);
+		expect(cut).toBe(false);
 		await shot(hostPage, '1-host-link-controls');
+		await shot(hostPage, '11-host-link-row-one-line');
 	});
 
 	it('gives nothing away on a GET: the page’s own answer has no event in it', async () => {
