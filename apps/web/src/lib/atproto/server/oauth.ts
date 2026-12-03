@@ -3,8 +3,8 @@ import { dev } from '$app/env';
 import { PUBLIC_SIGNUP_PDS_URL } from '$app/env/public';
 import { createAtprotoAuth, type AtprotoAuth } from '@svelte-atproto/oauth/server';
 import { cloudflareD1Sessions, cloudflareKV } from '@svelte-atproto/oauth/server/stores/cloudflare';
-import { ALLOW_SIGNUP, DEV_PORT, REDIRECT_PATH, scopes, signUpPDS } from '../settings';
-import { atprotoNetwork } from '../network';
+import { ALLOW_SIGNUP, DEV_PORT, LOGOUT_PATH, REDIRECT_PATH, scopes, signUpPDS } from '../settings';
+import { oauthNetwork } from '../../spaces/server/other-servers';
 import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
 
@@ -22,8 +22,11 @@ export function getAuth(): AtprotoAuth {
 			? (PUBLIC_SIGNUP_PDS_URL ?? signUpPDS[dev ? 'development' : 'production'])
 			: undefined,
 		redirectPath: REDIRECT_PATH,
+		logoutPath: LOGOUT_PATH,
 		devPort: DEV_PORT,
-		network: atprotoNetwork(),
+		// Every request the library makes has a time limit, and none that posts follows a
+		// redirect: the servers it talks to are ones other people chose.
+		network: oauthNetwork(),
 		// Sessions live in a D1 database of their own, with the lock that guards token refresh
 		// across Workers; no requestLock of ours. By name, so `vite dev` creates the table in the
 		// local database on first use. Deployed, the table comes from migrations/oauth, and a

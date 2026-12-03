@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { getAuth } from '#lib/atproto/server/oauth.js';
+import { LOGOUT_PATH } from '#lib/atproto/settings.js';
 import { clearedPendingCookie } from '#lib/private-events/server/pending-cookie.js';
 
 import { restoreDevTunnelOrigin } from '#lib/atproto/server/origin.js';
@@ -12,7 +13,9 @@ export const handle: Handle = async (input) => {
 	if (building) return input.resolve(input.event);
 	if (dev) restoreDevTunnelOrigin(input.event.url, env.OAUTH_PUBLIC_URL);
 	const { event } = input;
-	if (event.request.method === 'POST' && event.url.pathname === SIGN_OUT_PATH) {
+	// The address the library is configured with and its client posts to (LOGOUT_PATH), so its own
+	// sign-out, which revokes the grant, is never reached.
+	if (event.request.method === 'POST' && event.url.pathname === LOGOUT_PATH) {
 		return signOut(event);
 	}
 	const response = await getAuth().handle(input);
@@ -56,9 +59,6 @@ function crossOrigin(event: RequestEvent): boolean {
 		event.request.headers.get('sec-fetch-site') === 'cross-site'
 	);
 }
-
-/** Where the OAuth library's client sends a sign-out: its default, which this app does not change. */
-const SIGN_OUT_PATH = '/oauth/logout';
 
 const PRIVATE_HEADERS = { 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow' };
 

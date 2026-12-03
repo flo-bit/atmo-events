@@ -18,6 +18,7 @@ import {
 	authorizePreferredSocialClient,
 	authorizeMeetings
 } from './auth.svelte';
+import { LOGOUT_PATH } from './settings';
 import { CONNECTION_SCOPE, connectionCapability } from '../meet/connection';
 import { PREFERRED_CLIENT_COLLECTION, PREFERRED_CLIENT_SCOPE } from '@atmo-dev/kit/social';
 import { blueskyPostingScope, requiredScopes } from './settings';
@@ -282,8 +283,9 @@ describe('OAuth client integration', () => {
 		mocks.page.data = {};
 		expect(user.preferredSocialClient).toBeNull();
 	});
-	it('delegates revocation and cookie cleanup to the library', async () => {
+	it('posts a sign-out to the address the request hook answers it at', async () => {
 		await logout();
-		expect(mocks.logout).toHaveBeenCalledExactlyOnceWith();
+		expect(mocks.logout).toHaveBeenCalledExactlyOnceWith({ logoutPath: LOGOUT_PATH });
+		expect(LOGOUT_PATH).toBe('/oauth/logout');
 	});
 });

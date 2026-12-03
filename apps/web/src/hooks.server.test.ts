@@ -9,6 +9,7 @@ vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth }));
 vi.mock('#lib/atproto/server/origin.js', () => ({ restoreDevTunnelOrigin: vi.fn() }));
 
 const { handle } = await import('./hooks.server');
+const { LOGOUT_PATH } = await import('#lib/atproto/settings.js');
 
 /** What the framework's own serializer writes: name, value and each option, in one line. */
 const serialize = vi.fn(
@@ -74,7 +75,7 @@ describe('signing out', () => {
 	beforeEach(() => vi.clearAllMocks());
 
 	it('clears this browser’s sign-in and its pending invitation', async () => {
-		const response = await respond('/oauth/logout', false, undefined, 'POST', {
+		const response = await respond(LOGOUT_PATH, false, undefined, 'POST', {
 			origin: 'https://atmo.example',
 			'sec-fetch-site': 'same-origin'
 		});
@@ -84,7 +85,7 @@ describe('signing out', () => {
 	});
 
 	it('keeps the grant and the stored session, which the host’s invite links act with', async () => {
-		await respond('/oauth/logout', false, undefined, 'POST');
+		await respond(LOGOUT_PATH, false, undefined, 'POST');
 		// The library's handle would restore the session and then revoke and delete it.
 		expect(getAuth).not.toHaveBeenCalled();
 		expect(inner).not.toHaveBeenCalled();
@@ -96,7 +97,7 @@ describe('signing out', () => {
 			{ origin: 'https://evil.example' },
 			{ 'sec-fetch-site': 'cross-site' }
 		] as Record<string, string>[]) {
-			const response = await respond('/oauth/logout', false, undefined, 'POST', headers);
+			const response = await respond(LOGOUT_PATH, false, undefined, 'POST', headers);
 			expect(response.status).toBe(403);
 			expect(await response.json()).toEqual({ error: 'cross_origin_request' });
 			expect(response.headers.getSetCookie()).toEqual([]);
@@ -106,7 +107,7 @@ describe('signing out', () => {
 
 	it('leaves every other request to the library, and clears nothing there', async () => {
 		for (const [path, method] of [
-			['/oauth/logout', 'GET'],
+			[LOGOUT_PATH, 'GET'],
 			['/oauth/login', 'POST'],
 			['/invite/aaaaaaaaaaaaaaaaaaaaaa', 'GET'],
 			['/events', 'GET']

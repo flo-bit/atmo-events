@@ -130,5 +130,10 @@ export const signUpPDS = {
 // where to redirect after oauth login/signup
 export const REDIRECT_PATH = '/oauth/callback';
 
+// Where a sign-out is posted. One value for the OAuth library's server side, the browser's call
+// and the request hook that answers it (hooks.server.ts), so they cannot drift apart: a sign-out
+// that reached the library instead would revoke the grant the host's invite links act with.
+export const LOGOUT_PATH = '/oauth/logout';
+
 // redirect the user back to the page they were on before login
 export const REDIRECT_TO_LAST_PAGE_ON_LOGIN = true;

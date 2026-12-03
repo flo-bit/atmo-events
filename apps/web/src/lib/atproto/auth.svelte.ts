@@ -11,10 +11,10 @@ import { CONNECTION_SCOPE, connectionCapability } from '../meet/connection';
 import { HOST_SCOPES } from '../private-events/scopes';
 import {
 	login as oauthLogin,
+	logout as oauthLogout,
 	signup as oauthSignup,
 	requestPermissions
 } from '@svelte-atproto/oauth/client';
-export { logout } from '@svelte-atproto/oauth/client';
 import {
 	arrival,
 	clearAttempt,
@@ -29,6 +29,7 @@ import {
 } from './login-retry';
 import {
 	ALLOW_SIGNUP,
+	LOGOUT_PATH,
 	REDIRECT_TO_LAST_PAGE_ON_LOGIN,
 	getLoginScopes,
 	blueskyPostingScope,
@@ -52,6 +53,11 @@ export const user = {
 		return page.data?.canPostToBluesky === true;
 	}
 };
+
+/** Signs out, at the address the server takes a sign-out at. Rejects when it did not work. */
+export function logout() {
+	return oauthLogout({ logoutPath: LOGOUT_PATH });
+}
 
 /** Starts a sign-in (or, without a handle, a sign-up) and navigates to the person's server. */
 function begin(handle: string | undefined, scope: string[], returnTo: string) {

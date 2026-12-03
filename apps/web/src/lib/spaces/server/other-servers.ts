@@ -56,17 +56,82 @@ export function guardedSession(
 	};
 }
 
+type Send = AtprotoNetwork['fetch'];
+
+/** The signal a request already has, in either shape a library calls fetch in: as an option beside
+ *  an address, or on a `Request` passed alone. The OAuth library's signed requests are of the
+ *  second shape, and their signal is the one that matters: a stored session's whole-use limit
+ *  (`guardedSession`), or the deadline of the lock a token refresh runs under. Looking only at
+ *  the option would put the new limit in its place and drop it. */
+function ownSignal(input: Parameters<Send>[0], init: Parameters<Send>[1]): AbortSignal | undefined {
+	return init?.signal ?? (input instanceof Request ? input.signal : undefined);
+}
+
+function methodOf(input: Parameters<Send>[0], init: Parameters<Send>[1]): string {
+	return (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+}
+
+/** `send`, with every request ended after `limitOf` it, and when its own signal ends it. */
+function timeLimited(
+	send: Send,
+	limitOf: (method: string) => number,
+	extra: (method: string) => RequestInit = () => ({})
+): Send {
+	return (input, init) => {
+		const method = methodOf(input, init);
+		const limit = AbortSignal.timeout(limitOf(method));
+		const own = ownSignal(input, init);
+		return send(input, {
+			...init,
+			...extra(method),
+			signal: own ? AbortSignal.any([own, limit]) : limit
+		});
+	};
+}
+
 /** This deployment's network with the same time limit, for the library's identity lookups. The
  *  library races DNS against https with a signal of its own, so the limit joins that signal. */
 export function timeLimitedNetwork(): AtprotoNetwork {
 	const network = atprotoNetwork();
 	const { fetch: send } = network;
+	return { ...network, fetch: timeLimited(send, () => TIME_LIMIT_MS) };
+}
+
+/** As long as the OAuth library itself gives a token refresh at most: the rest of the lease of the
+ *  lock it runs under. A shorter limit here would cut a refresh off that the library would still
+ *  wait for, and a refresh token is used up once it was sent. */
+export const WRITE_LIMIT_MS = 20_000;
+
+/** This deployment's network for the OAuth library, which sends everything through it: its
+ *  lookups of a person's identity and of their server's OAuth metadata, pushed authorization
+ *  requests, token requests (sign-in, refresh) and revocations, and every request made with a
+ *  session, a signed-in person's own included. Those servers are ones other people chose. Left
+ *  alone the library gives most of these requests no time limit: restoring a stored session reads
+ *  the server's OAuth metadata first, and a server that never answers held whoever was waiting,
+ *  which for the reply bot is the cron.
+ *
+ *  - Reads (GET) end after the limit every other call to such a server has, 8 seconds.
+ *  - Everything else ends after 20: a write, an upload, a token request.
+ *  - Nothing but a read follows a redirect. No endpoint a token or a client assertion is posted
+ *    to may redirect, and followed, the post would go on to wherever that server says. The
+ *    library's own reads refuse redirects themselves; a person's reads from their own server are
+ *    left as they were.
+ *
+ *  A request keeps its own signal and ends with whichever comes first. */
+export function oauthNetwork(): AtprotoNetwork {
+	return withOAuthLimits(atprotoNetwork());
+}
+
+/** `oauthNetwork`, for any network profile. An isolated profile stays one: its own fetch still
+ *  checks every address and refuses every redirect, underneath these limits. */
+export function withOAuthLimits(network: AtprotoNetwork): AtprotoNetwork {
+	const { fetch: send } = network;
 	return {
 		...network,
-		fetch: (input, init) => {
-			const limit = AbortSignal.timeout(TIME_LIMIT_MS);
-			const signal = init?.signal ? AbortSignal.any([init.signal, limit]) : limit;
-			return send(input, { ...init, signal });
-		}
+		fetch: timeLimited(
+			send,
+			(method) => (method === 'GET' ? TIME_LIMIT_MS : WRITE_LIMIT_MS),
+			(method) => (method === 'GET' ? {} : { redirect: 'manual' })
+		)
 	};
 }
