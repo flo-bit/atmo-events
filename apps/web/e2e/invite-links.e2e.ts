@@ -85,6 +85,13 @@ async function coverImage(page: Page, link: string) {
 	return (await image.getAttribute('src'))!;
 }
 
+/** Whether a browser holds a pending invitation: the cookie a link's page leaves when it shows
+ *  the event (its name on the dev server, where there is no `__Host-` prefix). */
+async function holdsPending(page: Page) {
+	const cookies = await page.context().cookies(ATMO);
+	return cookies.some((cookie) => cookie.name === 'invite_pending' && cookie.value !== '');
+}
+
 /** Every address a page asks for, from now on. */
 function requestsOf(page: Page) {
 	const asked: string[] = [];
@@ -196,6 +203,8 @@ describe('an invite link to a private event', () => {
 		picture = await coverImage(page, link);
 		expect(asked.filter((url) => new URL(url).origin === new URL(PDS).origin)).toEqual([]);
 		expect(asked.filter((url) => url.includes(new URL(link).hash.slice(1)))).toEqual([]);
+		// Shown the event, the browser holds the pending invitation that its pictures go by.
+		expect(await holdsPending(page)).toBe(true);
 		await shot(page, '2-invite-signed-out');
 		await shot(page, '8-preview-cover-signed-out');
 		// Seeing it added no one.
@@ -296,11 +305,14 @@ describe('an invite link to a private event', () => {
 		await heading(guestPage).waitFor({ timeout: 30_000 });
 		await guestPage.getByText("You're Going").first().waitFor({ timeout: 30_000 });
 		await shot(guestPage, '10-returning-guest');
+		// Sent on to the event, they are left no pending invitation.
+		expect(await holdsPending(guestPage)).toBe(false);
 
 		// The host too, as before.
 		const page = await hostPage.context().newPage();
 		await page.goto(link, { waitUntil: 'networkidle' });
 		await page.waitForURL((url) => url.pathname === eventPath, { timeout: 30_000 });
+		expect(await holdsPending(page)).toBe(false);
 		await page.close();
 	});
 
@@ -320,6 +332,17 @@ describe('an invite link to a private event', () => {
 		// Their browser asked the host's server for nothing, and they are on no list.
 		expect(asked.filter((url) => new URL(url).origin === new URL(PDS).origin)).toEqual([]);
 		expect(await mayRead(stranger, space)).toBe(false);
+
+		// Their pending invitation goes when they sign out, so the next person at this browser
+		// gets neither the event's pictures nor the link without its secret.
+		const cover = `${ATMO}${picture}`;
+		expect(await holdsPending(page)).toBe(true);
+		expect((await page.request.get(cover)).status()).toBe(200);
+		await signOut(page);
+		expect(await holdsPending(page)).toBe(false);
+		expect((await page.request.get(cover)).status()).toBe(404);
+		await page.goto(link.split('#')[0], { waitUntil: 'networkidle' });
+		await inviteState(page, 'no-fragment').waitFor({ timeout: 30_000 });
 	});
 
 	it('stops working for a new person once revoked, while the earlier guest keeps access', async () => {

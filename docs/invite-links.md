@@ -27,10 +27,14 @@ own session can add a member. So atmo acts with the host's stored session when s
 - **Someone who is on the guest list already**, and signed in, is sent on to the event's own page,
   where their answer and the guest list are. So is the host. Whether a visitor is on the list is
   asked of the host's server as the host: the whole list is read (`listMembers`) and looked through
-  on atmo's side, so nothing about the visitor is sent. Someone the host took off the list is not
-  on it, and sees the plain preview. Their own RSVP record is not what decides: it stays in their
-  own repo after they are removed. The event's page then reads with the guest's own access, as any
-  visit of theirs does, which the host's server sees.
+  on atmo's side, so nothing about the visitor is sent. The same pages are read whoever opens the
+  link, signed in or not, to the end of the list or five pages of a thousand: finding the visitor
+  stops nothing, and no more of a page is looked at than was asked for. Otherwise a host running
+  their own server could list one person per page and count the pages asked for. Only an entry
+  that may read counts. Someone the host took off the list is not on it, and sees the plain
+  preview. Their own RSVP record is not what decides: it stays in their own repo after they are
+  removed. The event's page then reads with the guest's own access, as any visit of theirs does,
+  which the host's server sees.
 - **Pictures on a link's page** (the cover image, and any other picture atmo would serve) load
   from `/invite/{id}/picture/{cid}`. atmo reads the bytes with the host's session and passes them
   on itself, so the opener's browser never contacts the host's server. An image request cannot
@@ -41,12 +45,15 @@ own session can add a member. So atmo acts with the host's stored session when s
   (`private, no-cache` with an ETag), so a copy stops being shown once the link is revoked or the
   pending invitation is over. After an answer the cookie is gone and the person is a guest, whose
   pictures come from the event's own page.
-- **Signing in** loses the fragment. A proven secret leaves a pending invitation in an HttpOnly
-  cookie for 30 minutes: a MAC, under `COOKIE_SECRET`, over the link's id, an expiry and the stored
-  verifier. It holds no secret, opens that one link only and stops with it. Nothing about the link
-  goes into `returnTo` beyond the page's own path, and nothing about the person: that someone was
-  just asked for the private events permission is kept in the tab's `sessionStorage`, not in the
-  address as on an event's own page.
+- **Signing in** loses the fragment. An open that shows the secret and ends in showing the event
+  leaves a pending invitation in an HttpOnly cookie for 30 minutes: a MAC, under `COOKIE_SECRET`,
+  over the link's id, an expiry and the stored verifier. It holds no secret, opens that one link
+  only and stops with it. It is not left for a link over its limit or one that shows no event, it
+  is ended for the host or a guest who is sent on to the event's page and for anyone who answers,
+  and it is cleared at sign-out, so the next person at that browser does not come by it. Using it
+  does not make it last longer. Nothing about the link goes into `returnTo` beyond the page's own
+  path, and nothing about the person: that someone was just asked for the private events
+  permission is kept in the tab's `sessionStorage`, not in the address as on an event's own page.
 - **Answering** re-checks the link, adds the signed-in person with the host's session
   (`putMembers`, read and write), then writes the RSVP with the person's own session into their
   own repo. Any answer makes them a member. After that the event's own page is theirs, as for any
@@ -64,8 +71,8 @@ Four things, all in `src/lib/private-events/server/invite-host.ts`, and nowhere 
 call to the host's own server, as the host:
 
 1. Read the link's one event record (`getRecord`), to show the event.
-2. Read who is on the link's one space's list (`listMembers`), to see whether the signed-in
-   visitor is on it already. The visitor's DID is compared on atmo's side and is in no request.
+2. Read who is on the link's one space's list (`listMembers`), to see whether the visitor is on
+   it already. The visitor's DID is compared on atmo's side and is in no request.
 3. Add the request's own signed-in DID to that space (`putMembers`), after reading the space's
    policy (`getSpace`) to see it is still a single private event's. Only on an explicit answer.
 4. Read one picture from the host's own repo in that space (`getBlob`), after reading the event
@@ -75,9 +82,29 @@ The account, the repo and the space come from the link's row, which only a prove
 pending invitation) selects; nothing in a request names a DID, a space or a member. The one thing
 a request chooses is a picture's CID, among those the event's record cites.
 
-Before a visitor's explicit answer, nothing that identifies them reaches the host's server: 1, 2
-and 4 are the same requests whoever opens the link. What the host's server can see is that its own
-app asked, when, and whether the opener was signed in (only then is the list read).
+The host's server is one the host chose, and may be theirs to run. So every request made with
+their session goes out with `redirect: 'manual'` and a time limit of 8 seconds, and one use of the
+session, with all its requests, has 20 (`guardedSession` in `src/lib/spaces/server/other-servers.ts`).
+A redirect is a failure ("try again"), never followed: followed, it would turn a picture's route
+into a way to fetch any address through atmo. No more than 2 MB of any JSON answer is read. The
+reply bot's write for a person who mentioned it goes through the same guard.
+
+### What the host's server can tell apart
+
+Before a visitor's explicit answer, nothing that identifies them reaches the host's server.
+Opening a link makes the same requests, in the same order, with the same parameters and headers,
+for everyone who is not on the list with the right to read: the list (2), then the record (1),
+then for each picture the record and the blob (4). Signed in or out, listed without the right to
+read, or a stranger: the host's server cannot tell. What it can see:
+
+- that its own app opened the link, and when;
+- that the opener is the host (no request at all) or a guest who may read (the list, and then no
+  record). Both are followed by that person's own read of the event's page, which names them, as
+  any visit of theirs to that page does;
+- whether the opener's browser already holds a picture (it is then not asked for again).
+
+A host can make someone a member without asking them, and so learn that they opened a link, as
+they could by sending them the event's own address. That is the list's doing, not the link's.
 
 There are two rate limits, counted at different moments:
 
