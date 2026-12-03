@@ -27,15 +27,41 @@ const server = { post: vi.fn(async () => ({ ok: true })) };
 const serverClient = server as unknown as Client;
 const created = { ok: true, status: 200, data: { uri: 'at://did:plc:alice/rsvp/1' } };
 
+type Answer = { ok: boolean; status: number; data?: object; headers?: Headers };
+type Sent = { pathname: string; redirect: RequestRedirect | undefined; timeLimited: boolean };
+/** Every request the person's session was asked to send. */
+let sent: Sent[];
+/** What `restoreSession` hands out: the person's session, whose server answers as `post` says.
+ *  `post` hears each write as the bot's client was asked for it: its name, and its input. */
+function restored(post: (nsid: string, options: { input: unknown }) => Promise<Answer>) {
+	const handle = async (pathname: string, init: RequestInit) => {
+		sent.push({
+			pathname,
+			redirect: init.redirect,
+			timeLimited: init.signal instanceof AbortSignal && !init.signal.aborted
+		});
+		const answer = await post(pathname.replace('/xrpc/', ''), {
+			input: JSON.parse(String(init.body))
+		});
+		const headers = new Headers(answer.headers);
+		headers.set('content-type', 'application/json');
+		return new Response(JSON.stringify(answer.data ?? {}), { status: answer.status, headers });
+	};
+	return { did: alice, session: { handle }, client: { post: unusedClient } };
+}
+/** The session's own client, which follows redirects and waits without end: never used. */
+const unusedClient = vi.fn();
+
 beforeEach(() => {
 	vi.clearAllMocks();
+	sent = [];
 	mocks.viewerRsvp.mockResolvedValue(null);
 });
 
 describe('the reply bot acting for a person', () => {
-	it("restores their session through the OAuth library, and writes with that session's client", async () => {
+	it('restores their session through the OAuth library, and writes with that session', async () => {
 		const post = vi.fn(async () => created);
-		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+		mocks.restoreSession.mockResolvedValue(restored(post));
 		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('ok');
 		expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith(alice);
 		expect(post).toHaveBeenCalledExactlyOnceWith('com.atproto.repo.createRecord', {
@@ -48,6 +74,32 @@ describe('the reply bot acting for a person', () => {
 				})
 			}
 		});
+	});
+	it('writes without following a redirect and within a time limit, never with the session’s own client', async () => {
+		mocks.restoreSession.mockResolvedValue(restored(vi.fn(async () => created)));
+		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('ok');
+		expect(sent).toEqual([
+			{ pathname: '/xrpc/com.atproto.repo.createRecord', redirect: 'manual', timeLimited: true }
+		]);
+		expect(unusedClient).not.toHaveBeenCalled();
+	});
+	it('takes a redirect from their server for a failure to retry, and goes nowhere', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		for (const status of [301, 302, 307, 308]) {
+			sent = [];
+			const post = vi.fn(async () => ({
+				ok: false,
+				status,
+				headers: new Headers({ location: 'https://elsewhere.example/anything' })
+			}));
+			mocks.restoreSession.mockResolvedValue(restored(post));
+			expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
+			expect(sent).toHaveLength(1);
+		}
+		// Nothing was indexed as written, and no one is told to sign in again.
+		expect(server.post).not.toHaveBeenCalled();
+		expect(mocks.getGrantInfo).not.toHaveBeenCalled();
+		error.mockRestore();
 	});
 	it('asks them to sign in when there is no usable grant', async () => {
 		mocks.restoreSession.mockResolvedValue(null);
@@ -66,7 +118,7 @@ describe('the reply bot acting for a person', () => {
 	});
 	it('flips an earlier answer instead of adding a second record', async () => {
 		const post = vi.fn(async () => created);
-		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+		mocks.restoreSession.mockResolvedValue(restored(post));
 		mocks.viewerRsvp.mockResolvedValue({
 			rkey: 'old',
 			value: { status: `${RSVP_COLLECTION}#interested` }
@@ -82,7 +134,7 @@ describe('the reply bot acting for a person', () => {
 describe('a write their server refuses', () => {
 	const refused = (status: number, data: object = {}, headers = new Headers()) => {
 		const post = vi.fn(async () => ({ ok: false, status, data, headers }));
-		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+		mocks.restoreSession.mockResolvedValue(restored(post));
 	};
 	let error: ReturnType<typeof vi.spyOn>;
 	beforeEach(() => {
@@ -130,7 +182,7 @@ describe('a write their server refuses', () => {
 		const post = vi.fn(async () => {
 			throw gone;
 		});
-		mocks.restoreSession.mockResolvedValue({ did: alice, session: {}, client: { post } });
+		mocks.restoreSession.mockResolvedValue(restored(post));
 		expect(await rsvpOnBehalf(serverClient, alice, event)).toBe('error');
 		expect(error).toHaveBeenCalledExactlyOnceWith(expect.any(String), 'TokenRefreshError');
 	});
