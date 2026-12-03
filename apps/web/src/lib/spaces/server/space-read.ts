@@ -53,7 +53,10 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 /** The body, or null past `limit` bytes, read no further than that. */
-async function readUpTo(res: Response, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
+export async function readUpTo(
+	res: Response,
+	limit: number
+): Promise<Uint8Array<ArrayBuffer> | null> {
 	if (Number(res.headers.get('content-length')) > limit) {
 		await res.body?.cancel();
 		return null;

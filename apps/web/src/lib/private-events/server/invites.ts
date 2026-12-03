@@ -12,6 +12,7 @@ import { getProfileBlobUrl, type FlatEventRecord } from '#lib/contrail.js';
 import { parseEventDescription } from '#lib/server/event-description.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
 import { privateEventPath, singleEvent, type EventAddress, type RsvpStatus } from '../ids';
+import { isPictureCid } from '../pictures';
 import { holdsGuestGrant } from '../scopes';
 import { callerSession, type CallerSession } from './caller';
 import {
@@ -23,7 +24,14 @@ import {
 	readPrivateEventForEdit,
 	withoutSelfLoading
 } from './events';
-import { admitGuest, InviteHostError, readInvitedEvent, type HostFailure } from './invite-host';
+import {
+	admitGuest,
+	InviteHostError,
+	isOnGuestList,
+	readInvitedEvent,
+	readInvitedPicture,
+	type HostFailure
+} from './invite-host';
 import {
 	createInvite,
 	isInviteId,
@@ -174,8 +182,8 @@ export interface InvitedEvent {
 
 export type InviteView =
 	| { state: InviteProblem }
-	/** The host themselves: their own page of the event is the place to be. */
-	| { state: 'host'; href: string }
+	/** The host, or someone on the list already: their own page of the event is the place to be. */
+	| { state: 'member'; href: string }
 	| InvitedEvent;
 
 export type InviteAnswer =
@@ -295,7 +303,12 @@ async function eventPath(address: EventAddress): Promise<string> {
 /** What a link shows: the event, read with the host's session, and never who else is invited or
  *  has answered. Opening a link changes nothing anywhere: only an answer adds someone. And it
  *  never uses the visitor's own session: a read with their access would show the host's server
- *  who they are, when all they did was open a link. So someone already on the list sees this too. */
+ *  who they are, when all they did was open a link.
+ *
+ *  Someone signed in who is on the list already is sent to the event's own page, where their
+ *  answer and the guest list are. Whether they are is asked of the host's server as the host, for
+ *  the whole list, and looked up here: that server learns nothing about who opened the link.
+ *  Their visit to the event's page then uses their own access, as any guest's visit does. */
 export async function openInvite(
 	request: InviteRequest,
 	input: { id: string; secret: string | null }
@@ -304,10 +317,13 @@ export async function openInvite(
 	if ('state' in proof) return proof;
 	const { invite, caller } = proof;
 	const address = singleEvent(invite.hostDid, invite.eventKey);
-	if (caller?.did === address.host) return { state: 'host', href: await eventPath(address) };
+	if (caller?.did === address.host) return { state: 'member', href: await eventPath(address) };
 
 	let record;
 	try {
+		if (caller && (await isOnGuestList(invite, caller))) {
+			return { state: 'member', href: await eventPath(address) };
+		}
 		record = await readInvitedEvent(invite);
 	} catch (e) {
 		if (e instanceof InviteHostError) return { state: e.reason };
@@ -318,8 +334,8 @@ export async function openInvite(
 	// Whoever opens a link has not chosen to be seen by anyone yet: nothing the host put in the
 	// record may make their browser ask another service for something by itself.
 	const event = withoutSelfLoading(flat, { streams: true });
-	// Its pictures are served to people on the list only, so the page would show broken ones.
-	delete event.media;
+	// Its pictures stay, those atmo serves itself: the page loads them from this link's own route
+	// (`readInvitePicture`), never from the route for people on the list.
 
 	const host = (await namePeople([invite.hostDid])).get(invite.hostDid);
 	const avatar = getProfileBlobUrl(invite.hostDid, host?.value?.avatar);
@@ -375,4 +391,57 @@ export async function answerInvite(
 		return { state: 'not-saved', href };
 	}
 	return { state: 'answered', href };
+}
+
+/** What a picture request gets. `none` is one answer for a link that is not proven and for a
+ *  picture the event does not cite. `unchanged` is for a browser that holds the picture already. */
+export type InvitePicture =
+	| { state: 'picture'; bytes: Uint8Array<ArrayBuffer>; type: string }
+	| { state: 'unchanged' | 'none' | 'busy' | 'unavailable' };
+
+/** One of the event's pictures, for an invite link's page. An image request carries no fragment,
+ *  so what proves the link is the pending invitation, the cookie a browser got when it showed the
+ *  link's secret: the picture is there for as long as that is (half an hour from opening the
+ *  link), and stops with the link. Once someone has answered, the cookie is gone and they are on
+ *  the list, where the event's own page serves its pictures with their own access.
+ *
+ *  Limits, so that a page's pictures cost its link nothing: each request counts against the
+ *  person, under a key of its own, apart from opening and answering. A proven request that is
+ *  about to use the host's session counts against the link, also under a key of its own. A browser
+ *  that has the picture already (`held`) is told so without the host's session, and counts against
+ *  no link. */
+export async function readInvitePicture(
+	request: InviteRequest,
+	input: { id: string; cid: string; held: boolean }
+): Promise<InvitePicture> {
+	if (!isInviteId(input.id) || !isPictureCid(input.cid)) return { state: 'none' };
+	if (!limitersBound()) return { state: 'unavailable' };
+	const caller = await callerSession(request.locals.session ?? null);
+	const person = await withinLimit(
+		env.INVITE_PERSON_RATE_LIMITER,
+		`pictures:${personKey(request, caller)}`
+	);
+	if (person !== 'ok') return { state: person };
+	let invite: VerifiedInvite | null;
+	try {
+		// Never by a secret: an address must not carry one.
+		invite = await prove(request, input.id, null);
+	} catch (e) {
+		console.error(`[invites] link unchecked for a picture: ${errorKind(e)}`);
+		return { state: 'unavailable' };
+	}
+	if (!invite) return { state: 'none' };
+	// The link still stands, and a CID names the same bytes for good.
+	if (input.held) return { state: 'unchanged' };
+	const link = await withinLimit(env.INVITE_LINK_RATE_LIMITER, `link-pictures:${input.id}`);
+	if (link !== 'ok') return { state: link };
+	try {
+		const found = await readInvitedPicture(invite, input.cid);
+		return found ? { state: 'picture', ...found } : { state: 'none' };
+	} catch (e) {
+		// The page says why a link does not work; a picture is just not there for now.
+		if (e instanceof InviteHostError)
+			return { state: e.reason === 'gone' ? 'none' : 'unavailable' };
+		throw e;
+	}
 }

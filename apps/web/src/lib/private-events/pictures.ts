@@ -70,6 +70,13 @@ export function citedPicture(media: unknown, cid: string): Picture | null {
 	return media.find((item) => isPicture(item) && item.content.ref.$link === cid) ?? null;
 }
 
+/** Where an invite link's page loads one of the event's pictures: atmo's own route for that link,
+ *  which serves it only to a browser that showed the link's secret a short while ago. */
+export function invitePictureUrl(id: string): EventMediaUrl {
+	return ({ blob }) =>
+		`/invite/${encodeURIComponent(id)}/picture/${encodeURIComponent(blob.ref.$link)}`;
+}
+
 /** Where a page loads one of a private event's pictures: atmo's own route, which serves it only to
  *  someone who can see the event. The kit's components load it from a public CDN without this. */
 export function pictureUrl(rkey: string): EventMediaUrl {

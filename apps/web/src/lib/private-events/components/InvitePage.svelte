@@ -9,6 +9,7 @@
 	import { holdPrivateEmbeds } from '../embeds';
 	import { privateEventPath, RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '../ids';
 	import { answerInvite, openInvite } from '../invites.remote';
+	import { invitePictureUrl } from '../pictures';
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
 	import type { InviteProblem, InviteView } from '../server/invites';
@@ -44,7 +45,7 @@
 			view = { state: 'unavailable' };
 			return;
 		}
-		if (found.state === 'host') {
+		if (found.state === 'member') {
 			await toEvent(found.href);
 			return;
 		}
@@ -150,6 +151,7 @@
 			page.url.origin
 		)}
 		share={false}
+		mediaUrl={invitePictureUrl(id)}
 	>
 		{#snippet extraActions()}
 			{#if granted === false && user.did}
@@ -169,7 +171,7 @@
 			{/if}
 		{/snippet}
 	</EventView>
-{:else if view.state !== 'host'}
+{:else if view.state !== 'member'}
 	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
 		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Invitation</h1>
 		{#if view.state === 'opening'}

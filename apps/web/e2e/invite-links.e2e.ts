@@ -73,6 +73,25 @@ async function mayRead(who: Person, space: string) {
 	return answer.status === 200;
 }
 
+/** The event's cover image on a link's page, once it has loaded from the link's own picture route:
+ *  its address, and whether the browser drew it. */
+async function coverImage(page: Page, link: string) {
+	const route = `${new URL(link).pathname}/picture/`;
+	const image = page.locator(`img[src^="${route}"]`).first();
+	await image.waitFor({ timeout: 30_000 });
+	await expect
+		.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), soon)
+		.toBeGreaterThan(0);
+	return (await image.getAttribute('src'))!;
+}
+
+/** Every address a page asks for, from now on. */
+function requestsOf(page: Page) {
+	const asked: string[] = [];
+	page.on('request', (request) => asked.push(request.url()));
+	return asked;
+}
+
 const heading = (page: Page) => page.getByRole('heading', { name: eventName }).first();
 const inviteState = (page: Page, state: string) => page.locator(`[data-invite="${state}"]`);
 
@@ -94,6 +113,8 @@ describe('an invite link to a private event', () => {
 	let space: string;
 	let link: string;
 	let secondLink: string;
+	/** The cover image's address on the first link's page. */
+	let picture: string;
 
 	it('is made by the host, with its secret in the fragment', async () => {
 		host = await createPerson(`ihost${run}`);
@@ -149,6 +170,7 @@ describe('an invite link to a private event', () => {
 
 	it('shows a signed-out visitor the event, and not the guest list', async () => {
 		const page = await freshPage();
+		const asked = requestsOf(page);
 		await page.goto(link, { waitUntil: 'networkidle' });
 		await heading(page).waitFor({ timeout: 30_000 });
 		await page.getByText('Private event. Answering adds you to its guest list.').waitFor();
@@ -159,9 +181,51 @@ describe('an invite link to a private event', () => {
 		expect(await page.locator('meta[name=robots]').first().getAttribute('content')).toContain(
 			'noindex'
 		);
+		// The cover image, which atmo fetched with the host's session and serves itself: the
+		// visitor's browser asked the host's server for nothing.
+		picture = await coverImage(page, link);
+		expect(asked.filter((url) => new URL(url).origin === new URL(PDS).origin)).toEqual([]);
+		expect(asked.filter((url) => url.includes(new URL(link).hash.slice(1)))).toEqual([]);
 		await shot(page, '2-invite-signed-out');
+		await shot(page, '8-preview-cover-signed-out');
 		// Seeing it added no one.
 		expect(await mayRead(guest, space)).toBe(false);
+	});
+
+	it('serves the picture only to a browser that showed the link’s secret, and only one the event cites', async () => {
+		const address = `${ATMO}${picture}`;
+		// No pending invitation: a browser that never opened the link.
+		const bare = await fetch(address);
+		expect(bare.status).toBe(404);
+		expect(bare.headers.get('cache-control')).toBe('no-store');
+
+		// One that did: the picture, as an image that cannot run, kept by that browser alone.
+		const page = await freshPage();
+		await page.goto(link, { waitUntil: 'networkidle' });
+		await coverImage(page, link);
+		const served = await page.request.get(address);
+		expect(served.status()).toBe(200);
+		const headers = served.headers();
+		expect(headers['content-type']).toMatch(/^image\/(png|jpeg|webp|gif|avif)$/);
+		expect(headers['x-content-type-options']).toBe('nosniff');
+		expect(headers['content-security-policy']).toBe("default-src 'none'; sandbox");
+		expect(headers['cache-control']).toBe('private, no-cache');
+		expect(headers['referrer-policy']).toBe('no-referrer');
+		expect((await served.body()).length).toBeGreaterThan(100);
+		// It asks again before using its copy, and is told it still may.
+		const again = await page.request.get(address, {
+			headers: { 'if-none-match': headers.etag }
+		});
+		expect(again.status()).toBe(304);
+
+		// A blob the event does not cite, and the same picture under another link's address.
+		const uncited = address.replace(
+			/[^/]+$/,
+			'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy'
+		);
+		expect((await page.request.get(uncited)).status()).toBe(404);
+		const elsewhere = address.replace(/\/invite\/[^/]+/, `/invite/${'A'.repeat(22)}`);
+		expect((await page.request.get(elsewhere)).status()).toBe(404);
 	});
 
 	it('lets a guest sign in through the link, without the secret in any address', async () => {
@@ -178,7 +242,10 @@ describe('an invite link to a private event', () => {
 		expect(back.hash).toBe('');
 		await heading(guestPage).waitFor({ timeout: 30_000 });
 		await guestPage.getByRole('button', { name: /^going$/i }).waitFor();
+		// Signed in, the cover image is there as well, by the pending invitation.
+		await coverImage(guestPage, link);
 		await shot(guestPage, '3-invite-signed-in');
+		await shot(guestPage, '9-preview-cover-signed-in');
 
 		const secret = new URL(link).hash.slice(1);
 		expect(visited.filter((url) => url.includes(secret))).toEqual([]);
@@ -213,19 +280,36 @@ describe('an invite link to a private event', () => {
 		await page.close();
 	});
 
-	it('shows a guest who opens the link again the same preview, and the host their own event', async () => {
-		// Nothing is read with the guest's own access on opening, so the link cannot tell that they
-		// are a guest already; they can answer again from here.
+	it('sends a guest who opens the link again to the event, where their answer is', async () => {
 		await guestPage.goto(link, { waitUntil: 'networkidle' });
+		await guestPage.waitForURL((url) => url.pathname === eventPath, { timeout: 30_000 });
 		await heading(guestPage).waitFor({ timeout: 30_000 });
-		await guestPage.getByText('Private event. Answering adds you to its guest list.').waitFor();
-		expect(new URL(guestPage.url()).pathname).toBe(new URL(link).pathname);
-		expect(await guestPage.getByTestId('guest-list').count()).toBe(0);
+		await guestPage.getByText("You're Going").first().waitFor({ timeout: 30_000 });
+		await shot(guestPage, '10-returning-guest');
 
+		// The host too, as before.
 		const page = await hostPage.context().newPage();
 		await page.goto(link, { waitUntil: 'networkidle' });
 		await page.waitForURL((url) => url.pathname === eventPath, { timeout: 30_000 });
 		await page.close();
+	});
+
+	it('shows a signed-in stranger the plain preview, and adds no one', async () => {
+		const stranger = await createPerson(`istr${run}`);
+		const page = await signIn(browser, stranger);
+		contexts.push(page.context());
+		const asked = requestsOf(page);
+		await page.goto(link, { waitUntil: 'networkidle' });
+		await heading(page).waitFor({ timeout: 30_000 });
+		await page.getByText('Private event. Answering adds you to its guest list.').waitFor();
+		await page.getByRole('button', { name: /^going$/i }).waitFor();
+		expect(new URL(page.url()).pathname).toBe(new URL(link).pathname);
+		expect(await page.getByText("You're Going").count()).toBe(0);
+		expect(await page.getByTestId('guest-list').count()).toBe(0);
+		await coverImage(page, link);
+		// Their browser asked the host's server for nothing, and they are on no list.
+		expect(asked.filter((url) => new URL(url).origin === new URL(PDS).origin)).toEqual([]);
+		expect(await mayRead(stranger, space)).toBe(false);
 	});
 
 	it('stops working for a new person once revoked, while the earlier guest keeps access', async () => {
@@ -243,6 +327,9 @@ describe('an invite link to a private event', () => {
 		expect(await page.content()).not.toContain(eventName);
 		expect(await mayRead(late, space)).toBe(false);
 		await shot(page, '5-revoked-link');
+		// Its picture is gone with it, also for a browser that opened the link while it worked.
+		const earlier = await guestPage.request.get(`${ATMO}${picture}`);
+		expect(earlier.status()).toBe(404);
 		// A made-up link reads the same.
 		const unknown = `${ATMO}/invite/${'A'.repeat(22)}#${'A'.repeat(43)}`;
 		const other = await freshPage();
@@ -341,5 +428,24 @@ describe('an invite link to a private event', () => {
 		await page.waitForURL((url) => url.pathname === eventPath, { timeout: 45_000 });
 		await page.getByText("You're Interested").first().waitFor({ timeout: 30_000 });
 		expect(await mayRead(late, space)).toBe(true);
+	});
+
+	it('shows someone the host took off the list the plain preview again', async () => {
+		// `late` answered through the second link, and is on the list.
+		const page = await hostPage.context().newPage();
+		await page.goto(`${ATMO}${eventPath}`, { waitUntil: 'networkidle' });
+		const row = page.locator(`[data-guest="${late.did}"]`);
+		await row.waitFor({ timeout: 30_000 });
+		await row.getByRole('button', { name: /^remove$/i }).click();
+		await expect.poll(() => page.locator(`[data-guest="${late.did}"]`).count(), soon).toBe(0);
+		await page.close();
+		await expect.poll(() => mayRead(late, space), soon).toBe(false);
+
+		const removed = await signIn(browser, late);
+		contexts.push(removed.context());
+		await removed.goto(secondLink, { waitUntil: 'networkidle' });
+		await heading(removed).waitFor({ timeout: 30_000 });
+		await removed.getByText('Private event. Answering adds you to its guest list.').waitFor();
+		expect(new URL(removed.url()).pathname).toBe(new URL(secondLink).pathname);
 	});
 });
