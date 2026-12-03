@@ -75,6 +75,17 @@ export async function hasStoredSession(did: string): Promise<boolean> {
 	}
 }
 
+/** Deletes the account's stored session from atmo's session database, as if its grant had ended
+ *  (expired, or revoked at the PDS): signing out no longer removes it. */
+export async function dropStoredSession(did: string): Promise<void> {
+	const db = new DatabaseSync(await sessionDatabaseFile(), { timeout: 5000 });
+	try {
+		db.prepare('DELETE FROM oauth_sessions WHERE did = ?').run(did);
+	} finally {
+		db.close();
+	}
+}
+
 /** Restarts atmo's dev server, keeping its database and its secrets. */
 export async function restartAtmo(restartUrl: string) {
 	const response = await fetch(restartUrl, { method: 'POST' });

@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const inner = vi.fn();
+const logout = vi.fn();
+const restoreSession = vi.fn();
+const getAuth = vi.fn(() => ({ handle: inner, api: { logout, restoreSession } }));
 vi.mock('$app/env', () => ({ building: false, dev: false }));
-vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth: () => ({ handle: inner }) }));
+vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth }));
 vi.mock('#lib/atproto/server/origin.js', () => ({ restoreDevTunnelOrigin: vi.fn() }));
 
 const { handle } = await import('./hooks.server');
@@ -19,14 +22,15 @@ async function respond(
 	path: string,
 	isRemoteRequest = false,
 	response = new Response('ok'),
-	method = 'GET'
+	method = 'GET',
+	headers: Record<string, string> = {}
 ) {
 	inner.mockResolvedValue(response);
 	const url = new URL(`https://atmo.example${path}`);
 	const event = {
 		url,
 		isRemoteRequest,
-		request: new Request(url, { method }),
+		request: new Request(url, { method, headers }),
 		cookies: { serialize }
 	};
 	return handle({ event, resolve: vi.fn() } as never);
@@ -61,46 +65,55 @@ describe('response headers', () => {
 });
 
 describe('signing out', () => {
-	const PENDING =
-		'__Host-invite_pending=; path=/; httpOnly=true; secure=true; sameSite=lax; maxAge=0';
+	const CLEARED = [
+		'did=; path=/; maxAge=0',
+		'scope=; path=/; maxAge=0',
+		'__Host-invite_pending=; path=/; httpOnly=true; secure=true; sameSite=lax; maxAge=0'
+	];
 
-	it('ends a pending invitation, so the next person at this browser does not come by it', async () => {
-		const response = await respond('/oauth/logout', false, Response.json({ ok: true }), 'POST');
+	beforeEach(() => vi.clearAllMocks());
+
+	it('clears this browser’s sign-in and its pending invitation', async () => {
+		const response = await respond('/oauth/logout', false, undefined, 'POST', {
+			origin: 'https://atmo.example',
+			'sec-fetch-site': 'same-origin'
+		});
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual({ ok: true });
-		expect(response.headers.getSetCookie()).toEqual([PENDING]);
+		expect(response.headers.getSetCookie()).toEqual(CLEARED);
 	});
 
-	it('keeps the cookies the sign-out itself clears', async () => {
-		const answered = new Response('{"ok":true}', {
-			headers: [
-				['set-cookie', 'did=; Max-Age=0; Path=/'],
-				['set-cookie', 'scope=; Max-Age=0; Path=/']
-			]
-		});
-		const response = await respond('/oauth/logout', false, answered, 'POST');
-		expect(response.headers.getSetCookie()).toEqual([
-			'did=; Max-Age=0; Path=/',
-			'scope=; Max-Age=0; Path=/',
-			PENDING
-		]);
+	it('keeps the grant and the stored session, which the host’s invite links act with', async () => {
+		await respond('/oauth/logout', false, undefined, 'POST');
+		// The library's handle would restore the session and then revoke and delete it.
+		expect(getAuth).not.toHaveBeenCalled();
+		expect(inner).not.toHaveBeenCalled();
+		expect(logout).not.toHaveBeenCalled();
 	});
 
-	it('leaves it when the sign-out failed, and they are still signed in', async () => {
-		const failed = Response.json({ message: 'Unable to sign out. Try again.' }, { status: 503 });
-		const response = await respond('/oauth/logout', false, failed, 'POST');
-		expect(response.status).toBe(503);
-		expect(response.headers.getSetCookie()).toEqual([]);
+	it('refuses a sign-out sent from another site', async () => {
+		for (const headers of [
+			{ origin: 'https://evil.example' },
+			{ 'sec-fetch-site': 'cross-site' }
+		] as Record<string, string>[]) {
+			const response = await respond('/oauth/logout', false, undefined, 'POST', headers);
+			expect(response.status).toBe(403);
+			expect(await response.json()).toEqual({ error: 'cross_origin_request' });
+			expect(response.headers.getSetCookie()).toEqual([]);
+		}
+		expect(inner).not.toHaveBeenCalled();
 	});
 
-	it('touches it on no other request', async () => {
+	it('leaves every other request to the library, and clears nothing there', async () => {
 		for (const [path, method] of [
 			['/oauth/logout', 'GET'],
 			['/oauth/login', 'POST'],
 			['/invite/aaaaaaaaaaaaaaaaaaaaaa', 'GET'],
 			['/events', 'GET']
 		]) {
+			inner.mockClear();
 			const response = await respond(path, false, new Response('ok'), method);
+			expect(inner).toHaveBeenCalledOnce();
 			expect(response.headers.getSetCookie()).toEqual([]);
 		}
 	});

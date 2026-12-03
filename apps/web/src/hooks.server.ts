@@ -1,47 +1,70 @@
 import { building, dev } from '$app/env';
 import { env } from 'cloudflare:workers';
+import type { RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import { clearedPendingCookie } from '#lib/private-events/server/pending-cookie.js';
 
 import { restoreDevTunnelOrigin } from '#lib/atproto/server/origin.js';
 
-// The library owns OAuth routes, signed cookies, restoration, and revocation.
+// The library owns OAuth routes, signed cookies, and restoration. Sign-out is answered here.
 export const handle: Handle = async (input) => {
 	if (building) return input.resolve(input.event);
 	if (dev) restoreDevTunnelOrigin(input.event.url, env.OAUTH_PUBLIC_URL);
-	const response = await getAuth().handle(input);
-	// A pending invitation belongs to whoever opened the link in this browser. It goes when they
-	// sign out, so the next person at this browser does not come by it. The library answers the
-	// sign-out itself, and the framework adds no cookies to such an answer, so it is added here.
-	if (
-		input.event.request.method === 'POST' &&
-		input.event.url.pathname === SIGN_OUT_PATH &&
-		response.ok
-	) {
-		return withHeaders(response, {}, clearedPendingCookie(input.event.cookies));
+	const { event } = input;
+	if (event.request.method === 'POST' && event.url.pathname === SIGN_OUT_PATH) {
+		return signOut(event);
 	}
+	const response = await getAuth().handle(input);
 	// An invite link's page and every command's answer (a link is opened and answered by command):
 	// never indexed, and no address of theirs handed on to another site.
-	if (input.event.isRemoteRequest || input.event.url.pathname.startsWith('/invite/')) {
+	if (event.isRemoteRequest || event.url.pathname.startsWith('/invite/')) {
 		return withHeaders(response, PRIVATE_HEADERS);
 	}
 	return response;
 };
 
-/** Where the OAuth library takes a sign-out: its default, which this app does not change. */
+/**
+ * Signs this browser out and nothing else: its sign-in cookies go, the grant and the stored
+ * session stay. The host's invite links act with that stored session, and the library's own
+ * sign-out (which revokes the grant and deletes it) would stop every one of them.
+ * TODO: per-browser sessions and a "sign out everywhere" action (planning/sign-out-keeps-host-session.md).
+ *
+ * A pending invitation belongs to whoever opened the link in this browser, so it goes too: the
+ * next person at this browser does not come by it.
+ */
+function signOut(event: RequestEvent): Response {
+	// The library's check: a sign-out only from this site's own pages.
+	if (crossOrigin(event)) return Response.json({ error: 'cross_origin_request' }, { status: 403 });
+	const headers = new Headers();
+	// The library's sign-in cookies, cleared as it clears them. The framework adds no cookies to
+	// a response returned from here, so they are written out.
+	for (const name of AUTH_COOKIES) {
+		headers.append('set-cookie', event.cookies.serialize(name, '', { path: '/', maxAge: 0 }));
+	}
+	headers.append('set-cookie', clearedPendingCookie(event.cookies));
+	return Response.json({ ok: true }, { headers });
+}
+
+/** The cookies `@svelte-atproto/oauth` signs someone in with (it does not export their names). */
+const AUTH_COOKIES = ['did', 'scope'];
+
+function crossOrigin(event: RequestEvent): boolean {
+	const origin = event.request.headers.get('origin');
+	return (
+		(origin !== null && origin !== event.url.origin) ||
+		event.request.headers.get('sec-fetch-site') === 'cross-site'
+	);
+}
+
+/** Where the OAuth library's client sends a sign-out: its default, which this app does not change. */
 const SIGN_OUT_PATH = '/oauth/logout';
 
 const PRIVATE_HEADERS = { 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow' };
 
-function withHeaders(
-	response: Response,
-	headers: Record<string, string>,
-	cookie?: string
-): Response {
+function withHeaders(response: Response, headers: Record<string, string>): Response {
 	const add = (to: Headers) => {
 		for (const [name, value] of Object.entries(headers)) to.set(name, value);
-		if (cookie) to.append('set-cookie', cookie);
 	};
 	try {
 		add(response.headers);
