@@ -1,21 +1,28 @@
 <script lang="ts">
 	import { Avatar, Button, Input } from '@atmo-dev/kit';
 	import { invalidateAll } from '$app/navigation';
-	import { page } from '$app/state';
 	import { ANSWER_WORDS } from '../ids';
 	import { addGuest, removeGuest } from '../private-events.remote';
 	import type { Guest } from '../server/events';
+	import type { InviteLinkInfo } from '../server/invite-store';
+	import InviteLinks from './InviteLinks.svelte';
 
 	let {
 		rkey,
 		guests,
-		capped = false
-	}: { rkey: string; guests: Guest[]; capped?: boolean } = $props();
+		capped = false,
+		inviteLinks = null
+	}: {
+		rkey: string;
+		guests: Guest[];
+		capped?: boolean;
+		/** The host's links that still work; null when they couldn't be read. */
+		inviteLinks?: InviteLinkInfo[] | null;
+	} = $props();
 
 	let handle = $state('');
 	let busy = $state(false);
 	let failure: string | null = $state(null);
-	let copied = $state(false);
 
 	function answerWords(guest: Guest): string {
 		if (guest.answer) return ANSWER_WORDS[guest.answer];
@@ -50,11 +57,6 @@
 	}
 
 	const remove = (did: string) => change(() => removeGuest({ rkey, did }));
-
-	async function copyLink() {
-		await navigator.clipboard.writeText(page.url.origin + page.url.pathname);
-		copied = true;
-	}
 </script>
 
 <section data-testid="guest-list">
@@ -62,13 +64,10 @@
 		Guests
 	</h2>
 	<p class="text-base-600 dark:text-base-400 text-sm">
-		Only people you add can see this event. atmo doesn't tell them they were added, and nothing
-		shows on their side until they open the link. The link is the invitation, so send it to them
-		yourself.
+		Anyone with an invite link can see this event and joins by answering. Revoking a link keeps the
+		people who already joined.
 	</p>
-	<Button class="mt-2 w-full" size="sm" variant="secondary" onclick={copyLink}>
-		{copied ? 'Link copied' : 'Copy the link'}
-	</Button>
+	<InviteLinks {rkey} links={inviteLinks} />
 	<form class="mt-3 flex gap-2" onsubmit={add}>
 		<Input
 			name="guest-handle"

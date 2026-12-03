@@ -19,6 +19,7 @@ import {
 } from '#lib/spaces/server/space-read.js';
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
+import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
@@ -106,13 +107,22 @@ async function checkPrivateSpace(
 		if (isGone(e)) throw new PrivateEventRefused(whenGone);
 		throw e;
 	});
-	const policy = found.policy as
-		{ $type?: unknown; publicRead?: unknown; publishMembers?: unknown } | undefined;
-	if (policy?.$type !== 'com.atproto.memberspace.policy' || policy.publicRead === true) {
-		throw new PrivateEventRefused('not-private');
-	}
-	if (policy.publishMembers === true) throw new PrivateEventRefused('not-single');
+	const refused = policyRefusal(found.policy);
+	if (refused) throw new PrivateEventRefused(refused);
 	return space;
+}
+
+/** Why a space's policy, as `getSpace` gives it, is not a single private event's; null when it is.
+ *  One that anyone can read would publish what is written there. atmo never has a server show a
+ *  space's people to everyone on it, so one that does was made by something else under the same
+ *  type, and is not a single event's. */
+export function policyRefusal(value: unknown): 'not-private' | 'not-single' | null {
+	const policy = value as
+		{ $type?: unknown; publicRead?: unknown; publishMembers?: unknown } | null | undefined;
+	if (policy?.$type !== 'com.atproto.memberspace.policy' || policy.publicRead === true) {
+		return 'not-private';
+	}
+	return policy.publishMembers === true ? 'not-single' : null;
 }
 
 /** Makes a space of the caller's own if need be, then checks it. */
@@ -206,7 +216,7 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
  *  would load a poster or an "Event Image" link from wherever it points without a click. Null for
  *  what isn't an event, since a PDS doesn't validate a space record and any host could write one
  *  that breaks their guests' pages, and with no start, which every page needs. */
-function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
+export function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
 	const value = { ...record.value };
 	const pictures = Array.isArray(value.media) ? value.media.filter(isPicture) : [];
 	delete value.media;
@@ -223,6 +233,37 @@ function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
 		rkey: record.rkey,
 		uri: record.uri
 	};
+}
+
+/** Takes out of a page's copy what would make the kit's event view ask another service for
+ *  something as soon as the page opens, which tells that service someone is reading this event,
+ *  and when. A private event's page loads nothing from elsewhere without a click (./embeds.ts).
+ *  Never for the copy an edit starts from: what is taken out here would be lost on saving.
+ *
+ *  `bskyPostRef` opens the Bluesky comments of a post, by themselves when the event has no
+ *  description. atmo never sets it on a private event, which has no public post, so only a record
+ *  written by something else has one.
+ *
+ *  With `streams`, also every link to a stream.place stream: while the event is on, the view plays
+ *  the first one by itself. The link goes with it, since the view takes both from the same list. */
+export function withoutSelfLoading(
+	event: FlatEventRecord,
+	{ streams = false }: { streams?: boolean } = {}
+): FlatEventRecord {
+	const kept = { ...event };
+	delete kept.bskyPostRef;
+	if (streams && Array.isArray(kept.uris)) {
+		// As the view recognises one: a web address at stream.place naming an account.
+		kept.uris = kept.uris.filter(
+			(link) =>
+				!(
+					typeof link?.uri === 'string' &&
+					/^https?:\/\//i.test(link.uri) &&
+					parseStreamplaceLink(link.uri)
+				)
+		);
+	}
+	return kept;
 }
 
 /** Null for an event that isn't there and for a caller kept out alike, so a page can't tell one
@@ -291,7 +332,7 @@ export interface Person {
 }
 
 /** Everyone a page shows, from one lookup of public profiles for all of them. */
-async function namePeople(dids: string[]): Promise<Map<string, Person>> {
+export async function namePeople(dids: string[]): Promise<Map<string, Person>> {
 	const unique = [...new Set(dids)];
 	const [profiles, handles] = await Promise.all([
 		publicProfiles(unique),
@@ -406,7 +447,9 @@ export async function readPrivateEventPage(
 	}
 
 	return {
-		event,
+		// Its stream links stay: a host puts one there for the guests, and taking the player out
+		// would take the link with it.
+		event: withoutSelfLoading(event),
 		host: people.get(host) ?? { did: host },
 		attendees: {
 			going,
@@ -419,6 +462,14 @@ export async function readPrivateEventPage(
 		guests,
 		guestsCapped
 	};
+}
+
+/** The event alone, read with the caller's own access; null when it isn't there for them. */
+export async function readPrivateEvent(
+	caller: CallerSession,
+	address: EventAddress
+): Promise<FlatEventRecord | null> {
+	return readEvent(credentialSpaceReader(caller), address);
 }
 
 /** The caller's own event as stored, for its edit page; null when absent. */
@@ -507,7 +558,7 @@ export async function deletePrivateRsvp(
 
 /** A private space of the caller's own, checked before anything is written to it: one that was never
  *  made (`whenGone`), that anyone can read, or that isn't a single event's, is refused. */
-async function ownPrivateSpace(
+export async function ownPrivateSpace(
 	caller: CallerSession,
 	spaceKey: string,
 	whenGone: Refusal

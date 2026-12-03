@@ -11,6 +11,7 @@ import {
 	singleEvent
 } from '../ids';
 import { MAX_PICTURE_BYTES } from '../pictures';
+import type { FlatEventRecord } from '#lib/contrail.js';
 import type { CallerSession } from './caller';
 import type { Refusal } from './events';
 
@@ -45,7 +46,8 @@ const {
 	readPrivateEventPage,
 	readPrivateEventPicture,
 	removeGuest,
-	savePrivateEvent
+	savePrivateEvent,
+	withoutSelfLoading
 } = await import('./events');
 
 const HOST = 'did:plc:hosthosthosthosthosthost';
@@ -587,6 +589,23 @@ describe('readPrivateEventPage', () => {
 		expect(page?.event).not.toHaveProperty('media');
 	});
 
+	it('gives the kit no Bluesky comments to load by themselves, and keeps a stream the host linked', async () => {
+		const stream = { name: 'Stream', uri: 'https://stream.place/host.example.com' };
+		const bskyPostRef = {
+			uri: 'at://did:plc:x/app.bsky.feed.post/1',
+			cid: 'c',
+			showComments: true
+		};
+		theSpaceHolds({}, { ...RECORD, bskyPostRef, uris: [stream] } as typeof RECORD);
+		reader.writers.mockResolvedValue([]);
+		const page = await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
+		expect(page?.event).not.toHaveProperty('bskyPostRef');
+		expect(page?.event.uris).toEqual([stream]);
+		// The copy an edit starts from keeps it, or saving would drop it from the record.
+		const edit = await readPrivateEventForEdit(caller(HOST, HOST_SCOPE), RKEY);
+		expect(edit).toMatchObject({ bskyPostRef, uris: [stream] });
+	});
+
 	it('gives the kit no outside image to load by itself, and keeps the other links', async () => {
 		const menu = { name: 'Menu', uri: 'https://example.com/menu' };
 		const flyer = { name: 'Event Image', uri: 'https://images.example.com/flyer.jpg' };
@@ -1032,4 +1051,64 @@ describe('every write', () => {
 			expect(host.nsids()).toEqual(before.map((nsid) => `com.atproto.space.${nsid}`));
 		}
 	);
+});
+
+describe('what a page is given, so that nothing loads by itself', () => {
+	const event = {
+		...RECORD,
+		did: HOST,
+		rkey: RKEY,
+		uri: EVENT_URI,
+		cid: 'cid',
+		bskyPostRef: { uri: 'at://did:plc:x/app.bsky.feed.post/1', cid: 'c', showComments: true }
+	} as unknown as FlatEventRecord;
+	const menu = { name: 'Menu', uri: 'https://example.com/menu' };
+
+	it('never the post whose comments the view would fetch', () => {
+		expect(withoutSelfLoading(event)).not.toHaveProperty('bskyPostRef');
+		expect(withoutSelfLoading(event, { streams: true })).not.toHaveProperty('bskyPostRef');
+		// The event it was given is left as it was.
+		expect(event).toHaveProperty('bskyPostRef');
+	});
+
+	it('with `streams`, no link the view would play as a stream, in any form it recognises', () => {
+		const streams = [
+			'https://stream.place/host.example.com',
+			'http://stream.place/host.example.com',
+			'HTTPS://stream.place/host.example.com/',
+			'https://stream.place/did:plc:hosthosthosthosthosthost',
+			'https://stream.place/did%3Aplc%3Ahosthosthosthosthosthost'
+		].map((uri) => ({ uri, name: 'Stream' }));
+		const kept = withoutSelfLoading(
+			{ ...event, uris: [streams[0], menu, ...streams.slice(1)] },
+			{
+				streams: true
+			}
+		);
+		expect(kept.uris).toEqual([menu]);
+		// Without it they stay, link and all.
+		expect(withoutSelfLoading({ ...event, uris: [menu, ...streams] }).uris).toHaveLength(6);
+	});
+
+	it('keeps what the view shows only as a link', () => {
+		const links = [
+			menu,
+			// Not a stream's address: the view lists these, and plays nothing.
+			{ uri: 'https://stream.place/', name: 'Home' },
+			{ uri: 'https://stream.place/a/b', name: 'Deeper' },
+			{ uri: 'https://stream.place.example.com/host.example.com', name: 'Elsewhere' },
+			{ uri: 'https://example.com/stream.place/host.example.com', name: 'A path' },
+			// No web address, so the view takes it for no stream.
+			{ uri: 'stream.place/host.example.com', name: 'Bare' }
+		];
+		expect(withoutSelfLoading({ ...event, uris: links }, { streams: true }).uris).toEqual(links);
+	});
+
+	it('copes with links that are not links, as a PDS validates nothing in a space', () => {
+		const uris = [null, 5, { uri: 7 }, menu] as never;
+		expect(withoutSelfLoading({ ...event, uris }, { streams: true }).uris).toEqual(uris);
+		expect(withoutSelfLoading({ ...event, uris: 'nope' as never }, { streams: true }).uris).toBe(
+			'nope'
+		);
+	});
 });

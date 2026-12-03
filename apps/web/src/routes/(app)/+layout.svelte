@@ -216,11 +216,13 @@
 
 <!-- The only owner of description/social tags; routes return pageDescription and ogImage. -->
 <svelte:head>
-	<meta name="description" content={description} />
-	<meta property="og:title" content={page.data.pageTitle ?? 'atmo.rsvp'} />
-	<meta property="og:description" content={description} />
-	<meta property="og:image" content={ogImage} />
-	<meta property="og:site_name" content="atmo.rsvp" />
-	<meta name="twitter:card" content="summary_large_image" />
-	<meta name="twitter:image" content={ogImage} />
+	{#if !page.data.noPreview}
+		<meta name="description" content={description} />
+		<meta property="og:title" content={page.data.pageTitle ?? 'atmo.rsvp'} />
+		<meta property="og:description" content={description} />
+		<meta property="og:image" content={ogImage} />
+		<meta property="og:site_name" content="atmo.rsvp" />
+		<meta name="twitter:card" content="summary_large_image" />
+		<meta name="twitter:image" content={ogImage} />
+	{/if}
 </svelte:head>

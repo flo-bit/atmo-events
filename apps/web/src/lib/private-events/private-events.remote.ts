@@ -2,6 +2,7 @@ import { command } from '$app/server';
 import * as v from 'valibot';
 import { RSVP_STATUSES, singleEvent } from './ids';
 import { asCaller } from './server/command';
+import { revokeInviteLinks } from './server/invites';
 import {
 	addGuest as addGuestToEvent,
 	cancelPrivateEvent as cancelEvent,
@@ -20,8 +21,12 @@ export const savePrivateEvent = command(
 	(input) => asCaller((caller) => saveEvent(caller, input))
 );
 
+/** Its links go with it. If that fails, they lead to an event that is gone, which the page says. */
 export const cancelPrivateEvent = command(v.object({ rkey: rkeySchema }), ({ rkey }) =>
-	asCaller((caller) => cancelEvent(caller, rkey))
+	asCaller(async (caller) => {
+		await cancelEvent(caller, rkey);
+		await revokeInviteLinks(caller, { rkey }).catch(() => {});
+	})
 );
 
 export const rsvpToPrivateEvent = command(

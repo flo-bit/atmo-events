@@ -262,13 +262,11 @@ export async function signOut(page: Page) {
 	await settle(page);
 }
 
-/** Signs in again in a browser that signed in before. The PDS may still know the browser, and
- *  then asks for consent or for the account without the password. */
-export async function signInAgain(page: Page, who: Person) {
-	await page
-		.getByRole('button', { name: /^log in$/i })
-		.first()
-		.click();
+/** Signs in from the page a browser is on, also one that signed in before: the PDS may still know
+ *  the browser, and then asks for consent or for the account without the password. `opener` names
+ *  the button that opens the login dialog. */
+export async function signInAgain(page: Page, who: Person, opener: RegExp = /^log in$/i) {
+	await page.getByRole('button', { name: opener }).first().click();
 	await askToSignIn(page, who, []);
 	const password = page.locator('input[name=password]');
 	const consent = page.getByRole('button', { name: /^authorize$/i });

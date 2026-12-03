@@ -22,7 +22,7 @@ pnpm --filter web env:setup-dev
 pnpm dev
 ```
 
-D1 runs locally by default. Sign-in sessions are kept in a D1 database of their own; see [OAuth sessions](docs/oauth-sessions.md). Optionally fetch events with `pnpm --filter web backfill`.
+D1 runs locally by default. Sign-in sessions are kept in a D1 database of their own; see [OAuth sessions](docs/oauth-sessions.md). A private event's host can hand out [invite links](docs/invite-links.md), which have a database of their own too. Optionally fetch events with `pnpm --filter web backfill`.
 Run `pnpm check`, `pnpm test`, and `pnpm build` to validate changes.
 Shared event UI, types and helpers live in `@atmo-dev/kit/events` and `@atmo-dev/kit/events-data`, maintained in `00-atmo-kit/kit`. This repo owns the web app, adapters, routes and backend integrations; it no longer publishes a UI package.
 

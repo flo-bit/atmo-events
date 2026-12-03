@@ -21,6 +21,7 @@
 		"backfill:remote": "contrail backfill --config src/lib/contrail/cli.config.ts --remote",
 		"backfill:local": "node scripts/backfill-local.mjs",
 		"oauth:migrate-local": "wrangler d1 migrations apply atmo-events-oauth --local",
+		"invites:migrate-local": "wrangler d1 migrations apply atmo-events-invites --local",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "node --test scripts/test-build-worker.mjs scripts/test-backfill-local.mjs && vitest run && pnpm test:browser",
