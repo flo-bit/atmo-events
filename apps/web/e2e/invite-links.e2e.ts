@@ -181,7 +181,11 @@ describe('an invite link to a private event', () => {
 		expect(response.headers.get('x-robots-tag')).toContain('noindex');
 		const html = await response.text();
 		expect(html).not.toContain(eventName);
-		expect(html).not.toContain('og:image');
+		// A preview of no event: the same fixed picture for every link.
+		expect(html).toContain(
+			`<meta property="og:image" content="${new URL(link).origin}/og-invite.png"/>`
+		);
+		expect(html).toContain('<meta property="og:title" content="You\'re invited"/>');
 		expect(html).not.toContain(host.did);
 	});
 
@@ -194,7 +198,9 @@ describe('an invite link to a private event', () => {
 		await page.getByRole('button', { name: /^log in to rsvp$/i }).waitFor();
 		expect(await page.getByTestId('guest-list').count()).toBe(0);
 		expect(await page.content()).not.toContain(guest.did);
-		expect(await page.locator('meta[property="og:image"]').count()).toBe(0);
+		expect(await page.locator('meta[property="og:image"]').getAttribute('content')).toMatch(
+			/\/og-invite\.png$/
+		);
 		expect(await page.locator('meta[name=robots]').first().getAttribute('content')).toContain(
 			'noindex'
 		);

@@ -11,11 +11,11 @@ const { load } = await import('./+page.server');
 const GUEST = 'did:plc:guestguestguestguestgues';
 const ID = 'aaaaaaaaaaaaaaaaaaaaaa';
 
-function request(search = '') {
+function request(search = '', id = ID) {
 	const setHeaders = vi.fn();
-	const url = new URL(`https://atmo.example/invite/${ID}${search}`);
+	const url = new URL(`https://atmo.example/invite/${id}${search}`);
 	return {
-		event: { locals: { did: GUEST }, url, setHeaders, params: { id: ID } } as never,
+		event: { locals: { did: GUEST }, url, setHeaders, params: { id } } as never,
 		setHeaders
 	};
 }
@@ -29,12 +29,25 @@ beforeEach(() => {
 describe('the GET of an invite link’s page', () => {
 	it('looks nothing up and restores no one: the same answer for every id and visitor', () => {
 		const { event, setHeaders } = request();
-		expect(load(event)).toEqual({ pageTitle: 'Invitation', noPreview: true, spacesServer: null });
+		expect(load(event)).toEqual({
+			pageTitle: 'Invitation',
+			ogTitle: "You're invited",
+			pageDescription: 'A private event on atmo.rsvp.',
+			ogImage: 'https://atmo.example/og-invite.png',
+			spacesServer: null
+		});
 		expect(setHeaders).toHaveBeenCalledExactlyOnceWith({ 'cache-control': 'private, no-store' });
 		expect(restoreSession).not.toHaveBeenCalled();
 	});
 
 	it('reads nothing about a person from its address', () => {
 		expect(load(request(`?asked=${GUEST}`).event)).toEqual(load(request().event));
+	});
+
+	it('gives every link the same fixed preview, of no event', () => {
+		const first = load(request().event);
+		expect(load(request('', 'bbbbbbbbbbbbbbbbbbbbbb').event)).toEqual(first);
+		expect(load(request('', 'not-an-id%00<>').event)).toEqual(first);
+		expect(JSON.stringify(first)).not.toContain(ID);
 	});
 });

@@ -59,7 +59,17 @@ const icon = CalendarDays.map(
 			.join(' ')} />`
 ).join('');
 
+// The site's image and an invite link's. The invite one is the same for every link: it says
+// nothing about the event.
+const IMAGES = [
+	{ file: 'og.png', headline: 'Events for the<br />open social web.' },
+	{ file: 'og-invite.png', headline: 'You’re invited<br />to a private event.' }
+];
+
+// Full Chromium, not the headless shell: the shell draws the globe's hatching differently, and
+// the committed images were made with Chromium.
 const browser = await chromium.launch({
+	channel: 'chromium',
 	executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined
 });
 try {
@@ -67,7 +77,8 @@ try {
 		viewport: { width: 1200, height: 630 },
 		deviceScaleFactor: 1
 	});
-	await page.setContent(`<!doctype html>
+	for (const { file, headline } of IMAGES) {
+		await page.setContent(`<!doctype html>
 <html lang="en">
 <meta charset="utf-8" />
 <title>atmo.rsvp</title>
@@ -90,12 +101,13 @@ try {
 	<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${icon}</svg>
 	<div class="wordmark">atmo<span>.rsvp</span></div>
 </div>
-<h1>Events for the<br />open social web.</h1>
+<h1>${headline}</h1>
 <div class="globe">${globe}</div>
 </html>`);
-	await page.evaluate(() => document.fonts.ready);
-	await page.screenshot({ path: new URL('../static/og.png', import.meta.url).pathname });
-	console.log('Generated apps/web/static/og.png (1200 × 630).');
+		await page.evaluate(() => document.fonts.ready);
+		await page.screenshot({ path: new URL(`../static/${file}`, import.meta.url).pathname });
+		console.log(`Generated apps/web/static/${file} (1200 × 630).`);
+	}
 } finally {
 	await browser.close();
 }

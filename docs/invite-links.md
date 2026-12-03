@@ -45,6 +45,10 @@ own session can add a member. So atmo acts with the host's stored session when s
   (`private, no-cache` with an ETag), so a copy stops being shown once the link is revoked or the
   pending invitation is over. After an answer the cookie is gone and the person is a guest, whose
   pictures come from the event's own page.
+- **A link preview** (a chat app's card) is the same for every link: "You're invited", "A private
+  event on atmo.rsvp." and `static/og-invite.png`, made with `og.png` by
+  `pnpm --filter web generate:og`. Nothing in it comes from the event or the link, and the page
+  has no `og:url` or canonical address.
 - **Signing in** loses the fragment. An open that shows the secret and ends in showing the event
   leaves a pending invitation in an HttpOnly cookie for 30 minutes: a MAC, under `COOKIE_SECRET`,
   over the link's id, an expiry and the stored verifier. It holds no secret, opens that one link
