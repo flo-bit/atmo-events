@@ -46,6 +46,7 @@ import {
 	type VerifiedInvite
 } from './invite-store';
 import { invitesDb } from './invites-db';
+import { PENDING_COOKIE, PENDING_COOKIE_FLAGS } from './pending-cookie';
 import { verifiedHandle } from './people';
 
 /** What a request brings: its own session, its cookies and where it comes from. */
@@ -192,10 +193,6 @@ export type InviteAnswer =
 	| { state: 'not-saved'; href: string }
 	| { state: 'answered'; href: string };
 
-const PENDING_COOKIE = dev ? 'invite_pending' : '__Host-invite_pending';
-/** The same when it is set and when it is deleted. */
-const PENDING_COOKIE_FLAGS = { path: '/', httpOnly: true, secure: !dev, sameSite: 'lax' } as const;
-
 // Two limits, counted at different moments.
 //
 // The per-person one (their account, or signed out their address) counts every attempt, before
@@ -243,28 +240,34 @@ function personKey(request: InviteRequest, caller: CallerSession | null): string
 }
 
 /** The link, proven by its secret, or without one by the pending invitation this browser got when
- *  it showed the secret before signing in. A proven secret leaves that pending invitation. */
+ *  it showed the secret before signing in. Proving a link leaves nothing behind: the pending
+ *  invitation is left only by an open that ends in showing the event (`leavePending`). */
 async function prove(
 	request: InviteRequest,
 	id: string,
 	secret: string | null
 ): Promise<VerifiedInvite | null> {
 	const db = await invitesDb();
-	if (secret !== null) {
-		const invite = await verifyInvite(db, id, secret);
-		if (invite) {
-			// HttpOnly, and never in an address: the fragment does not survive a sign-in.
-			const token = await pendingToken(invite, env.COOKIE_SECRET);
-			request.cookies.set(PENDING_COOKIE, `${id}.${token}`, {
-				...PENDING_COOKIE_FLAGS,
-				maxAge: PENDING_MAX_AGE_SECONDS
-			});
-		}
-		return invite;
-	}
+	if (secret !== null) return verifyInvite(db, id, secret);
 	const [pendingId, ...token] = (request.cookies.get(PENDING_COOKIE) ?? '').split('.');
 	if (pendingId !== id) return null;
 	return verifyPendingInvite(db, id, token.join('.'), env.COOKIE_SECRET);
+}
+
+/** Leaves the pending invitation with a browser that showed the link's secret and is now shown
+ *  the event: what lets it come back from a sign-in, and load the event's pictures, without the
+ *  secret. HttpOnly, and never in an address: the fragment does not survive a sign-in. */
+async function leavePending(request: InviteRequest, id: string, invite: VerifiedInvite) {
+	const token = await pendingToken(invite, env.COOKIE_SECRET);
+	request.cookies.set(PENDING_COOKIE, `${id}.${token}`, {
+		...PENDING_COOKIE_FLAGS,
+		maxAge: PENDING_MAX_AGE_SECONDS
+	});
+}
+
+/** Ends it: for someone the event's own page is the place for, who needs no invitation. */
+function endPending(request: InviteRequest) {
+	request.cookies.delete(PENDING_COOKIE, PENDING_COOKIE_FLAGS);
 }
 
 type Proof =
@@ -307,8 +310,12 @@ async function eventPath(address: EventAddress): Promise<string> {
  *
  *  Someone signed in who is on the list already is sent to the event's own page, where their
  *  answer and the guest list are. Whether they are is asked of the host's server as the host, for
- *  the whole list, and looked up here: that server learns nothing about who opened the link.
- *  Their visit to the event's page then uses their own access, as any guest's visit does. */
+ *  the whole list, and looked up here: that server learns nothing about who opened the link, and
+ *  sees the same requests from everyone who is not on the list, signed in or not. Their visit to
+ *  the event's page then uses their own access, as any guest's visit does.
+ *
+ *  The pending invitation is left only when the event is shown, and ended for someone sent on to
+ *  the event's own page. */
 export async function openInvite(
 	request: InviteRequest,
 	input: { id: string; secret: string | null }
@@ -317,11 +324,17 @@ export async function openInvite(
 	if ('state' in proof) return proof;
 	const { invite, caller } = proof;
 	const address = singleEvent(invite.hostDid, invite.eventKey);
-	if (caller?.did === address.host) return { state: 'member', href: await eventPath(address) };
+	if (caller?.did === address.host) {
+		endPending(request);
+		return { state: 'member', href: await eventPath(address) };
+	}
 
 	let record;
 	try {
-		if (caller && (await isOnGuestList(invite, caller))) {
+		// Read for everyone, signed in or not, so that the host's server sees the same requests
+		// from every opener who is not on the list.
+		if (await isOnGuestList(invite, caller)) {
+			endPending(request);
 			return { state: 'member', href: await eventPath(address) };
 		}
 		record = await readInvitedEvent(invite);
@@ -339,6 +352,9 @@ export async function openInvite(
 
 	const host = (await namePeople([invite.hostDid])).get(invite.hostDid);
 	const avatar = getProfileBlobUrl(invite.hostDid, host?.value?.avatar);
+	// Only now, with the event about to be shown, and only for a secret shown in this request: a
+	// pending invitation is not made longer by being used.
+	if (input.secret !== null) await leavePending(request, input.id, invite);
 	return {
 		state: 'event',
 		eventData: event,
@@ -380,7 +396,7 @@ export async function answerInvite(
 	}
 
 	// On the list from here on, so the event's own page is theirs and the pending invitation is done.
-	request.cookies.delete(PENDING_COOKIE, PENDING_COOKIE_FLAGS);
+	endPending(request);
 	const href = await eventPath(address);
 	try {
 		await putPrivateRsvp(caller, address, { status: input.status, cid: input.cid });

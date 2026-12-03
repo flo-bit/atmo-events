@@ -314,8 +314,12 @@ describe('opening a link', () => {
 		);
 		// Its pictures, those atmo serves itself, for the page to load from the link's own route.
 		expect(view.eventData.media).toEqual([RECORD.media[0]]);
-		// Signed out, no one is looked for on the guest list.
-		expect(mocks.isOnGuestList).not.toHaveBeenCalled();
+		// The guest list is read for someone signed out too, who is on none: the host's server
+		// sees the same requests whether or not the opener is signed in.
+		expect(mocks.isOnGuestList).toHaveBeenCalledExactlyOnceWith(
+			mocks.readInvitedEvent.mock.calls[0][0],
+			null
+		);
 		const [invite] = mocks.readInvitedEvent.mock.calls[0];
 		expect(isVerifiedInvite(invite)).toBe(true);
 		expect(invite).toEqual({ hostDid: HOST, eventKey: RKEY });
@@ -622,6 +626,20 @@ describe('opening a link', () => {
 		expect(mocks.isOnGuestList).toHaveBeenCalledOnce();
 	});
 
+	it('uses the host’s session the same way for everyone who is not on the list, signed in or not', async () => {
+		const order: string[] = [];
+		mocks.isOnGuestList.mockImplementation(async () => (order.push('list'), false));
+		mocks.readInvitedEvent.mockImplementation(async () => {
+			order.push('event');
+			return { uri: URI, cid: 'bafyevent', rkey: RKEY, value: RECORD };
+		});
+		for (const visitor of [null, guestCaller, ungranted]) {
+			order.length = 0;
+			expect((await openInvite(request(visitor), link)).state).toBe('event');
+			expect(order).toEqual(['list', 'event']);
+		}
+	});
+
 	it('looks for no one on the list for a link that is not proven, or over its limit', async () => {
 		await openInvite(request(guestCaller), { id: link.id, secret: 'A'.repeat(43) });
 		limit.link.mockResolvedValue({ success: false });
@@ -643,6 +661,86 @@ describe('opening a link', () => {
 		expect(mocks.readPrivateEvent).not.toHaveBeenCalled();
 		expect(mocks.readInvitedEvent).not.toHaveBeenCalled();
 		expect(mocks.isOnGuestList).not.toHaveBeenCalled();
+	});
+});
+
+describe('a pending invitation, and when it is left', () => {
+	const PENDING = '__Host-invite_pending';
+
+	it('is left only once the event is about to be shown', async () => {
+		let jarAtRead = -1;
+		const req = request(null);
+		mocks.readInvitedEvent.mockImplementation(async () => {
+			jarAtRead = req.jar.size;
+			return { uri: URI, cid: 'bafyevent', rkey: RKEY, value: RECORD };
+		});
+		expect((await openInvite(req, link)).state).toBe('event');
+		expect(jarAtRead).toBe(0);
+		expect(req.jar.has(PENDING)).toBe(true);
+	});
+
+	it('is not left by a proven link that is over its limit, so it opens no pictures either', async () => {
+		limit.link.mockResolvedValue({ success: false });
+		const req = request(null);
+		expect(await openInvite(req, link)).toEqual({ state: 'busy' });
+		expect(req.jar.size).toBe(0);
+		limit.link.mockResolvedValue({ success: true });
+		expect(await readInvitePicture(req, { id: link.id, cid: CID, held: false })).toEqual({
+			state: 'none'
+		});
+	});
+
+	it('is not left when no event is shown: the host away, a failure, an event that is gone', async () => {
+		for (const reason of ['host-away', 'unavailable', 'gone'] as const) {
+			const req = request(guestCaller);
+			mocks.readInvitedEvent.mockRejectedValue(new InviteHostError(reason));
+			expect(await openInvite(req, link)).toEqual({ state: reason });
+			expect(req.jar.size).toBe(0);
+		}
+		// Nor for a record that is not an event.
+		mocks.readInvitedEvent.mockResolvedValue({
+			uri: URI,
+			cid: 'c',
+			rkey: RKEY,
+			value: { name: 1 }
+		});
+		const req = request(null);
+		expect(await openInvite(req, link)).toEqual({ state: 'gone' });
+		expect(req.jar.size).toBe(0);
+	});
+
+	it('is not left for the host or a guest sent on to the event, and one they hold is ended', async () => {
+		// Opened signed out first, in this browser, and then signed in.
+		const first = request(null);
+		await openInvite(first, link);
+		expect(first.jar.has(PENDING)).toBe(true);
+		const flags = { path: '/', httpOnly: true, secure: true, sameSite: 'lax' };
+
+		const asHost = request(hostCaller, new Map(first.jar));
+		expect((await openInvite(asHost, link)).state).toBe('member');
+		expect(asHost.jar.size).toBe(0);
+		expect(asHost.deleted.get(PENDING)).toEqual(flags);
+
+		mocks.isOnGuestList.mockResolvedValue(true);
+		const asGuest = request(guestCaller, new Map(first.jar));
+		expect((await openInvite(asGuest, link)).state).toBe('member');
+		expect(asGuest.jar.size).toBe(0);
+		expect(asGuest.deleted.get(PENDING)).toEqual(flags);
+		// Also on the way back from a sign-in, by the pending invitation alone.
+		const back = request(guestCaller, new Map(first.jar));
+		expect((await openInvite(back, { id: link.id, secret: null })).state).toBe('member');
+		expect(back.jar.size).toBe(0);
+	});
+
+	it('is not made to last longer by being used', async () => {
+		const first = request(null);
+		await openInvite(first, link);
+		const [[, value]] = [...first.jar];
+		const back = request(guestCaller, first.jar);
+		expect((await openInvite(back, { id: link.id, secret: null })).state).toBe('event');
+		// The same cookie, not set again.
+		expect(back.options.size).toBe(0);
+		expect(back.jar.get(PENDING)).toBe(value);
 	});
 });
 
@@ -871,6 +969,7 @@ describe('a picture on a link’s page', () => {
 		await openInvite(first, link);
 		limit.link.mockClear();
 		limit.person.mockClear();
+		mocks.isOnGuestList.mockClear();
 		made.queries.length = 0;
 		return request(caller, first.jar);
 	}
