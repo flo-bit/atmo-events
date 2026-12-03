@@ -1,6 +1,6 @@
 // Where a sign-in is kept: in atmo's own session database (OAUTH_DB, local D1 here), through the
-// OAuth library. Signing out removes it, signing in again stores a new one, and it outlives the
-// process that stored it.
+// OAuth library. Signing out signs out only that browser and keeps it (the host's invite links act
+// with it), signing in again stores a new one, and it outlives the process that stored it.
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import {
@@ -45,11 +45,13 @@ describe('a sign-in kept in the session database', () => {
 		expect(await hasStoredSession(who.did)).toBe(true);
 	});
 
-	it('is removed when they sign out, and the browser is signed out', async () => {
+	it('is kept when they sign out, and the browser is signed out', async () => {
 		await page.goto(ATMO, { waitUntil: 'networkidle' });
 		await signOut(page);
-		expect(await hasStoredSession(who.did)).toBe(false);
+		expect(await hasStoredSession(who.did)).toBe(true);
 		expect(await signedInAt(page)).toBe(false);
+		const cookies = await page.context().cookies(ATMO);
+		expect(cookies.filter((cookie) => cookie.name === 'did' && cookie.value !== '')).toEqual([]);
 	});
 
 	it('is stored again when they sign in again', async () => {

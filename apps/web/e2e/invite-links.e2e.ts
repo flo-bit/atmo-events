@@ -1,6 +1,7 @@
 // Invite links to a private event, on a PDS with spaces: the host makes a link, a signed-out
 // visitor sees the event through it, a guest signs in through it and answers, which puts them on
-// the event's list; the host revokes it; and with the host signed out a link says so. Every step
+// the event's list; the host revokes it; a link keeps working after the host signs out, and once
+// the host's grant is gone a link says so. Every step
 // goes through real sign-ins and consent at the PDS, and what lands there is checked at the PDS.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +13,7 @@ import {
 	PDS,
 	authorize,
 	createPerson,
+	dropStoredSession,
 	hasStoredSession,
 	signIn,
 	signInAgain,
@@ -431,9 +433,19 @@ describe('an invite link to a private event', () => {
 		expect(await mayRead(asker, space)).toBe(false);
 	});
 
-	it('says the host must sign in again while the host is signed out', async () => {
+	it('keeps working after the host signs out', async () => {
 		await hostPage.goto(ATMO, { waitUntil: 'networkidle' });
 		await signOut(hostPage);
+		expect(await hasStoredSession(host.did)).toBe(true);
+
+		const page = await freshPage();
+		await page.goto(secondLink, { waitUntil: 'networkidle' });
+		await heading(page).waitFor({ timeout: 30_000 });
+		expect(await inviteState(page, 'host-away').count()).toBe(0);
+	});
+
+	it('says the host must sign in again once the host’s grant is gone', async () => {
+		await dropStoredSession(host.did);
 		expect(await hasStoredSession(host.did)).toBe(false);
 
 		const page = await freshPage();
