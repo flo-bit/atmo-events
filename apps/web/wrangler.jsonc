@@ -82,13 +82,15 @@
 			// Counted before the host's session is used, which is what it protects. An attempt
 			// that proves nothing is never counted here: the id is in the address, not secret,
 			// and could otherwise be used to lock the invited people out.
+			// The link's pictures count apart, under a key of their own.
 			"name": "INVITE_LINK_RATE_LIMITER",
 			"namespace_id": "10801",
 			"simple": { "limit": 120, "period": 60 }
 		},
 		{
 			// Every attempt on any invite link by one person, proven or not: their account, or
-			// signed out their address. Counted first, before anything is looked up.
+			// signed out their address. Counted first, before anything is looked up. Their picture
+			// requests count apart, under a key of their own.
 			"name": "INVITE_PERSON_RATE_LIMITER",
 			"namespace_id": "10802",
 			"simple": { "limit": 30, "period": 60 }
