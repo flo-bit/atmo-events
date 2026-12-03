@@ -18,8 +18,7 @@ own session can add a member. So atmo acts with the host's stored session when s
   grant keeps being used, and the host can sign out or revoke access at any time.
 - **Opening a link** is a POST from the page's script with the secret; the GET of the page looks
   nothing up. The server checks the verifier, restores the host's session, reads the event record
-  from the host's own repo and returns the event. Never the guest list, and not the event's
-  pictures, which are served to people on the list only. The visitor's own session is never used
+  from the host's own repo and returns the event. Never the guest list, and not the event's pictures, which are served to people on the list only. Nor anything that would make the opener's browser ask another service for something by itself: links to a stream.place stream (the event view plays one while the event is on) and a linked Bluesky post (it loads the post's comments) are left out of the preview. The visitor's own session is never used
   to open a link, also when they are signed in: a read with their access would tell the host's
   server who opened it. So a guest who opens a link again sees the same preview; only the host is
   sent on to their event.

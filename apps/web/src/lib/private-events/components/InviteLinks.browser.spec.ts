@@ -140,10 +140,14 @@ describe('a host’s invite links', () => {
 		render(InviteLinks, { rkey: '3kabc', links: [LINK] });
 		await copyButton().click();
 		await expect.element(page.getByRole('textbox', { name: 'Invite link' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Link copied' })).toBeVisible();
 		await page.getByRole('button', { name: 'Revoke' }).click();
 		await expect
 			.poll(() => page.getByRole('textbox', { name: 'Invite link' }).elements())
 			.toHaveLength(0);
+		// Nor does the button go on saying a link was copied that no longer works.
+		expect(page.getByRole('button', { name: 'Link copied' }).elements()).toHaveLength(0);
+		await expect.element(copyButton()).toBeVisible();
 	});
 
 	it('says when the links could not be read, rather than showing none', async () => {

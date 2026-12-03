@@ -19,6 +19,7 @@ import {
 } from '#lib/spaces/server/space-read.js';
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
+import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
@@ -234,6 +235,37 @@ export function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | 
 	};
 }
 
+/** Takes out of a page's copy what would make the kit's event view ask another service for
+ *  something as soon as the page opens, which tells that service someone is reading this event,
+ *  and when. A private event's page loads nothing from elsewhere without a click (./embeds.ts).
+ *  Never for the copy an edit starts from: what is taken out here would be lost on saving.
+ *
+ *  `bskyPostRef` opens the Bluesky comments of a post, by themselves when the event has no
+ *  description. atmo never sets it on a private event, which has no public post, so only a record
+ *  written by something else has one.
+ *
+ *  With `streams`, also every link to a stream.place stream: while the event is on, the view plays
+ *  the first one by itself. The link goes with it, since the view takes both from the same list. */
+export function withoutSelfLoading(
+	event: FlatEventRecord,
+	{ streams = false }: { streams?: boolean } = {}
+): FlatEventRecord {
+	const kept = { ...event };
+	delete kept.bskyPostRef;
+	if (streams && Array.isArray(kept.uris)) {
+		// As the view recognises one: a web address at stream.place naming an account.
+		kept.uris = kept.uris.filter(
+			(link) =>
+				!(
+					typeof link?.uri === 'string' &&
+					/^https?:\/\//i.test(link.uri) &&
+					parseStreamplaceLink(link.uri)
+				)
+		);
+	}
+	return kept;
+}
+
 /** Null for an event that isn't there and for a caller kept out alike, so a page can't tell one
  *  from the other. Any other failure throws, so "could not read" never passes for "none". Only the
  *  host's own record is the event. */
@@ -415,7 +447,9 @@ export async function readPrivateEventPage(
 	}
 
 	return {
-		event,
+		// Its stream links stay: a host puts one there for the guests, and taking the player out
+		// would take the link with it.
+		event: withoutSelfLoading(event),
 		host: people.get(host) ?? { did: host },
 		attendees: {
 			going,

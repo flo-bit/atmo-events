@@ -63,7 +63,10 @@
 		notice = null;
 		try {
 			await revokeInviteLink({ rkey, id });
-			if (made?.includes(`/invite/${id}#`)) made = null;
+			if (made?.includes(`/invite/${id}#`)) {
+				made = null;
+				copied = false;
+			}
 			await invalidateAll();
 		} catch (e) {
 			notice = refusal(e);

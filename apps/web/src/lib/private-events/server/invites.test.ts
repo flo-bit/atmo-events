@@ -299,6 +299,36 @@ describe('opening a link', () => {
 		expect(mocks.putPrivateRsvp).not.toHaveBeenCalled();
 	});
 
+	it('gives the preview nothing that would load from another service by itself', async () => {
+		const menu = { name: 'Menu', uri: 'https://example.com/menu' };
+		mocks.readInvitedEvent.mockResolvedValue({
+			uri: URI,
+			cid: 'bafyevent',
+			rkey: RKEY,
+			value: {
+				...RECORD,
+				// On now, so the view would play the stream at once; and no description, so it would
+				// open the comments at once.
+				startsAt: new Date(Date.now() - 60_000).toISOString(),
+				endsAt: new Date(Date.now() + 3_600_000).toISOString(),
+				bskyPostRef: { uri: 'at://did:plc:x/app.bsky.feed.post/1', cid: 'c', showComments: true },
+				uris: [
+					{ name: 'Live', uri: 'https://stream.place/host.example.com' },
+					menu,
+					{ name: 'Event Image', uri: 'https://images.example.com/flyer.jpg' }
+				],
+				poster: { url: 'https://images.example.com/poster.jpg' }
+			}
+		});
+		const view = await openInvite(request(null), link);
+		if (view.state !== 'event') throw new Error(view.state);
+		expect(view.eventData).not.toHaveProperty('bskyPostRef');
+		expect(view.eventData).not.toHaveProperty('poster');
+		expect(view.eventData).not.toHaveProperty('media');
+		expect(view.eventData.uris).toEqual([menu]);
+		expect(JSON.stringify(view)).not.toMatch(/stream\.place|app\.bsky\.feed\.post|images\.example/);
+	});
+
 	it('answers the same for a wrong secret, an unknown id, a malformed and a revoked link', async () => {
 		const wrong = 'A'.repeat(43);
 		const views = [

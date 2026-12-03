@@ -20,7 +20,8 @@ import {
 	ownPrivateSpace,
 	PrivateEventRefused,
 	putPrivateRsvp,
-	readPrivateEventForEdit
+	readPrivateEventForEdit,
+	withoutSelfLoading
 } from './events';
 import { admitGuest, InviteHostError, readInvitedEvent, type HostFailure } from './invite-host';
 import {
@@ -312,8 +313,11 @@ export async function openInvite(
 		if (e instanceof InviteHostError) return { state: e.reason };
 		throw e;
 	}
-	const event = flatEvent(invite.hostDid, record);
-	if (!event) return { state: 'gone' };
+	const flat = flatEvent(invite.hostDid, record);
+	if (!flat) return { state: 'gone' };
+	// Whoever opens a link has not chosen to be seen by anyone yet: nothing the host put in the
+	// record may make their browser ask another service for something by itself.
+	const event = withoutSelfLoading(flat, { streams: true });
 	// Its pictures are served to people on the list only, so the page would show broken ones.
 	delete event.media;
 

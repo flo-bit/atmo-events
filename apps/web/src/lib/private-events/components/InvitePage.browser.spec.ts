@@ -72,6 +72,21 @@ function signIn() {
 
 const show = () => render(InvitePage, { id: ID, spacesServer: null });
 
+/** How often the kit set out to celebrate a saved answer. Its `launchConfetti` first asks whether
+ *  the person prefers reduced motion, and nothing else on this page asks that from a script; here
+ *  the answer is yes, so nothing is drawn. */
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+let celebrations = 0;
+function watchCelebrations() {
+	celebrations = 0;
+	const real = window.matchMedia.bind(window);
+	vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+		if (query !== REDUCED_MOTION) return real(query);
+		celebrations++;
+		return { ...real(query), matches: true } as MediaQueryList;
+	});
+}
+
 beforeEach(() => {
 	vi.resetAllMocks();
 	navigations.length = 0;
@@ -80,8 +95,10 @@ beforeEach(() => {
 	history.replaceState(null, '', `#${SECRET}`);
 	sessionStorage.clear();
 	mocks.open.mockResolvedValue(invited());
+	watchCelebrations();
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	history.replaceState(null, '', location.pathname);
 });
@@ -142,6 +159,8 @@ describe('an invite link’s page', () => {
 				cid: 'bafyevent'
 			});
 		await expect.poll(() => navigations).toEqual([HREF]);
+		// A saved answer is celebrated, which is how the test below knows what none looks like.
+		await expect.poll(() => celebrations).toBe(1);
 	});
 
 	it('says plainly when they were added but the answer was not saved, and celebrates nothing', async () => {
@@ -161,6 +180,9 @@ describe('an invite link’s page', () => {
 		// No answer is shown as given, and they are not moved on as if it had worked.
 		expect(page.getByText("You're Interested").elements()).toHaveLength(0);
 		expect(navigations).toEqual([]);
+		// The kit celebrates as soon as the write it asked for resolves, so the write must not.
+		await new Promise((done) => setTimeout(done, 1000));
+		expect(celebrations).toBe(0);
 	});
 
 	it('sends the host straight to their event', async () => {
@@ -307,10 +329,28 @@ describe('an invite link’s page', () => {
 			.toBeVisible();
 	});
 
-	it('offers no calendar entry that would point at the link', async () => {
-		show();
-		await expect.element(page.getByRole('heading', { name: 'Secret dinner' })).toBeVisible();
-		// The kit has no way to hide the button; the address it is given is the event's own page.
-		expect(document.body.innerHTML).not.toContain(`/invite/${ID}`);
+	it('writes the event’s own page into the calendar file, never the link', async () => {
+		// The address goes nowhere on the page: only into the file the button makes.
+		const files: Blob[] = [];
+		const made = vi.spyOn(URL, 'createObjectURL').mockImplementation((file) => {
+			files.push(file as Blob);
+			return 'blob:calendar';
+		});
+		const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+		try {
+			show();
+			await page.getByRole('button', { name: 'Add to Calendar' }).click();
+			await expect.poll(() => files).toHaveLength(1);
+			const calendar = (await files[0].text()).replace(/\r?\n[ \t]/g, '');
+			expect(calendar).toContain('Secret dinner');
+			// The test's `page.url` is at atmo.rsvp (the $app/state fixture).
+			expect(calendar).toContain(`URL:https://atmo.rsvp${HREF}`);
+			expect(calendar).not.toContain('/invite/');
+			expect(calendar).not.toContain(ID);
+			expect(calendar).not.toContain(SECRET);
+		} finally {
+			made.mockRestore();
+			clicked.mockRestore();
+		}
 	});
 });
