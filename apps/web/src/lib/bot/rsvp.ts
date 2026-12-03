@@ -1,9 +1,10 @@
-import type { Client } from '@atcute/client';
+import { Client } from '@atcute/client';
 import type { Did } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
 import { needsPermissions } from '@svelte-atproto/oauth/permissions';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import { getRsvpStatus, getViewerRsvpFromContrail } from '#lib/contrail.js';
+import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { RSVP_COLLECTION, RSVP_GOING_STATUS } from './config';
 import type { ResolvedEvent } from './resolve-event';
 
@@ -72,7 +73,11 @@ export async function rsvpOnBehalf(
 	}
 	// Never signed in, signed out, revoked or expired ⇒ nudge them (don't retry).
 	if (!restored) return 'no-token';
-	const { client } = restored;
+	// Their server is one they chose, and a mention is all it takes to send the bot there. So the
+	// write follows no redirect, which would send the record on to any address their server names,
+	// and has a time limit, since the cron's other jobs wait on this one. The session's own client
+	// has neither.
+	const client = new Client({ handler: guardedSession(restored.session) });
 
 	// Look up any existing RSVP so we don't duplicate, and can flip status.
 	let existing = null;
