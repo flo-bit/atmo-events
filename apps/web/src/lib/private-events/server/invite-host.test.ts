@@ -21,7 +21,21 @@ const SPACE = privateEventSpace(HOST, RKEY);
 const URI = eventUri(singleEvent(HOST, RKEY));
 const RECORD = { $type: EVENT_COLLECTION, name: 'Dinner', startsAt: '2026-12-07T00:00:00.000Z' };
 
-type Sent = { method: string; pathname: string; query: Record<string, string>; body?: unknown };
+type Sent = {
+	method: string;
+	pathname: string;
+	query: Record<string, string>;
+	body?: unknown;
+	/** Everything else a request carries, so that nothing about a visitor can ride along unseen. */
+	headers: Record<string, string>;
+	redirect: RequestRedirect | undefined;
+	timeLimited: boolean;
+};
+/** What a request to the host's server carries besides its address, when all is well. */
+const GUARDED = { headers: {}, redirect: 'manual', timeLimited: true } as const;
+const JSON_BODY = { 'content-type': 'application/json' };
+/** The signal of the last request, to see a use end when its time is up. */
+let lastSignal: AbortSignal | undefined;
 let sent: Sent[];
 let answer: (sent: Sent) => Response | Promise<Response>;
 
@@ -34,8 +48,12 @@ const hostSession = {
 			method: init.method ?? 'GET',
 			pathname: url.pathname,
 			query: Object.fromEntries(url.searchParams),
-			...(init.body ? { body: JSON.parse(String(init.body)) } : {})
+			...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
+			headers: Object.fromEntries(new Headers(init.headers)),
+			redirect: init.redirect,
+			timeLimited: init.signal instanceof AbortSignal && !init.signal.aborted
 		};
+		lastSignal = init.signal ?? undefined;
 		sent.push(one);
 		return answer(one);
 	}
@@ -52,6 +70,7 @@ async function link(): Promise<VerifiedInvite> {
 const PRIVATE = { $type: 'com.atproto.memberspace.policy', publishPolicy: true };
 const GET_SPACE = '/xrpc/com.atproto.space.getSpace';
 const PUT_MEMBERS = '/xrpc/com.atproto.memberspace.putMembers';
+const GET_RECORD = '/xrpc/com.atproto.space.getRecord';
 
 /** A host's server where the space is a single private event's, unless told otherwise. */
 const byMethod =
@@ -85,7 +104,8 @@ describe('the host’s session, used for someone holding a link', () => {
 			{
 				method: 'GET',
 				pathname: '/xrpc/com.atproto.space.getRecord',
-				query: { space: SPACE, repo: HOST, collection: EVENT_COLLECTION, rkey: RKEY }
+				query: { space: SPACE, repo: HOST, collection: EVENT_COLLECTION, rkey: RKEY },
+				...GUARDED
 			}
 		]);
 	});
@@ -94,12 +114,14 @@ describe('the host’s session, used for someone holding a link', () => {
 		await admitGuest(await link(), guest);
 		expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith(HOST);
 		expect(sent).toEqual([
-			{ method: 'GET', pathname: GET_SPACE, query: { space: SPACE } },
+			{ method: 'GET', pathname: GET_SPACE, query: { space: SPACE }, ...GUARDED },
 			{
 				method: 'POST',
 				pathname: '/xrpc/com.atproto.memberspace.putMembers',
 				query: {},
-				body: { space: SPACE, members: [{ did: GUEST, read: true, write: true }] }
+				body: { space: SPACE, members: [{ did: GUEST, read: true, write: true }] },
+				...GUARDED,
+				headers: JSON_BODY
 			}
 		]);
 		// The guest's own session is not what adds them.
@@ -147,6 +169,66 @@ describe('the host’s session, used for someone holding a link', () => {
 	it('takes only the record it asked for', async () => {
 		answer = () => Response.json({ uri: `${URI}x`, cid: 'bafyother', value: RECORD });
 		await expect(readInvitedEvent(await link())).rejects.toMatchObject({ reason: 'unavailable' });
+	});
+});
+
+describe('a host’s server that is not to be trusted', () => {
+	const uses = [
+		['event read', GET_RECORD, async () => readInvitedEvent(await link())],
+		['guest admission', GET_SPACE, async () => admitGuest(await link(), guest)],
+		['guest admission', PUT_MEMBERS, async () => admitGuest(await link(), guest)]
+	] as const;
+
+	it('is never followed to a redirect’s target, on any request made as the host', async () => {
+		for (const [, , run] of uses) await run();
+		expect(sent.length).toBeGreaterThanOrEqual(3);
+		for (const one of sent) expect(one.redirect).toBe('manual');
+	});
+
+	for (const [what, pathname, run] of uses) {
+		it(`${what}: a redirect from ${pathname.split('.').at(-1)} is a failure, not an answer`, async () => {
+			const honest = byMethod();
+			for (const status of [301, 302, 303, 307, 308]) {
+				sent = [];
+				answer = (one) =>
+					one.pathname === pathname
+						? new Response(null, {
+								status,
+								headers: { location: 'https://elsewhere.example/anything' }
+							})
+						: honest(one);
+				await expect(run()).rejects.toMatchObject({ reason: 'unavailable' });
+				// Nothing was asked for after it.
+				expect(sent.at(-1)?.pathname).toBe(pathname);
+			}
+		});
+	}
+
+	it('has a time limit on every request, and one on the whole use', async () => {
+		const timeout = vi.spyOn(AbortSignal, 'timeout');
+		for (const [, , run] of uses) await run();
+		for (const one of sent) expect(one.timeLimited).toBe(true);
+		const limits = new Set(timeout.mock.calls.map(([ms]) => ms));
+		// Each request, and each use with all its requests.
+		expect([...limits].sort((a, b) => a - b)).toEqual([8_000, 20_000]);
+		timeout.mockRestore();
+	});
+
+	it('stops waiting on a server that never answers, and says to try again', async () => {
+		const real = AbortSignal.timeout.bind(AbortSignal);
+		const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => real(20));
+		// Answers when its request is aborted, and not before.
+		answer = () =>
+			new Promise<Response>((_resolve, reject) => {
+				lastSignal!.addEventListener('abort', () => reject(lastSignal!.reason));
+			});
+		try {
+			for (const [, , run] of uses) {
+				await expect(run()).rejects.toMatchObject({ reason: 'unavailable' });
+			}
+		} finally {
+			timeout.mockRestore();
+		}
 	});
 });
 

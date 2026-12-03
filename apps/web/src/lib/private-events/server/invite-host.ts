@@ -11,6 +11,7 @@
 // file, and is restored anew for each call: the library pins it to the grant it came from, and it
 // must not outlive the request.
 import type { Did } from '@atcute/lexicons';
+import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import type { SpaceRecord } from '#lib/spaces/server/space-read.js';
 import { errorKind, xrpc, XrpcError, type XrpcHandle } from '#lib/spaces/server/xrpc.js';
@@ -73,6 +74,9 @@ async function sort(hostDid: Did, e: unknown): Promise<InviteHostError> {
 	return new InviteHostError((await grantIsGone(hostDid)) ? 'host-away' : 'unavailable');
 }
 
+/** The longest one use of the host's session may take, with every request it makes. */
+const USE_LIMIT_MS = 20_000;
+
 /** One call with the host's session. Not exported: the two functions below are its only callers. */
 async function asHost(
 	invite: VerifiedInvite,
@@ -94,7 +98,9 @@ async function asHost(
 	if (!restored) throw new InviteHostError('host-away');
 	const { session } = restored;
 	try {
-		return await call((pathname, init) => session.handle(pathname, init));
+		// The host chose their server, and someone else's request is what sends atmo there: no
+		// request follows a redirect, and the whole use has a time limit.
+		return await call(guardedSession(session, AbortSignal.timeout(USE_LIMIT_MS)));
 	} catch (e) {
 		const sorted = await sort(hostDid, e);
 		// The operation and the failure's kind; never the link, the host, the space or the guest.

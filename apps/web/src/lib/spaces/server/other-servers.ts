@@ -4,7 +4,7 @@ import type { AtprotoNetwork } from '@svelte-atproto/oauth/network';
 import { atprotoNetwork } from '#lib/atproto/network.js';
 
 /** Time for a small server to wake up. A server past it costs a page this wait, not the page. */
-const TIME_LIMIT_MS = 8_000;
+export const TIME_LIMIT_MS = 8_000;
 
 // Both calls below take the network's fetch out first. On the public network it is the runtime's own
 // fetch, and a built Worker throws "Illegal invocation" if that runs as a method of the network.
@@ -23,6 +23,37 @@ export async function fetchOtherServer(url: URL, init: RequestInit): Promise<Res
 		redirect: 'manual',
 		signal: AbortSignal.timeout(TIME_LIMIT_MS)
 	});
+}
+
+type SessionHandle = (pathname: string, init: RequestInit) => Promise<Response>;
+
+/** A stored session's requests to its account's own server, held to the same two rules. That
+ *  server is one the account chose, and here atmo acts for the account on someone else's request
+ *  (a link's holder, a mention), so:
+ *
+ *  - never on to a redirect's target. Left alone, the runtime follows one, and the server could
+ *    send a request that carries a token's proof, and whatever atmo then passes on as that
+ *    server's answer, to any address it likes;
+ *  - within the time limit, each request and what it sends back. `whole`, when given, ends every
+ *    request of one use together, however many there are.
+ *
+ *  The OAuth library hands both options on with every request it makes for a call, its retries
+ *  with a new nonce or a fresh token included (a test holds it to that). A redirect comes back as
+ *  the 3xx answer it is, which no caller takes for success. */
+export function guardedSession(
+	session: { handle: SessionHandle },
+	whole?: AbortSignal
+): SessionHandle {
+	return (pathname, init) => {
+		const limits = [AbortSignal.timeout(TIME_LIMIT_MS)];
+		if (whole) limits.push(whole);
+		if (init.signal) limits.push(init.signal);
+		return session.handle(pathname, {
+			...init,
+			redirect: 'manual',
+			signal: limits.length > 1 ? AbortSignal.any(limits) : limits[0]
+		});
+	};
 }
 
 /** This deployment's network with the same time limit, for the library's identity lookups. The
