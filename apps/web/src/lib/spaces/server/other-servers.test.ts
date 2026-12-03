@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
 	generateClientAssertionKey,
 	MemoryStore,
@@ -13,6 +13,12 @@ import {
 	timeLimitedNetwork,
 	withOAuthLimits
 } from './other-servers';
+
+// A test that times out never reaches its own clean-up, and a time limit left cut short would fail
+// the tests after it for no reason of theirs.
+afterEach(() => {
+	vi.restoreAllMocks();
+});
 
 /** Every time limit asked for while `run` runs, in milliseconds, each cut to `ms` so that a test
  *  can watch one run out. */
@@ -386,6 +392,81 @@ describe('the network the OAuth library sends everything through', () => {
 		// The profile's own rule wins underneath, and the limit is still there.
 		expect(inner.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
 		expect(inner.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+	});
+});
+
+// The two guards together, as they are in the deployed app: a stored session's requests go out
+// through `guardedSession`, are signed by the OAuth library, which hands the runtime a `Request`
+// and nothing beside it, and then pass through the library's network.
+describe('a guarded session over the OAuth network', () => {
+	async function stalledSession() {
+		const shapes: string[] = [];
+		const stalls = ((input: RequestInfo | URL, init?: RequestInit) => {
+			shapes.push(
+				input instanceof Request && init?.signal === undefined ? 'request alone' : 'other'
+			);
+			const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+			return new Promise<Response>((_resolve, reject) => {
+				signal?.addEventListener('abort', () => reject(signal.reason));
+			});
+		}) as typeof globalThis.fetch;
+		// What reaches the network from the library, before the network adds its limit.
+		const arrives: string[] = [];
+		const limited = withOAuthLimits(createAtprotoNetwork({ fetch: stalls }));
+		const made = new OAuthSession(
+			{
+				dpopKey: await generateClientAssertionKey('test'),
+				dpopNonces: { get: async () => undefined, set: async () => {} },
+				serverMetadata: {}
+			} as never,
+			'did:plc:hosthosthosthosthosthost',
+			{
+				getSession: async () => ({
+					tokenSet: { aud: 'https://pds.stalled.test', token_type: 'DPoP', access_token: 't' }
+				}),
+				deleteStored: async () => {}
+			} as never,
+			((input: RequestInfo | URL, init?: RequestInit) => {
+				arrives.push(input instanceof Request && init === undefined ? 'request alone' : 'other');
+				return limited.fetch(input, init);
+			}) as never
+		);
+		return { made, arrives, shapes };
+	}
+
+	it('still ends with the whole use’s limit, which rides on the request the library signed', async () => {
+		const { made, arrives } = await stalledSession();
+		const whole = new AbortController();
+		const pending = guardedSession(made, whole.signal)('/xrpc/com.example.write', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: '{}'
+		});
+		// Let the library sign and send it.
+		await new Promise((done) => setTimeout(done, 50));
+		// The shape the trap is in.
+		expect(arrives).toEqual(['request alone']);
+		whole.abort(new Error('the whole use ran out'));
+		await expect(pending).rejects.toThrow('the whole use ran out');
+	});
+
+	it('ends with the request’s own 8 seconds before the network’s 20 for a write', async () => {
+		const { made } = await stalledSession();
+		const real = AbortSignal.timeout.bind(AbortSignal);
+		const asked: number[] = [];
+		// The session's limit is cut short; the network's is left far away.
+		const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+			asked.push(ms);
+			return real(ms === 8_000 ? 20 : 60_000);
+		});
+		try {
+			await expect(
+				guardedSession(made)('/xrpc/com.example.write', { method: 'POST', body: '{}' })
+			).rejects.toMatchObject({ name: 'TimeoutError' });
+			expect(asked).toEqual([8_000, 20_000]);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });
 
