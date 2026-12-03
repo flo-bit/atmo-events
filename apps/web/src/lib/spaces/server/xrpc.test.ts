@@ -63,7 +63,8 @@ describe('an answer from a server that is not trusted with this Worker’s memor
 	});
 
 	it('throws past the limit, whether or not the server said how long it is', async () => {
-		for (const headers of [{}, { 'content-length': '5000' }]) {
+		const said: Record<string, string>[] = [{}, { 'content-length': '5000' }];
+		for (const headers of said) {
 			const handle = vi.fn<XrpcHandle>(async () => new Response(body(5000), { headers }));
 			await expect(
 				xrpc(handle, 'com.example.get', { query: {} }, { maxBytes: 1000 })
