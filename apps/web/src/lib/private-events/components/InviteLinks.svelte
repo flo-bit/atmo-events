@@ -2,6 +2,7 @@
 	import { Button, Input } from '@atmo-dev/kit';
 	import { invalidateAll } from '$app/navigation';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
+	import { inviteLinkDate, inviteLinkDateInFull } from '../invite-link-date';
 	import { createInviteLink, revokeInviteLink } from '../invites.remote';
 	import type { InviteLinkInfo } from '../server/invite-store';
 
@@ -74,9 +75,6 @@
 			busy = false;
 		}
 	}
-
-	const when = (at: number) =>
-		new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 </script>
 
 <div data-testid="invite-links">
@@ -115,9 +113,18 @@
 					class="text-base-600 dark:text-base-400 flex items-center justify-between gap-2 text-sm"
 					data-invite-link={link.id}
 				>
-					<span>Link from {when(link.createdAt)}</span>
-					<Button size="sm" variant="ghost" disabled={busy} onclick={() => revoke(link.id)}
-						>Revoke</Button
+					<!-- One line whatever the date looks like where the host is: cut short with an ellipsis
+					     before it wraps or pushes Revoke out. -->
+					<span class="min-w-0 truncate" title={inviteLinkDateInFull(link.createdAt)}>
+						<span class="sr-only">Invite link from</span>
+						{inviteLinkDate(link.createdAt)}
+					</span>
+					<Button
+						class="shrink-0"
+						size="sm"
+						variant="ghost"
+						disabled={busy}
+						onclick={() => revoke(link.id)}>Revoke</Button
 					>
 				</li>
 			{/each}

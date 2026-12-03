@@ -185,9 +185,9 @@ describe('an invite link’s page', () => {
 		expect(celebrations).toBe(0);
 	});
 
-	it('sends the host straight to their event', async () => {
+	it('sends the host, and a guest who is on the list already, straight to the event', async () => {
 		signIn();
-		mocks.open.mockResolvedValue({ state: 'host', href: HREF });
+		mocks.open.mockResolvedValue({ state: 'member', href: HREF });
 		show();
 		await expect.poll(() => navigations).toEqual([HREF]);
 	});
@@ -327,6 +327,34 @@ describe('an invite link’s page', () => {
 		await expect
 			.element(page.getByRole('button', { name: 'Allow atmo to open private events' }))
 			.toBeVisible();
+	});
+
+	it('loads the cover image from the link’s own picture route, and from nowhere else', async () => {
+		const CID = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const view = invited();
+		mocks.open.mockResolvedValue({
+			...view,
+			eventData: {
+				...view.eventData,
+				media: [
+					{
+						role: 'thumbnail',
+						alt: 'The table',
+						content: { $type: 'blob', ref: { $link: CID }, mimeType: 'image/webp', size: 1234 }
+					}
+				]
+			}
+		});
+		show();
+		await expect.element(page.getByRole('heading', { name: 'Secret dinner' })).toBeVisible();
+		const sources = () =>
+			[...document.querySelectorAll('img')].map((img) => img.getAttribute('src') ?? '');
+		await expect.poll(sources).toContain(`/invite/${ID}/picture/${CID}`);
+		// Not the route for people on the list, not a public CDN, and never the secret.
+		for (const src of sources().filter((one) => one.includes(CID))) {
+			expect(src).toBe(`/invite/${ID}/picture/${CID}`);
+		}
+		expect(document.body.innerHTML).not.toContain(SECRET);
 	});
 
 	it('writes the event’s own page into the calendar file, never the link', async () => {
