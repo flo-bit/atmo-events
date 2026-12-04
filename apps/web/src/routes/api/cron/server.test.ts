@@ -43,7 +43,7 @@ describe('scheduled ingestion', () => {
 	});
 	it('uses bounded ingestion and due backfill retries, without external search work', async () => {
 		expect((await POST(event())).status).toBe(200);
-		expect(mocks.ingest).toHaveBeenCalledWith({ maxDrainMs: 20_000, maxCandidates: 250 }, DB);
+		expect(mocks.ingest).toHaveBeenCalledWith({ maxDrainMs: 20_000, maxCandidates: 2000 }, DB);
 		expect(mocks.retryBackfill).toHaveBeenCalledWith({ maxAccounts: 5 }, DB);
 		expect(mocks.processBotMentions).toHaveBeenCalledTimes(1);
 		expect(mocks.syncEventStarterPacks).toHaveBeenCalledExactlyOnceWith(env, DB);
