@@ -14,8 +14,20 @@ describe('Contrail configuration', () => {
 	});
 	it('keeps discoverability in the public listing pipeline', async () => {
 		const pipeline = config.collections.event.pipelineQueries!.listDiscoverable;
-		const result = await pipeline(undefined as never, new URLSearchParams(), config);
+		// The pipeline makes sure the table its copy filter names exists.
+		const statements: string[] = [];
+		const db = {
+			prepare: (sql: string) => (statements.push(sql), {}),
+			batch: async () => []
+		};
+		const result = await pipeline(db as never, new URLSearchParams(), config);
 		expect(result.conditions?.join(' ')).toContain('preferences.showInDiscovery');
+		expect(result.conditions?.join(' ')).toContain('FROM event_dedup');
+		expect(statements.join(' ')).toContain('CREATE TABLE IF NOT EXISTS event_dedup');
+		// "Popular" (an RSVP minimum) leaves the copy check off.
+		const popular = await pipeline(db as never, new URLSearchParams('rsvpsCountMin=2'), config);
+		expect(popular.conditions?.join(' ')).toContain('preferences.showInDiscovery');
+		expect(popular.conditions?.join(' ')).not.toContain('event_dedup');
 	});
 	it('keeps authored and conference-talk filters server owned', async () => {
 		const queries = config.collections.event.pipelineQueries!;

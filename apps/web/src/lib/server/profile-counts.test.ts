@@ -1,12 +1,13 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@atmo-dev/contrail';
-import { getProfileCounts } from './profile-counts';
+import { getCachedProfileCounts, getProfileCounts, LARGE_ACCOUNT_EVENTS } from './profile-counts';
 
 const did = 'did:plc:alice';
 const databases: DatabaseSync[] = [];
 afterEach(() => {
 	for (const db of databases.splice(0)) db.close();
+	vi.unstubAllGlobals();
 });
 
 function setup() {
@@ -99,5 +100,54 @@ describe('profile event totals', () => {
 				did
 			)
 		).toBeUndefined();
+	});
+
+	describe('from the edge cache', () => {
+		/** A stand-in for `caches.default` that records how long each entry may be kept. */
+		function edgeCache() {
+			const entries = new Map<string, Response>();
+			const kept: Record<string, string | null> = {};
+			vi.stubGlobal('caches', {
+				default: {
+					match: async (request: Request) => entries.get(request.url)?.clone(),
+					put: async (request: Request, response: Response) => {
+						kept[request.url] = response.headers.get('cache-control');
+						entries.set(request.url, response);
+					}
+				}
+			});
+			return { kept: () => Object.values(kept) };
+		}
+
+		it('counts once, then answers from the cache, a minute at a time for a person', async () => {
+			const { db, event } = setup();
+			const cache = edgeCache();
+			event('one');
+			expect(await getCachedProfileCounts(db, did)).toEqual({ created: 1, rsvpd: 0 });
+			event('two');
+			expect(await getCachedProfileCounts(db, did)).toEqual({ created: 1, rsvpd: 0 });
+			expect(cache.kept()).toEqual(['max-age=60']);
+			// Another account has an entry of its own.
+			expect(await getCachedProfileCounts(db, 'did:plc:bob')).toEqual({ created: 0, rsvpd: 0 });
+		});
+
+		it('keeps an importer`s totals for an hour', async () => {
+			const { db, event } = setup();
+			const cache = edgeCache();
+			for (let i = 0; i < LARGE_ACCOUNT_EVENTS; i++) event(`e${i}`);
+			expect((await getCachedProfileCounts(db, did))?.created).toBe(LARGE_ACCOUNT_EVENTS);
+			expect(cache.kept()).toEqual(['max-age=3600']);
+		});
+
+		it('does not keep a count that failed', async () => {
+			const cache = edgeCache();
+			const broken = {
+				prepare() {
+					throw new Error('unavailable');
+				}
+			} as unknown as Database;
+			expect(await getCachedProfileCounts(broken, did)).toBeUndefined();
+			expect(cache.kept()).toEqual([]);
+		});
 	});
 });

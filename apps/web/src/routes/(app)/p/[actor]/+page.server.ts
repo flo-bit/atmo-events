@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { profileAtTags } from '#lib/at-tags.js';
 import { getActor } from '#lib/actor.js';
 import { getBlueskyProfile } from '#lib/server/bluesky-profile.js';
-import { getProfileCounts } from '#lib/server/profile-counts.js';
+import { getCachedProfileCounts } from '#lib/server/profile-counts.js';
 import { getPersonalEvents } from '#lib/server/personal-events.js';
 import {
 	flattenEventRecords,
@@ -69,7 +69,7 @@ export async function load({ params, fetch, locals }) {
 	// through a public Bluesky request or resolve arbitrary profile-link destinations.
 	const [blueskyProfile, eventCounts, personalEvents] = await Promise.all([
 		getBlueskyProfile(did, fetch),
-		getProfileCounts(env.DB, did),
+		getCachedProfileCounts(env.DB, did),
 		locals.did === did ? getPersonalEvents(client, did) : null
 	]);
 	const upcomingEvents = upcomingResponse ? flattenEventRecords(upcomingResponse.records) : [];

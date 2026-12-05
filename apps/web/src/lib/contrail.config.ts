@@ -2,6 +2,7 @@ import type { ContrailConfig } from '@atmo-dev/contrail';
 import { discoverableSql } from './contrail/discoverability';
 import { moderatorDids } from './moderation/config';
 import { cityConditions } from './server/cities';
+import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
 import { hasParentEventSql, parentEventSql } from './legacy-conference';
 
 const MAX_CITY_HYDRATION_URIS = 60;
@@ -62,10 +63,19 @@ export const config: ContrailConfig = {
 			},
 			pipelineQueries: {
 				// Endpoint: rsvp.atmo.event.listDiscoverable
-				// Same shape as listRecords, but filters out unlisted and child events.
-				listDiscoverable: async () => ({
-					conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION]
-				}),
+				// Same shape as listRecords, but filters out unlisted and child events, and
+				// copies of an event that another record is listed for (event-duplicates.ts).
+				// Not on "Popular" (an RSVP minimum): copies with RSVPs are rare, and the
+				// check would cost every upcoming event the list walks a lookup.
+				listDiscoverable: async (db, params) => {
+					if (params.has('rsvpsCountMin')) {
+						return { conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION] };
+					}
+					await ensureEventDedupSchema(db);
+					return {
+						conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION, notDuplicateSql('r')]
+					};
+				},
 				// Snapshot pages pass at most 60 candidate URIs. Existing primary keys
 				// narrow the live address/visibility check to those records, not the
 				// upcoming corpus. The no-URI form remains for older API consumers.
@@ -79,7 +89,10 @@ export const config: ContrailConfig = {
 						},
 						params.get('snapshot') ?? undefined
 					);
-					source.conditions.push(TOP_LEVEL_CONDITION);
+					await ensureEventDedupSchema(db);
+					// The snapshot already leaves copies out; one that became a copy since is a
+					// hole the page refills.
+					source.conditions.push(TOP_LEVEL_CONDITION, notDuplicateSql('r'));
 					if (params.has('uris')) {
 						const uris = params
 							.getAll('uris')

@@ -10,7 +10,7 @@ vi.mock('#lib/server/personal-events.js', () => ({
 	getPersonalEvents: vi.fn(async () => ({ upcoming: [], past: [] }))
 }));
 vi.mock('#lib/server/profile-counts.js', () => ({
-	getProfileCounts: vi.fn(async () => ({ created: 130, rsvpd: 42 }))
+	getCachedProfileCounts: vi.fn(async () => ({ created: 130, rsvpd: 42 }))
 }));
 vi.mock('#lib/contrail/index.js', () => ({
 	getServerClient: vi.fn(() => ({}))
@@ -32,7 +32,7 @@ vi.mock('#lib/past-events.js', () => ({ hasEnded: vi.fn(() => true) }));
 
 import { load } from './+page.server';
 import { getBlueskyProfile } from '#lib/server/bluesky-profile.js';
-import { getProfileCounts } from '#lib/server/profile-counts.js';
+import { getCachedProfileCounts } from '#lib/server/profile-counts.js';
 import { getPersonalEvents } from '#lib/server/personal-events.js';
 import {
 	getProfileFromContrail,
@@ -122,7 +122,7 @@ describe('profile page load', () => {
 		mockProfile.mockResolvedValue(null);
 		await expect(load(request())).rejects.toMatchObject({ status: 404 });
 		expect(getBlueskyProfile).not.toHaveBeenCalled();
-		expect(getProfileCounts).not.toHaveBeenCalled();
+		expect(getCachedProfileCounts).not.toHaveBeenCalled();
 		expect(getPersonalEvents).not.toHaveBeenCalled();
 	});
 

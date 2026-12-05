@@ -1,5 +1,6 @@
 import { visibleRecordSql, type Database } from '@atmo-dev/contrail';
 import { hasParentEventSql } from '#lib/legacy-conference.js';
+import { cachedRead } from './edge-cache';
 
 export type ProfileCounts = { created: number; rsvpd: number };
 
@@ -32,4 +33,24 @@ export async function getProfileCounts(
 		// Omit unavailable totals rather than showing misleading zeroes.
 		return undefined;
 	}
+}
+
+/** From this many events on, an account's totals are kept for an hour instead of a minute. */
+export const LARGE_ACCOUNT_EVENTS = 1000;
+
+/**
+ * The totals from the edge cache. Counting reads every event of the account (the exclusions
+ * are in the record), which is nothing for a person and 140,000 rows for an importer with
+ * 70,000 events. An importer's total moving by a few within the hour changes nothing anyone
+ * sees; a person's own total follows within a minute. Failed counts are not kept.
+ */
+export function getCachedProfileCounts(
+	db: Database,
+	did: string
+): Promise<ProfileCounts | undefined> {
+	return cachedRead(
+		`profile-counts/v1/${encodeURIComponent(did)}`,
+		(counts) => (counts && counts.created >= LARGE_ACCOUNT_EVENTS ? 3600 : 60),
+		() => getProfileCounts(db, did)
+	);
 }

@@ -186,6 +186,76 @@ describe('existing-field city discovery', () => {
 		expect(await readCitySnapshot(db, scope, original.version)).toEqual(original);
 	});
 
+	it('leaves copies of an event out, and rebuilds at once when the copy filter has caught up', async () => {
+		const { db, add, sqlite } = setup();
+		const scope = { city: 'Berlin', country: 'DE', region: '' };
+		const kept = add({ locations: [address('Berlin')] });
+		const copy = add({ locations: [address('Berlin')] });
+		// Built while the copy filter is still walking the index: every record is listed.
+		await refreshCitySnapshot(db);
+		expect((await readCitySnapshot(db, scope))?.events.map(([uri]) => uri)).toEqual([kept, copy]);
+
+		// The cron's copy filter gets there a minute later: no need to wait six hours.
+		const minute = Date.parse(NOW) + 60_000;
+		sqlite
+			.prepare(
+				"INSERT INTO event_dedup (uri, bucket, ends, features, canonical) VALUES (?, 'b', 0, '{}', ?)"
+			)
+			.run(copy, kept);
+		sqlite.prepare('UPDATE event_dedup_state SET changes_at = ?').run(minute * 1000);
+		await refreshCitySnapshot(db, minute);
+		expect((await readCitySnapshot(db, scope))?.events.map(([uri]) => uri)).toEqual([kept]);
+		expect((await readTopCities(db))[0]).toMatchObject({ city: 'Berlin', count: 1 });
+
+		// Caught up stays caught up: the next rebuild is an interval away again.
+		const another = add({ locations: [address('Berlin')] });
+		sqlite.prepare('UPDATE event_dedup_state SET changes_at = ?').run((minute + 60_000) * 1000);
+		await refreshCitySnapshot(db, minute + 60_000);
+		expect((await readCitySnapshot(db, scope))?.events).toHaveLength(1);
+		sqlite
+			.prepare('UPDATE event_dedup_state SET changes_at = ?')
+			.run((minute + CITY_SNAPSHOT_INTERVAL_MS) * 1000);
+		await refreshCitySnapshot(db, minute + CITY_SNAPSHOT_INTERVAL_MS);
+		expect((await readCitySnapshot(db, scope))?.events.map(([uri]) => uri)).toEqual([
+			kept,
+			another
+		]);
+	});
+
+	it('does not rebuild when the copy filter falls behind, only when it catches up', async () => {
+		const { db, add, sqlite } = setup();
+		const scope = { city: 'Berlin', country: 'DE', region: '' };
+		add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db);
+		const minute = Date.parse(NOW) + 60_000;
+		sqlite.prepare('UPDATE event_dedup_state SET changes_at = ?').run(minute * 1000);
+		await refreshCitySnapshot(db, minute);
+		const caughtUp = (await readCitySnapshot(db, scope))!.version;
+		// The filter now lags by an hour: the snapshot that leaves copies out stays.
+		add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db, minute + 60 * 60_000);
+		expect((await readCitySnapshot(db, scope))!.version).toBe(caughtUp);
+		// Until the ordinary interval is up.
+		await refreshCitySnapshot(db, minute + CITY_SNAPSHOT_INTERVAL_MS);
+		expect((await readCitySnapshot(db, scope))!.events).toHaveLength(2);
+	});
+
+	it('lists a copy again in the next snapshot once the kept record is gone', async () => {
+		const { db, add, sqlite } = setup();
+		const scope = { city: 'Berlin', country: 'DE', region: '' };
+		const kept = add({ locations: [address('Berlin')] });
+		const copy = add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db);
+		sqlite
+			.prepare(
+				"INSERT INTO event_dedup (uri, bucket, ends, features, canonical) VALUES (?, 'b', 0, '{}', ?)"
+			)
+			.run(copy, kept);
+		sqlite.prepare('DELETE FROM records_event WHERE uri = ?').run(kept);
+		await refreshCitySnapshot(db, Date.parse(NOW) + CITY_SNAPSHOT_INTERVAL_MS);
+		expect((await readCitySnapshot(db, scope))?.events.map(([uri]) => uri)).toEqual([copy]);
+	});
+
 	it('normalizes basic case and spaces, counts an event once per city, and agrees with the pipeline', async () => {
 		const { db, add, matching } = setup();
 		const one = add({ locations: [address(' Berlin ', ' DE '), address('BERLIN', 'de')] });
@@ -792,6 +862,8 @@ describe('existing-field city discovery', () => {
 				.prepare("SELECT name FROM sqlite_master WHERE type='table'")
 				.all()
 				.map(({ name }) => name)
-		).toEqual(['records_event', 'moderation_hidden']);
+			// The copy filter's own tables, made empty on first use; nothing derived from the records.
+		).toEqual(['records_event', 'moderation_hidden', 'event_dedup', 'event_dedup_state']);
+		expect(sqlite.prepare('SELECT COUNT(*) AS n FROM event_dedup').get()?.n).toBe(0);
 	});
 });

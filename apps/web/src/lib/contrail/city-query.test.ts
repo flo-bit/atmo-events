@@ -116,16 +116,17 @@ describe('snapshot city query and live load-more', () => {
 		}
 	});
 
-	it('refills hidden/deleted/moved records but bounds each request to 60 candidates', async () => {
+	it('refills hidden/deleted/moved records but bounds each request to 140 candidates', async () => {
 		read.mockResolvedValue({
 			version,
-			events: Array.from({ length: 100 }, (_, i) => [`at://event/${i}`, '2050-01-01T00:00:00.000Z'])
+			events: Array.from({ length: 200 }, (_, i) => [`at://event/${i}`, '2050-01-01T00:00:00.000Z'])
 		});
 		list.mockResolvedValue({ records: [] } as never);
 		const result = await firstPage();
 		expect(result.events).toEqual([]);
-		expect(list).toHaveBeenCalledTimes(3);
-		expect(decodeCursor(result.cursor!)?.raw).toBe(raw(60));
+		// A page, then twice the most one hydration takes.
+		expect(list.mock.calls.map(([, { uris }]) => uris.length)).toEqual([20, 60, 60]);
+		expect(decodeCursor(result.cursor!)?.raw).toBe(raw(140));
 	});
 
 	it('fills a partial page without consuming or dropping the next page’s live records', async () => {
@@ -134,8 +135,40 @@ describe('snapshot city query and live load-more', () => {
 		} as never);
 		const result = await firstPage();
 		expect(result.events).toHaveLength(20);
-		expect(list.mock.calls[1][1].uris).toEqual(members.slice(20, 30).map(([uri]) => uri));
+		// Ten are missing, so the refill looks at up to thirty candidates and takes the first ten.
+		expect(list.mock.calls[1][1].uris).toEqual(members.slice(20, 45).map(([uri]) => uri));
+		expect(result.events.map(({ uri }) => uri)).toEqual(
+			[...members.slice(0, 10), ...members.slice(20, 30)].map(([uri]) => uri)
+		);
 		expect(decodeCursor(result.cursor!)?.raw).toBe(raw(30));
+	});
+
+	it('gets a full page out of a snapshot that still lists three copies of every event', async () => {
+		const copies = Array.from({ length: 301 }, (_, i): [string, string] => [
+			`at://event/${i}`,
+			'2050-01-01T00:00:00.000Z'
+		]);
+		read.mockResolvedValue({ version, events: copies });
+		// Only every third candidate is still listed.
+		list.mockImplementation(
+			async (_client, { uris }) =>
+				({
+					records: uris
+						.filter((uri) => Number(uri.split('/').pop()) % 3 === 0)
+						.map((uri) => ({ uri }))
+				}) as never
+		);
+		const seen: string[] = [];
+		let result = await firstPage();
+		const sizes = [result.events.length];
+		seen.push(...result.events.map(({ uri }) => uri));
+		while (result.cursor) {
+			result = await runLoadMoreEvents(env, { cursor: result.cursor });
+			sizes.push(result.events.length);
+			seen.push(...result.events.map(({ uri }) => uri));
+		}
+		expect(sizes).toEqual([20, 20, 20, 20, 20, 1]);
+		expect(seen).toEqual(copies.filter((_, i) => i % 3 === 0).map(([uri]) => uri));
 	});
 
 	it('hydrates elapsed snapshot dates so rescheduled records can be checked live', async () => {
