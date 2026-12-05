@@ -65,7 +65,12 @@ export const config: ContrailConfig = {
 				// Endpoint: rsvp.atmo.event.listDiscoverable
 				// Same shape as listRecords, but filters out unlisted and child events, and
 				// copies of an event that another record is listed for (event-duplicates.ts).
-				listDiscoverable: async (db) => {
+				// Not on "Popular" (an RSVP minimum): copies with RSVPs are rare, and the
+				// check would cost every upcoming event the list walks a lookup.
+				listDiscoverable: async (db, params) => {
+					if (params.has('rsvpsCountMin')) {
+						return { conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION] };
+					}
 					await ensureEventDedupSchema(db);
 					return {
 						conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION, notDuplicateSql('r')]

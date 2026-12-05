@@ -218,15 +218,25 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 		)`),
 		db.prepare('INSERT OR IGNORE INTO city_snapshot_state (id) VALUES (1)')
 	]);
-	const definition = (await eventDuplicatesCaughtUp(db, now)) ? DEFINITION_COLLAPSED : DEFINITION;
+	// Catching up rebuilds at once; falling behind does not: a snapshot that already leaves
+	// copies out stays right, so a lagging copy filter waits for the ordinary interval.
+	const caughtUp = await eventDuplicatesCaughtUp(db, now);
+	const definition = caughtUp ? DEFINITION_COLLAPSED : DEFINITION;
 	const version = crypto.randomUUID();
 	const claim = await db
 		.prepare(
 			`UPDATE city_snapshot_state SET lease_token = ?, lease_until = ?
 		WHERE id = 1 AND lease_until <= ?
-		AND (updated_at IS NULL OR updated_at <= ? OR definition IS NULL OR definition != ?)`
+		AND (updated_at IS NULL OR updated_at <= ? OR definition IS NULL OR definition NOT IN (?, ?))`
 		)
-		.bind(version, now + LEASE_MS, now, now - CITY_SNAPSHOT_INTERVAL_MS, definition)
+		.bind(
+			version,
+			now + LEASE_MS,
+			now,
+			now - CITY_SNAPSHOT_INTERVAL_MS,
+			definition,
+			DEFINITION_COLLAPSED
+		)
 		.run();
 	if (!(claim.meta.changes > 0)) return;
 	try {

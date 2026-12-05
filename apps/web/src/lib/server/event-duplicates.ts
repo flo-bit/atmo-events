@@ -292,8 +292,22 @@ export function assignCanonical(members: Member[]): Map<string, string | null> {
 		events.set(root, [...(events.get(root) ?? []), member]);
 	});
 	for (const copies of events.values()) {
+		const ordered = copies.sort(byPreference);
+		// Lists compare start times as text, so a copy with an offset is sorted by its local
+		// clock. A copy in UTC with as many RSVPs goes first when it can stand in for the most
+		// complete one; one that cannot (no place, no end) would only add a second card.
+		const [first] = ordered;
+		if (!first.features.z) {
+			const utc = ordered.find(
+				(other) => other.features.z && other.rsvps === first.rsvps && covers(other, first)
+			);
+			if (utc) {
+				ordered.splice(ordered.indexOf(utc), 1);
+				ordered.unshift(utc);
+			}
+		}
 		const kept: Member[] = [];
-		for (const member of copies.sort(byPreference)) {
+		for (const member of ordered) {
 			const cover = kept.find((other) => covers(other, member));
 			if (cover) result.set(member.uri, cover.uri);
 			else kept.push(member);
@@ -632,21 +646,26 @@ async function follow(db: Database, now: number, limit: number, deadline: number
 	const state = await db
 		.prepare('SELECT changes_at, changes_uri FROM event_dedup_state WHERE id = 1')
 		.first<{ changes_at: number; changes_uri: string }>();
-	const saved: Position = { at: Number(state?.changes_at ?? 0), uri: state?.changes_uri ?? '' };
+	let saved: Position = { at: Number(state?.changes_at ?? 0), uri: state?.changes_uri ?? '' };
 	const horizon: Position = { at: now * 1000 - OVERLAP_US, uri: '' };
-	let position = saved;
-	let waiting = true;
-	while (waiting && Date.now() < deadline) {
-		const end = await step(db, now, limit, position);
-		if (end) position = end;
-		else waiting = false;
-	}
-	const next = waiting && after(horizon, position) ? position : horizon;
-	if (after(next, saved)) {
+	// Saved after every step, so a step that fails costs that step and not the run before it.
+	const save = async (next: Position) => {
+		if (!after(next, saved)) return;
 		await db
 			.prepare('UPDATE event_dedup_state SET changes_at = ?, changes_uri = ? WHERE id = 1')
 			.bind(next.at, next.uri)
 			.run();
+		saved = next;
+	};
+	let position = saved;
+	while (Date.now() < deadline) {
+		const end = await step(db, now, limit, position);
+		if (!end) {
+			await save(horizon);
+			return;
+		}
+		position = end;
+		await save(after(horizon, position) ? position : horizon);
 	}
 }
 

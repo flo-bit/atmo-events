@@ -173,7 +173,7 @@ describe('the same event', () => {
 });
 
 describe('which copy is listed', () => {
-	it('prefers the copy with RSVPs, then the most complete, then the oldest', () => {
+	it('prefers the copy with RSVPs, then the one in UTC, then the most complete, then the oldest', () => {
 		const plain = member();
 		const complete = member({ descriptionLength: 400, mediaCount: 1 });
 		const answered = member({}, { rsvps: 2 });
@@ -190,9 +190,18 @@ describe('which copy is listed', () => {
 		const older = member({}, { timeUs: 1 });
 		const newer = member({}, { timeUs: 2 });
 		expect(assignCanonical([newer, older]).get(newer.uri)).toBe(older.uri);
-		// Between equals, the one whose start is written in UTC: the lists compare starts as text.
+		// The one whose start is written in UTC, even over a more complete one written with an
+		// offset, as long as it can stand in for it: the lists compare starts as text.
 		const inUtc = member({ startsAt: '2026-12-12T05:30:00Z' }, { timeUs: 9 });
 		expect(assignCanonical([older, inUtc]).get(older.uri)).toBe(inUtc.uri);
+		expect(assignCanonical([complete, inUtc]).get(complete.uri)).toBe(inUtc.uri);
+		const answeredOffset = member({}, { rsvps: 1 });
+		expect(assignCanonical([answeredOffset, inUtc]).get(inUtc.uri)).toBe(answeredOffset.uri);
+		// A UTC copy without a place cannot stand in for one with an address: the complete one
+		// stays first and covers it.
+		const bareUtc = member({ startsAt: '2026-12-12T05:30:00Z', locations: null });
+		expect(assignCanonical([complete, bareUtc]).get(bareUtc.uri)).toBe(complete.uri);
+		expect(assignCanonical([complete, bareUtc]).get(complete.uri)).toBeNull();
 	});
 	it('gives the same answer whatever order the copies come in', () => {
 		const copies = [

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { config } from '../contrail.config';
@@ -111,5 +111,33 @@ describe('one account`s events by start time', () => {
 		expect(await rows(UNTIL_DATE)).toEqual(before.until);
 		expect(before.from).toHaveLength(21);
 		expect(before.until.length).toBeGreaterThan(5);
+	});
+
+	it('builds each index on its own, and tries a failing build once per isolate', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const calls: string[] = [];
+		const db = {
+			prepare: (sql: string) => ({
+				run: async () => {
+					calls.push(sql);
+					if (sql.includes('idx_event_did_startsAt')) throw new Error('D1 time limit');
+				}
+			}),
+			batch: async () => {
+				throw new Error('no batch: each build needs its own time limit');
+			}
+		};
+		await ensureEventIndexes(db as never);
+		// The first fails, the second is still built.
+		expect(calls).toHaveLength(2);
+		expect(calls[1]).toContain('idx_event_did_endsAt');
+		expect(console.error).toHaveBeenCalledWith(
+			expect.stringContaining('idx_event_did_startsAt'),
+			expect.any(Error)
+		);
+		// A later tick in the same isolate does not try again.
+		await ensureEventIndexes(db as never);
+		expect(calls).toHaveLength(2);
+		vi.restoreAllMocks();
 	});
 });

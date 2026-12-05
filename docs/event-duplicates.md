@@ -1,6 +1,8 @@
 # Copies of an event in the shared lists
 
-One event is often published by several accounts: mirrors of one source, a venue and a listings site, federated calendars bridged one by one. The shared lists show one record per event: "All" and "Popular" under Events, search, topics, city lists and "Happening now". Event pages and profile pages (hosting, past events, the `.ics` feed) show every record, and the index keeps them all.
+One event is often published by several accounts: mirrors of one source, a venue and a listings site, federated calendars bridged one by one. The shared lists show one record per event: "All" under Events, search, topics, city lists and "Happening now". Event pages and profile pages (hosting, past events, the `.ics` feed) show every record, and the index keeps them all.
+
+"Popular" (and the home page) leave copies in: they only list events with RSVPs, where copies are rare, and the check would cost every upcoming event a lookup. Two copies show there only when both have RSVPs.
 
 Code: `apps/web/src/lib/server/event-duplicates.ts`.
 
@@ -21,7 +23,7 @@ Records that take no part: talks of a conference, events their author took out o
 
 ## Which record is listed
 
-The one with the most RSVPs; then the most complete one (description, picture, address, coordinates, end time, links); then one whose start is written in UTC; then the oldest.
+The one with the most RSVPs; then one whose start is written in UTC, if it can stand in for the most complete one (see below); then the most complete one (description, picture, address, coordinates, end time, links); then the oldest.
 
 A copy stays listed next to it when the listed record could not stand in for it: it has no locality and the copy has one (the city list would lose the event), it has no end or ends more than six hours earlier (so would "Happening now").
 
@@ -37,7 +39,7 @@ The city snapshot is rebuilt once when the table has caught up, so a snapshot fr
 
 ## Limits
 
-- Lists compare start times as text. A record whose start is written with an offset is sorted and cut off by its local clock, as before; collapsing can change which of two spellings is listed, and prefers UTC between otherwise equal records.
+- Lists compare start times as text. A record whose start is written with an offset is sorted and cut off by its local clock, as before; collapsing prefers the copy written in UTC when RSVPs do not decide.
 - Search looks at the listed record only. Words that appear only in a copy's description no longer find the event.
 - An RSVP on a copy counts for that copy. Counts are not added up across copies.
 - A canonical record changing between two page loads can move one event within a list, like any edit.

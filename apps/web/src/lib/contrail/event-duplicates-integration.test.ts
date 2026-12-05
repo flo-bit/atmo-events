@@ -274,6 +274,21 @@ describe('copies of an event in the shared lists', () => {
 		expect(popular.events.map((e) => e.uri)).toEqual([uri(MIRROR, 'm5')]);
 	});
 
+	it('leaves the copy check off the popular list, where only answered events are', async () => {
+		await answer(1, uri(MIRROR, 'm6'));
+		await answer(2, uri(MIRROR, 'm6'));
+		await answer(3, uri(VENUE, 'v6'));
+		await answer(4, uri(VENUE, 'v6'));
+		await refreshEventDuplicates(db);
+		// "All" lists one of the two; "Popular" shows both, as before this change.
+		const listed = uris(await all());
+		expect(listed.filter((u) => u.endsWith('/m6') || u.endsWith('/v6'))).toHaveLength(1);
+		const popular = await eventsQuery(client, { popular: true }, null);
+		expect(popular.events.map((e) => e.uri).sort()).toEqual(
+			[uri(MIRROR, 'm6'), uri(VENUE, 'v6')].sort()
+		);
+	});
+
 	it('lists a copy again the moment the listed one is deleted, before the next cron tick', async () => {
 		await refreshEventDuplicates(db);
 		await remove(VENUE, 'v7');
@@ -297,6 +312,34 @@ describe('copies of an event in the shared lists', () => {
 		expect(listedUris).toContain(uri(MIRROR, 'm9'));
 		expect(listedUris).not.toContain(uri(VENUE, 'v9'));
 		expect(listedUris).not.toContain(uri(LISTING, 'l9'));
+	});
+
+	it('keeps the steps it finished when a later one fails', async () => {
+		// The fourth read of the change feed fails: the three steps before it are not lost.
+		let reads = 0;
+		const failing = {
+			...db,
+			prepare(sql: string) {
+				if (sql.includes('FROM record_versions') && ++reads > 9) throw new Error('D1 reset');
+				return db.prepare(sql);
+			}
+		} as typeof db;
+		const position = async () =>
+			Number(
+				(
+					await db
+						.prepare('SELECT changes_at FROM event_dedup_state WHERE id = 1')
+						.first<{ changes_at: number }>()
+				)?.changes_at
+			);
+		await expect(refreshEventDuplicates(failing, { limit: 5 })).rejects.toThrow('D1 reset');
+		expect(await position()).toBeGreaterThan(0);
+		const rows = () => db.prepare('SELECT COUNT(*) AS n FROM event_dedup').first<{ n: number }>();
+		expect((await rows())?.n).toBeGreaterThan(0);
+		// And the next run picks up from there and finishes.
+		await refreshEventDuplicates(db, { limit: 5 });
+		expect((await rows())?.n).toBe(SHOWS * 3 + 2);
+		expect(uris(await all())).toHaveLength(SHOWS + 2);
 	});
 
 	it('follows the index in steps and forgets events that are over', async () => {

@@ -222,6 +222,24 @@ describe('existing-field city discovery', () => {
 		]);
 	});
 
+	it('does not rebuild when the copy filter falls behind, only when it catches up', async () => {
+		const { db, add, sqlite } = setup();
+		const scope = { city: 'Berlin', country: 'DE', region: '' };
+		add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db);
+		const minute = Date.parse(NOW) + 60_000;
+		sqlite.prepare('UPDATE event_dedup_state SET changes_at = ?').run(minute * 1000);
+		await refreshCitySnapshot(db, minute);
+		const caughtUp = (await readCitySnapshot(db, scope))!.version;
+		// The filter now lags by an hour: the snapshot that leaves copies out stays.
+		add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db, minute + 60 * 60_000);
+		expect((await readCitySnapshot(db, scope))!.version).toBe(caughtUp);
+		// Until the ordinary interval is up.
+		await refreshCitySnapshot(db, minute + CITY_SNAPSHOT_INTERVAL_MS);
+		expect((await readCitySnapshot(db, scope))!.events).toHaveLength(2);
+	});
+
 	it('lists a copy again in the next snapshot once the kept record is gone', async () => {
 		const { db, add, sqlite } = setup();
 		const scope = { city: 'Berlin', country: 'DE', region: '' };

@@ -30,12 +30,26 @@ export const EVENT_INDEXES = [
 		ON records_event(did, json_extract(record, '$.endsAt'), time_us DESC, uri ASC)`
 ];
 
-const ready = new WeakSet<object>();
+/** Databases this isolate has already tried. A build that fails is not tried again until the
+ * isolate is replaced: one that runs into D1's time limit blocks the database while it runs,
+ * and must not do so every minute. */
+const tried = new WeakSet<object>();
 
-/** Run by the cron, after contrail has made its tables. Building takes a few seconds on the
- * first run against a full database and nothing after that. */
+/**
+ * Run by the cron, after contrail has made its tables. Each index is built on its own, so each
+ * gets D1's full time limit and one that fails leaves the other in place. On a database where
+ * they exist (create them by hand before deploying: docs/event-duplicates.md) this costs two
+ * statements once per isolate.
+ */
 export async function ensureEventIndexes(db: Database): Promise<void> {
-	if (ready.has(db)) return;
-	await db.batch(EVENT_INDEXES.map((sql) => db.prepare(sql)));
-	ready.add(db);
+	if (tried.has(db)) return;
+	tried.add(db);
+	for (const sql of EVENT_INDEXES) {
+		try {
+			await db.prepare(sql).run();
+		} catch (error) {
+			const name = /INDEX IF NOT EXISTS (\w+)/.exec(sql)?.[1];
+			console.error(`[cron] building ${name} failed; not retried in this isolate:`, error);
+		}
+	}
 }
