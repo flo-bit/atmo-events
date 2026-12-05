@@ -23,7 +23,8 @@ function getEdgeCache(): Cache | null {
 
 export async function cachedRead<T>(
 	key: string,
-	ttlSeconds: number,
+	/** Seconds, or a function of the value read when some results may be kept longer. */
+	ttlSeconds: number | ((value: T) => number),
 	fn: () => Promise<T>
 ): Promise<T> {
 	const cache = getEdgeCache();
@@ -38,10 +39,11 @@ export async function cachedRead<T>(
 	const value = await fn();
 
 	if (cache && value != null) {
+		const ttl = typeof ttlSeconds === 'function' ? ttlSeconds(value) : ttlSeconds;
 		await cache.put(
 			cacheKey,
 			new Response(JSON.stringify(value), {
-				headers: { 'cache-control': `max-age=${ttlSeconds}` }
+				headers: { 'cache-control': `max-age=${ttl}` }
 			})
 		);
 	}

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	refreshTopicCounts: vi.fn(async () => {}),
 	refreshCitySnapshot: vi.fn(async () => {}),
 	refreshEventDuplicates: vi.fn(async () => {}),
+	ensureEventIndexes: vi.fn(async () => {}),
 	pruneOAuthSessions: vi.fn(async () => null)
 }));
 vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
@@ -17,6 +18,7 @@ vi.mock('#lib/starter-packs/runtime.js', () => ({
 }));
 vi.mock('#lib/server/topic-counts.js', () => ({ refreshTopicCounts: mocks.refreshTopicCounts }));
 vi.mock('#lib/server/cities.js', () => ({ refreshCitySnapshot: mocks.refreshCitySnapshot }));
+vi.mock('#lib/server/event-indexes.js', () => ({ ensureEventIndexes: mocks.ensureEventIndexes }));
 vi.mock('#lib/server/event-duplicates.js', () => ({
 	refreshEventDuplicates: mocks.refreshEventDuplicates
 }));
@@ -97,6 +99,14 @@ describe('scheduled ingestion', () => {
 		expect(mocks.syncEventStarterPacks).toHaveBeenCalledTimes(1);
 		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(1);
 		expect(mocks.refreshCitySnapshot).toHaveBeenCalledExactlyOnceWith(DB);
+	});
+	it('makes this app`s indexes once contrail is ready, and carries on if that fails', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.ensureEventIndexes.mockRejectedValueOnce(new Error('too slow'));
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.ensureEventIndexes).toHaveBeenCalledExactlyOnceWith(DB);
+		expect(mocks.retryBackfill).toHaveBeenCalledTimes(1);
+		expect(mocks.refreshEventDuplicates).toHaveBeenCalledTimes(1);
 	});
 	it('isolates starter-pack failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

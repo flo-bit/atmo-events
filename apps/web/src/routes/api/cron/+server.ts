@@ -4,6 +4,7 @@ import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
 import { refreshCitySnapshot } from '#lib/server/cities.js';
 import { refreshEventDuplicates } from '#lib/server/event-duplicates.js';
+import { ensureEventIndexes } from '#lib/server/event-indexes.js';
 import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
 import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
 import type { RequestHandler } from './$types';
@@ -43,6 +44,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		console.error('[cron] ingest cycle failed:', error);
 	}
 	if (contrail) {
+		// After contrail made its tables; a no-op once the indexes exist.
+		try {
+			await ensureEventIndexes(db);
+		} catch (error) {
+			console.error('[cron] ensureEventIndexes failed:', error);
+		}
 		try {
 			await contrail.retryBackfill({ maxAccounts: 5 }, db);
 		} catch (error) {
