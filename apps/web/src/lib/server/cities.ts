@@ -9,6 +9,11 @@ import {
 	normalizeCityAddress
 } from './city-normalization';
 import { cachedRead } from './edge-cache';
+import {
+	ensureEventDedupSchema,
+	eventDuplicatesCaughtUp,
+	notDuplicateSql
+} from './event-duplicates';
 
 export const CITY_SNAPSHOT_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const CITY_SNAPSHOT_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -17,6 +22,11 @@ export const NEARBY_CANDIDATE_LIMIT = 5;
 const LEASE_MS = 5 * 60 * 1000;
 const CHUNK_CHARACTERS = 64 * 1024; // At most 256 KB UTF-8, below D1's 2 MB value limit.
 const DEFINITION = 'cities:v4';
+// A snapshot built once the copy filter had caught up with the index (event-duplicates.ts).
+// It is a definition of its own so that the first tick after catching up rebuilds at once:
+// a snapshot from before still lists every copy, and its pages come back short until the
+// next rebuild six hours later. Readers take either.
+const DEFINITION_COLLAPSED = `${DEFINITION}+copies`;
 const VERSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const LOCATIONS = `json_each(CASE WHEN json_type(r.record, '$.locations') = 'array'
 	THEN json_extract(r.record, '$.locations') ELSE '[]' END) l`;
@@ -88,6 +98,7 @@ function distanceKm(a: Point, b: Point): number {
 
 /** The only events-wide city query. Cron runs it once per global refresh interval. */
 export async function buildCatalog(db: Database, asOf: string): Promise<BuiltCity[]> {
+	await ensureEventDedupSchema(db);
 	const result = await db
 		.prepare(
 			`SELECT
@@ -111,6 +122,7 @@ export async function buildCatalog(db: Database, asOf: string): Promise<BuiltCit
 		FROM records_event r, ${LOCATIONS}
 		WHERE ${discoverableSql('r.record')} AND ${visibleRecordSql('r')} AND ${PHYSICAL}
 			AND ${ACTIVE} AND ${UPCOMING} AND ${ADDRESS_CONDITION}
+			AND ${notDuplicateSql('r')}
 		GROUP BY ${text('locality')}, ${text('country')}, ${text('region')}
 		ORDER BY city, country, region`
 		)
@@ -206,6 +218,7 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 		)`),
 		db.prepare('INSERT OR IGNORE INTO city_snapshot_state (id) VALUES (1)')
 	]);
+	const definition = (await eventDuplicatesCaughtUp(db, now)) ? DEFINITION_COLLAPSED : DEFINITION;
 	const version = crypto.randomUUID();
 	const claim = await db
 		.prepare(
@@ -213,7 +226,7 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 		WHERE id = 1 AND lease_until <= ?
 		AND (updated_at IS NULL OR updated_at <= ? OR definition IS NULL OR definition != ?)`
 		)
-		.bind(version, now + LEASE_MS, now, now - CITY_SNAPSHOT_INTERVAL_MS, DEFINITION)
+		.bind(version, now + LEASE_MS, now, now - CITY_SNAPSHOT_INTERVAL_MS, definition)
 		.run();
 	if (!(claim.meta.changes > 0)) return;
 	try {
@@ -255,7 +268,7 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 			SET version = ?, updated_at = ?, definition = ?, lease_token = NULL, lease_until = 0
 			WHERE id = 1 AND lease_token = ?`
 			)
-			.bind(version, now, DEFINITION, version)
+			.bind(version, now, definition, version)
 			.run();
 		await db
 			.prepare('DELETE FROM city_snapshot_data WHERE created_at < ?')
@@ -276,9 +289,9 @@ async function currentVersion(db: Database): Promise<string | null> {
 		try {
 			return await db
 				.prepare(
-					'SELECT version, updated_at FROM city_snapshot_state WHERE id = 1 AND definition = ?'
+					'SELECT version, updated_at FROM city_snapshot_state WHERE id = 1 AND definition IN (?, ?)'
 				)
-				.bind(DEFINITION)
+				.bind(DEFINITION, DEFINITION_COLLAPSED)
 				.first<Head>();
 		} catch (error) {
 			// First deployment before cron bootstraps storage: never scan events.

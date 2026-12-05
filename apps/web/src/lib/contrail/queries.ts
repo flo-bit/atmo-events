@@ -30,6 +30,8 @@ import { nextCursor, type CursorArgs, type CursorQuery } from './cursor';
 import { literalSearch } from './search';
 
 export const PAGE_SIZE = 20;
+/** Most candidates one city hydration reads; the pipeline in contrail.config.ts takes no more. */
+const CITY_HYDRATION_MAX = 60;
 
 /**
  * One page of events plus the token that continues it. Page 1 and load-more
@@ -235,16 +237,17 @@ export async function cityQuery(
 	if (!snapshot || offset > snapshot.events.length) return EMPTY_PAGE;
 	const events: EventsPage['events'] = [];
 	const handles: Record<string, string> = {};
-	// Refill holes from deleted/hidden/moved records, but bound work to 60
-	// candidates per request. A short/empty page may still have a continuation.
+	// Refill holes: records deleted, hidden or moved since the snapshot, and copies of an event
+	// that another record has been listed for since. The first read asks for exactly a page;
+	// a read after a hole asks for three times what is missing, since where there is one hole
+	// there are usually more (a mirror's whole batch). Work stays bounded, at 140 candidates a
+	// request, so a short or empty page can still come back with a continuation.
 	for (let attempt = 0; attempt < 3 && events.length < PAGE_SIZE; attempt++) {
-		const uris: string[] = [];
-		while (offset < snapshot.events.length && uris.length < PAGE_SIZE - events.length) {
-			// Do not prefilter by the OLD start time: an author may have
-			// rescheduled it. The pipeline checks the current timestamp in SQL.
-			const [uri] = snapshot.events[offset++];
-			uris.push(uri);
-		}
+		const missing = PAGE_SIZE - events.length;
+		const want = attempt === 0 ? missing : Math.min(CITY_HYDRATION_MAX, missing * 3);
+		// Do not prefilter by the OLD start time: an author may have
+		// rescheduled it. The pipeline checks the current timestamp in SQL.
+		const uris = snapshot.events.slice(offset, offset + want).map(([uri]) => uri);
 		if (!uris.length) break;
 		const response = await listCityEventsFromContrail(client, {
 			...scope,
@@ -258,9 +261,13 @@ export async function cityQuery(
 		const records = new Map(
 			flattenEventRecords(response.records ?? []).map((event) => [event.uri, event])
 		);
+		// Stop at the candidate that fills the page: the ones after it belong to the next.
 		for (const uri of uris) {
+			offset++;
 			const event = records.get(uri);
-			if (event) events.push(event);
+			if (!event) continue;
+			events.push(event);
+			if (events.length === PAGE_SIZE) break;
 		}
 		for (const profile of response.profiles ?? [])
 			if (profile.handle) handles[profile.did] = profile.handle;

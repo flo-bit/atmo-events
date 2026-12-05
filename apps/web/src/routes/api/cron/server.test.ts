@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	syncEventStarterPacks: vi.fn(async () => {}),
 	refreshTopicCounts: vi.fn(async () => {}),
 	refreshCitySnapshot: vi.fn(async () => {}),
+	refreshEventDuplicates: vi.fn(async () => {}),
 	pruneOAuthSessions: vi.fn(async () => null)
 }));
 vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
@@ -16,6 +17,9 @@ vi.mock('#lib/starter-packs/runtime.js', () => ({
 }));
 vi.mock('#lib/server/topic-counts.js', () => ({ refreshTopicCounts: mocks.refreshTopicCounts }));
 vi.mock('#lib/server/cities.js', () => ({ refreshCitySnapshot: mocks.refreshCitySnapshot }));
+vi.mock('#lib/server/event-duplicates.js', () => ({
+	refreshEventDuplicates: mocks.refreshEventDuplicates
+}));
 import { env } from 'cloudflare:workers';
 import { POST } from './+server';
 const DB = {};
@@ -40,6 +44,7 @@ describe('scheduled ingestion', () => {
 		expect(mocks.syncEventStarterPacks).not.toHaveBeenCalled();
 		expect(mocks.refreshTopicCounts).not.toHaveBeenCalled();
 		expect(mocks.refreshCitySnapshot).not.toHaveBeenCalled();
+		expect(mocks.refreshEventDuplicates).not.toHaveBeenCalled();
 	});
 	it('uses bounded ingestion and due backfill retries, without external search work', async () => {
 		expect((await POST(event())).status).toBe(200);
@@ -73,6 +78,23 @@ describe('scheduled ingestion', () => {
 		mocks.ingest.mockRejectedValueOnce(new Error('DB unavailable'));
 		expect((await POST(event())).status).toBe(200);
 		expect(mocks.retryBackfill).toHaveBeenCalledTimes(1);
+		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(1);
+		expect(mocks.refreshCitySnapshot).toHaveBeenCalledExactlyOnceWith(DB);
+	});
+	it('collapses copies after ingestion and before the counts and snapshots that leave them out', async () => {
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.refreshEventDuplicates).toHaveBeenCalledExactlyOnceWith(DB);
+		const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+			mock.mock.invocationCallOrder[0];
+		expect(order(mocks.ingest)).toBeLessThan(order(mocks.refreshEventDuplicates));
+		expect(order(mocks.refreshEventDuplicates)).toBeLessThan(order(mocks.refreshTopicCounts));
+		expect(order(mocks.refreshEventDuplicates)).toBeLessThan(order(mocks.refreshCitySnapshot));
+	});
+	it('isolates a failure to collapse copies from other jobs', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.refreshEventDuplicates.mockRejectedValueOnce(new Error('D1 unavailable'));
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.syncEventStarterPacks).toHaveBeenCalledTimes(1);
 		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(1);
 		expect(mocks.refreshCitySnapshot).toHaveBeenCalledExactlyOnceWith(DB);
 	});

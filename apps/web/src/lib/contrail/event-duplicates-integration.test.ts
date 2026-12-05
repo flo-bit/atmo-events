@@ -1,0 +1,312 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client } from '@atcute/client';
+import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
+import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
+import { config } from '../contrail.config';
+import { refreshCitySnapshot } from '../server/cities';
+import { refreshEventDuplicates } from '../server/event-duplicates';
+import {
+	PAGE_SIZE,
+	cityQuery,
+	eventsQuery,
+	happeningNowQuery,
+	hostingQuery,
+	searchD1Query,
+	type EventsPage
+} from './queries';
+import { decodeCursor } from './cursor';
+
+// The real pipeline over real SQLite: published contrail, this app's config, and the copy
+// filter's table filled the way the cron fills it.
+
+const VENUE = 'did:plc:venuevenuevenuevenuevenu';
+const MIRROR = 'did:plc:mirrormirrormirrormirror';
+const LISTING = 'did:plc:listinglistinglistinglis';
+const TOUR = 'did:plc:tourtourtourtourtourtour';
+const FAN = (n: number) => `did:plc:fan${String(n).padStart(21, 'a')}`;
+const EVENT = 'community.lexicon.calendar.event';
+const RSVP = 'community.lexicon.calendar.rsvp';
+const SHOWS = 30;
+
+let db: ReturnType<typeof createSqliteDatabase>;
+let contrail: Contrail;
+let client: Client;
+let clock = 0;
+
+const uri = (did: string, rkey: string) => `at://${did}/${EVENT}/${rkey}` as const;
+const pad = (n: number) => String(n).padStart(2, '0');
+
+async function put(did: string, rkey: string, value: Record<string, unknown>) {
+	await ingestRecords(
+		db,
+		[
+			createIngestEvent({
+				did,
+				collection: EVENT,
+				rkey,
+				cid: `cid-${++clock}`,
+				operation: 'create',
+				timeUs: ++clock,
+				value: { $type: EVENT, createdAt: '2026-10-01T00:00:00Z', ...value }
+			})
+		],
+		contrail.config
+	);
+}
+async function remove(did: string, rkey: string) {
+	await ingestRecords(
+		db,
+		[createIngestEvent({ did, collection: EVENT, rkey, operation: 'delete', timeUs: ++clock })],
+		contrail.config
+	);
+}
+async function answer(n: number, subject: string) {
+	await ingestRecords(
+		db,
+		[
+			createIngestEvent({
+				did: FAN(n),
+				collection: RSVP,
+				rkey: `rsvp-${++clock}`,
+				cid: `cid-${clock}`,
+				operation: 'create',
+				timeUs: ++clock,
+				value: {
+					$type: RSVP,
+					createdAt: '2026-10-02T00:00:00Z',
+					status: `${RSVP}#going`,
+					subject: { uri: subject, cid: 'cid' }
+				}
+			})
+		],
+		contrail.config
+	);
+}
+
+/** When show `n` starts: 02:00 UTC on a November night, which is 20:00 the evening before in
+ * New Orleans. */
+const starts = (n: number) => Date.UTC(2026, 10, 2 + (n % 27), 2);
+const HOURS = 60 * 60 * 1000;
+const utc = (ms: number) => new Date(ms).toISOString();
+/** The same instant as a local time with its offset, as importers of US listings write it. */
+const central = (ms: number) => new Date(ms - 6 * HOURS).toISOString().replace('.000Z', '-06:00');
+
+/** Show `n` as its venue publishes it: full address, a description, three hours long. */
+const show = (n: number) => ({
+	name: `Night Show #${pad(n)}`,
+	startsAt: utc(starts(n)),
+	endsAt: utc(starts(n) + 3 * HOURS),
+	description: 'Doors at seven. Jazz from the delta.',
+	locations: [
+		{
+			$type: 'community.lexicon.location.address',
+			name: 'Chickie Wah Wah',
+			street: '2828 Canal St.',
+			locality: 'New Orleans',
+			country: 'US'
+		}
+	],
+	uris: [{ uri: `https://venue.example/shows/${n}`, name: 'Tickets' }]
+});
+/** The same show from a mirror: the instant written with an offset, the name spaced and cased
+ * its own way, no description. */
+const mirrored = (n: number) => ({
+	...show(n),
+	description: undefined,
+	name: `night show  #${pad(n)}`,
+	startsAt: central(starts(n)),
+	endsAt: central(starts(n) + 3 * HOURS)
+});
+/** And from a listings site: no place and no end, only the link. */
+const listed = (n: number) => ({
+	name: show(n).name,
+	startsAt: utc(starts(n)).replace('.000Z', '+00:00'),
+	uris: [{ uri: `https://www.venue.example/shows/${n}/?utm_source=listing` }]
+});
+
+/** The native adapter returns SQLite run results; the cron's jobs read D1's meta.changes. */
+function d1(native: typeof db): D1Database {
+	return {
+		...native,
+		prepare(sql: string) {
+			function wrap(
+				statement: ReturnType<typeof native.prepare>
+			): ReturnType<typeof native.prepare> {
+				return {
+					...statement,
+					bind: (...values: unknown[]) => wrap(statement.bind(...values)),
+					run: async () => {
+						const result = (await statement.run()) as { changes: number };
+						return { meta: { changes: result.changes } };
+					}
+				};
+			}
+			return wrap(native.prepare(sql));
+		}
+	} as unknown as D1Database;
+}
+
+async function walk(page: (cursor: string | null) => Promise<EventsPage>) {
+	const pages: EventsPage[] = [];
+	let cursor: string | null = null;
+	do {
+		const next = await page(cursor);
+		pages.push(next);
+		cursor = next.cursor ? decodeCursor(next.cursor)!.raw : null;
+	} while (cursor && pages.length < 20);
+	return pages;
+}
+const uris = (pages: EventsPage[]) => pages.flatMap(({ events }) => events.map((e) => e.uri));
+const all = () => walk((cursor) => eventsQuery(client, { popular: false }, cursor));
+
+beforeEach(async () => {
+	vi.useFakeTimers({ toFake: ['Date'] });
+	vi.setSystemTime(new Date('2026-10-28T12:00:00Z'));
+	db = createSqliteDatabase(':memory:');
+	contrail = new Contrail({ ...config, profiles: [] });
+	await contrail.init(db);
+	for (let n = 0; n < SHOWS; n++) {
+		await put(MIRROR, `m${n}`, mirrored(n));
+		await put(VENUE, `v${n}`, show(n));
+		await put(LISTING, `l${n}`, listed(n));
+	}
+	// Not copies: the same tour name at the same instant in other towns, sharing a tour page.
+	for (const [rkey, locality] of [
+		['memphis', 'Memphis'],
+		['mobile', 'Mobile']
+	]) {
+		await put(TOUR, rkey, {
+			...show(0),
+			locations: [{ $type: 'community.lexicon.location.address', name: 'Hall', locality }],
+			uris: [{ uri: 'https://tour.example/dates' }]
+		});
+	}
+	const handle = contrail.handler({ db });
+	client = new Client({
+		handler: (path, init) => handle(new Request(new URL(path, 'http://localhost'), init))
+	});
+});
+afterEach(() => vi.useRealTimers());
+
+describe('copies of an event in the shared lists', () => {
+	it('lists every record until the cron has looked at them', async () => {
+		expect(uris(await all())).toHaveLength(SHOWS * 3 + 2);
+	});
+
+	it('lists one copy of each event, in full pages, each event on one page only', async () => {
+		await refreshEventDuplicates(db);
+		const pages = await all();
+		const listedUris = uris(pages);
+		// One per show (the venue's: the most complete), and both look-alikes.
+		expect(listedUris).toHaveLength(SHOWS + 2);
+		expect(new Set(listedUris).size).toBe(listedUris.length);
+		expect(pages.map(({ events }) => events.length)).toEqual([PAGE_SIZE, SHOWS + 2 - PAGE_SIZE]);
+		expect(listedUris.filter((u) => u.startsWith(`at://${VENUE}/`))).toHaveLength(SHOWS);
+		expect(listedUris.filter((u) => u.startsWith(`at://${TOUR}/`))).toHaveLength(2);
+	});
+
+	it('continues a walk from a cursor made before the copies were collapsed again', async () => {
+		await refreshEventDuplicates(db);
+		const first = await eventsQuery(client, { popular: false }, null);
+		// Nothing changed in between: a second run decides the same and moves nothing.
+		await refreshEventDuplicates(db);
+		const second = await eventsQuery(client, { popular: false }, decodeCursor(first.cursor!)!.raw);
+		const seen = [...first.events, ...second.events].map((e) => e.uri);
+		expect(seen).toHaveLength(SHOWS + 2);
+		expect(new Set(seen).size).toBe(seen.length);
+		expect(second.cursor).toBeNull();
+	});
+
+	it('keeps every record on its own account`s list and its own page', async () => {
+		await refreshEventDuplicates(db);
+		const pages = await walk((cursor) => hostingQuery(client, { actor: MIRROR as never }, cursor));
+		expect(uris(pages)).toHaveLength(SHOWS);
+		const copy = await client.get('rsvp.atmo.event.getRecord', {
+			params: { uri: uri(LISTING, 'l3') }
+		});
+		expect(copy.ok && copy.data.uri).toBe(uri(LISTING, 'l3'));
+	});
+
+	it('collapses search results, the live band and city lists the same way', async () => {
+		await refreshEventDuplicates(db);
+		const found = await walk((cursor) => searchD1Query(client, { term: 'night show' }, cursor));
+		expect(uris(found)).toHaveLength(SHOWS + 2);
+
+		// Shows 0 and 27 are on, and so are the two look-alikes in other towns.
+		vi.setSystemTime(new Date(starts(0) + HOURS / 2));
+		const live = await walk((cursor) => happeningNowQuery(client, cursor));
+		expect(uris(live).sort()).toEqual(
+			[uri(VENUE, 'v0'), uri(VENUE, 'v27'), uri(TOUR, 'memphis'), uri(TOUR, 'mobile')].sort()
+		);
+
+		vi.setSystemTime(new Date('2026-10-28T12:00:00Z'));
+		await refreshCitySnapshot(d1(db));
+		const scope = { city: 'new orleans', country: 'us', region: '' };
+		const city = await walk((cursor) => cityQuery(client, scope, cursor, db));
+		expect(uris(city)).toHaveLength(SHOWS);
+		expect(city.map(({ events }) => events.length)).toEqual([PAGE_SIZE, SHOWS - PAGE_SIZE]);
+	});
+
+	it('fills city pages from a snapshot taken before the copies were collapsed', async () => {
+		// The snapshot lists the venue's and the mirror's record of every show.
+		await refreshCitySnapshot(d1(db));
+		await refreshEventDuplicates(db);
+		const scope = { city: 'new orleans', country: 'us', region: '' };
+		const city = await walk((cursor) => cityQuery(client, scope, cursor, db));
+		expect(uris(city)).toHaveLength(SHOWS);
+		expect(new Set(uris(city)).size).toBe(SHOWS);
+		expect(city[0].events).toHaveLength(PAGE_SIZE);
+		expect(uris(city).every((u) => u.startsWith(`at://${VENUE}/`))).toBe(true);
+	});
+
+	it('lists the copy people answered instead, once they have', async () => {
+		await refreshEventDuplicates(db);
+		expect(uris(await all())).toContain(uri(VENUE, 'v5'));
+		await answer(1, uri(MIRROR, 'm5'));
+		await answer(2, uri(MIRROR, 'm5'));
+		await refreshEventDuplicates(db);
+		const listedUris = uris(await all());
+		expect(listedUris).toContain(uri(MIRROR, 'm5'));
+		expect(listedUris).not.toContain(uri(VENUE, 'v5'));
+		expect(listedUris).toHaveLength(SHOWS + 2);
+		// And the popular list, which wants two answers, shows that copy.
+		const popular = await eventsQuery(client, { popular: true }, null);
+		expect(popular.events.map((e) => e.uri)).toEqual([uri(MIRROR, 'm5')]);
+	});
+
+	it('lists a copy again the moment the listed one is deleted, before the next cron tick', async () => {
+		await refreshEventDuplicates(db);
+		await remove(VENUE, 'v7');
+		const before = uris(await all());
+		// Both remaining copies show until the cron decides between them.
+		expect(before).toContain(uri(MIRROR, 'm7'));
+		expect(before).toContain(uri(LISTING, 'l7'));
+		await refreshEventDuplicates(db);
+		const afterTick = uris(await all());
+		expect(afterTick).toContain(uri(MIRROR, 'm7'));
+		expect(afterTick).not.toContain(uri(LISTING, 'l7'));
+		expect(afterTick).toHaveLength(SHOWS + 2);
+	});
+
+	it('lists a copy again when the listed one is taken out of discovery', async () => {
+		await refreshEventDuplicates(db);
+		await put(VENUE, 'v9', { ...show(9), preferences: { showInDiscovery: false } });
+		expect(uris(await all())).toContain(uri(MIRROR, 'm9'));
+		await refreshEventDuplicates(db);
+		const listedUris = uris(await all());
+		expect(listedUris).toContain(uri(MIRROR, 'm9'));
+		expect(listedUris).not.toContain(uri(VENUE, 'v9'));
+		expect(listedUris).not.toContain(uri(LISTING, 'l9'));
+	});
+
+	it('follows the index in steps and forgets events that are over', async () => {
+		// Three rows a step: several steps within one run, and nothing skipped between them.
+		await refreshEventDuplicates(db, { limit: 3 });
+		expect(uris(await all())).toHaveLength(SHOWS + 2);
+		const rows = () => db.prepare('SELECT COUNT(*) AS n FROM event_dedup').first<{ n: number }>();
+		expect((await rows())?.n).toBe(SHOWS * 3 + 2);
+		vi.setSystemTime(new Date('2026-12-31T12:00:00Z'));
+		await refreshEventDuplicates(db);
+		expect((await rows())?.n).toBe(0);
+	});
+});

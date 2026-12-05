@@ -1,6 +1,7 @@
 import { ftsQueryClause, sqliteDialect, visibleRecordSql } from '@atmo-dev/contrail';
 import { TOPICS, orQueryFromSlug } from '#lib/topics.js';
 import { discoverableSql } from '#lib/contrail/discoverability.js';
+import { ensureEventDedupSchema, notDuplicateSql } from './event-duplicates';
 
 export const TOPIC_COUNTS_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REFRESH_LEASE_MS = 5 * 60 * 1000;
@@ -62,6 +63,7 @@ export async function refreshTopicCounts(db: D1Database, now = Date.now()): Prom
 	if (!(claim.meta?.changes > 0)) return;
 
 	try {
+		await ensureEventDedupSchema(db);
 		const asOf = new Date(now).toISOString();
 		const results = await db.batch<{ count: number }>(
 			TOPICS.map(({ slug }) =>
@@ -69,6 +71,7 @@ export async function refreshTopicCounts(db: D1Database, now = Date.now()): Prom
 					.prepare(
 						`SELECT COUNT(*) AS count FROM records_event r ${fts.join}
 					WHERE ${fts.condition} AND ${discoverableSql('r.record')} AND ${visibleRecordSql('r')}
+					AND ${notDuplicateSql('r')}
 					AND (json_extract(r.record, '$.startsAt') >= ?
 						OR (json_extract(r.record, '$.startsAt') <= ?
 							AND json_extract(r.record, '$.endsAt') >= ?))`

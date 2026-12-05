@@ -3,6 +3,7 @@ import { ensureInit } from '#lib/contrail/index.js';
 import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
 import { refreshCitySnapshot } from '#lib/server/cities.js';
+import { refreshEventDuplicates } from '#lib/server/event-duplicates.js';
 import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
 import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
 import type { RequestHandler } from './$types';
@@ -47,6 +48,13 @@ export const POST: RequestHandler = async ({ request }) => {
 		} catch (error) {
 			console.error('[cron] backfill retries failed:', error);
 		}
+	}
+	// Which copies of an event the shared lists leave out, for what this tick indexed. Before the
+	// topic counts and the city snapshot, which count and list only the copies kept.
+	try {
+		await refreshEventDuplicates(db);
+	} catch (error) {
+		console.error('[cron] refreshEventDuplicates failed:', error);
 	}
 	// Public bot-owned packs reconcile after ingestion, independently of other jobs.
 	try {
