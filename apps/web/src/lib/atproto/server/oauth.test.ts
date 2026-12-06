@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
 	d1: vi.fn<(binding: unknown, options?: unknown) => () => string>(() => () => 'd1-sessions')
 }));
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
+// The network every request of the library goes through: tested where it is made.
+const LIMITED_NETWORK = { limited: true };
+vi.mock('../../spaces/server/other-servers', () => ({ oauthNetwork: () => LIMITED_NETWORK }));
 vi.mock('@svelte-atproto/oauth/server/stores/cloudflare', async (original) => ({
 	...(await original<typeof import('@svelte-atproto/oauth/server/stores/cloudflare')>()),
 	cloudflareD1Sessions: mocks.d1
@@ -54,6 +57,21 @@ describe('OAuth library configuration', () => {
 		expect(mocks.create).toHaveBeenCalledWith(
 			expect.objectContaining({ origin: 'https://atmo.example' })
 		);
+	});
+	it('sends everything the library asks other people’s servers through the time-limited network', async () => {
+		const { getAuth } = await import('./oauth');
+		getAuth();
+		const config = mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
+		expect(config.network).toBe(LIMITED_NETWORK);
+		// Never a fetch of its own beside it, which the library refuses to combine with a network.
+		expect(config.fetch).toBeUndefined();
+	});
+	it('takes a sign-out at the address the browser posts to and the request hook watches', async () => {
+		const { LOGOUT_PATH } = await import('../settings');
+		const { getAuth } = await import('./oauth');
+		getAuth();
+		const config = mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
+		expect(config.logoutPath).toBe(LOGOUT_PATH);
 	});
 	it('keeps sessions in the D1 store of OAUTH_DB, with the lock that store brings', async () => {
 		const { getAuth } = await import('./oauth');

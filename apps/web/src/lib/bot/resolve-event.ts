@@ -3,7 +3,8 @@ import type { Did } from '@atcute/lexicons';
 import type { Handle, ResourceUri } from '@atcute/lexicons/syntax';
 import { getEventRecordFromContrail } from '#lib/contrail.js';
 import { getPDS } from '@svelte-atproto/oauth/helper';
-import { atprotoNetwork } from '#lib/atproto/network.js';
+import { fetchOtherServer, timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
+import { readUpTo } from '#lib/spaces/server/xrpc.js';
 import { ATMO_HOSTS, EVENT_COLLECTION } from './config';
 
 /** The fields of a Bluesky post record we care about for link extraction. */
@@ -176,17 +177,30 @@ export async function loadEvent(
 	return loadEventFromPds(did, rkey);
 }
 
-/** Direct public read of the event record from its owner's PDS (no auth needed). */
+/** Far more than a record in a public repo can be, as JSON. */
+const MAX_RECORD_ANSWER_BYTES = 2 * 1024 * 1024;
+
+/** Direct public read of the event record from its owner's PDS (no auth needed). That server is
+ *  one the event's owner chose, and a mention is all it takes to send the bot there, in the cron,
+ *  where the other jobs wait on it. So finding the server and reading from it each have a time
+ *  limit, the read follows no redirect, and no more of its answer is read than a record can be. */
 async function loadEventFromPds(did: Did, rkey: string): Promise<ResolvedEvent | null> {
 	try {
-		const pds = await getPDS(did, { network: atprotoNetwork() });
+		const pds = await getPDS(did, { network: timeLimitedNetwork() });
 		if (!pds) return null;
-		const url =
+		const url = new URL(
 			`${pds.replace(/\/$/, '')}/xrpc/com.atproto.repo.getRecord` +
-			`?repo=${encodeURIComponent(did)}&collection=${EVENT_COLLECTION}&rkey=${encodeURIComponent(rkey)}`;
-		const res = await fetch(url);
+				`?repo=${encodeURIComponent(did)}&collection=${EVENT_COLLECTION}&rkey=${encodeURIComponent(rkey)}`
+		);
+		const res = await fetchOtherServer(url, { method: 'GET' });
 		if (!res.ok) return null;
-		const data = (await res.json()) as { uri?: string; cid?: string; value?: EventValue };
+		const bytes = await readUpTo(res, MAX_RECORD_ANSWER_BYTES);
+		if (!bytes) return null;
+		const data = JSON.parse(new TextDecoder().decode(bytes)) as {
+			uri?: string;
+			cid?: string;
+			value?: EventValue;
+		};
 		if (!data?.uri || !data?.cid) return null;
 		return toResolvedEvent(data.uri, data.cid, data.value);
 	} catch {

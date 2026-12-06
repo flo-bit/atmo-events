@@ -102,3 +102,98 @@ describe('reply bot RSVP requests', () => {
 		expect(mocks.replyToPost).not.toHaveBeenCalled();
 	});
 });
+
+describe('the bot’s share of a tick', () => {
+	const mention = (n: number) => ({
+		uri: `at://mention/${n}`,
+		cid: `cid-${n}`,
+		reason: 'mention',
+		author: { did: `did:plc:attendee${n}` },
+		record: { text: '@going.atmo.rsvp' }
+	});
+	const going = { uri: 'at://event', cid: 'event-cid', externalOnly: false, externalRsvpUrl: null };
+
+	function threeMentions() {
+		mocks.getBotHandle.mockResolvedValue({
+			did: 'did:plc:bot',
+			flush: vi.fn(),
+			client: {
+				get: vi.fn(async () => ({
+					ok: true,
+					data: { notifications: [mention(1), mention(2), mention(3)] }
+				}))
+			}
+		});
+		mocks.loadEvent.mockResolvedValue(going);
+	}
+
+	it('starts no further mention once its time is up, and leaves the rest for the next tick', async () => {
+		vi.useFakeTimers({ now: 0 });
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			threeMentions();
+			// The first mention's author has a server that takes its time.
+			mocks.rsvpOnBehalf.mockImplementationOnce(async () => {
+				vi.setSystemTime(25_000);
+				return 'ok';
+			});
+			await processBotMentions({} as Cloudflare.Env, {} as D1Database);
+			expect(mocks.rsvpOnBehalf).toHaveBeenCalledOnce();
+			// Only the one that was handled is recorded: the others are still to do.
+			expect(mocks.recordOutcome.mock.calls.map(([, row]) => row.notifUri)).toEqual([
+				'at://mention/1'
+			]);
+			// And the log names no one.
+			expect(warn).toHaveBeenCalledOnce();
+			expect(warn.mock.calls.flat().join(' ')).not.toMatch(/did:|at:\/\//);
+		} finally {
+			warn.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it('starts with a different mention each minute, so one slow mention cannot keep the others waiting for good', async () => {
+		vi.useFakeTimers({ now: 0 });
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const firsts: string[] = [];
+			for (const minute of [0, 1, 2, 3]) {
+				threeMentions();
+				mocks.recordOutcome.mockClear();
+				vi.setSystemTime(minute * 60_000);
+				// With no time at all, only the first of the tick is handled.
+				await processBotMentions({} as Cloudflare.Env, {} as D1Database, 0);
+				firsts.push(mocks.recordOutcome.mock.calls[0][1].notifUri);
+			}
+			expect(firsts).toEqual([
+				'at://mention/1',
+				'at://mention/2',
+				'at://mention/3',
+				'at://mention/1'
+			]);
+		} finally {
+			vi.restoreAllMocks();
+			vi.useRealTimers();
+		}
+	});
+
+	it('handles them all when there is time', async () => {
+		threeMentions();
+		await processBotMentions({} as Cloudflare.Env, {} as D1Database);
+		expect(mocks.rsvpOnBehalf).toHaveBeenCalledTimes(3);
+	});
+
+	it('always gets one mention done, however long the tick took to get to it', async () => {
+		threeMentions();
+		await processBotMentions({} as Cloudflare.Env, {} as D1Database, 0);
+		expect(mocks.rsvpOnBehalf).toHaveBeenCalledOnce();
+	});
+
+	it('still saves the bot’s own session when it stops early', async () => {
+		threeMentions();
+		const bot = await mocks.getBotHandle();
+		mocks.getBotHandle.mockResolvedValue(bot);
+		await processBotMentions({} as Cloudflare.Env, {} as D1Database, 0);
+		expect(bot.flush).toHaveBeenCalledOnce();
+	});
+});

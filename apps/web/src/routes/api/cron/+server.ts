@@ -1,5 +1,6 @@
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import { ensureInit } from '#lib/contrail/index.js';
+import { BOT_WAIT_MS } from '#lib/bot/config.js';
 import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
 import { refreshCitySnapshot } from '#lib/server/cities.js';
@@ -28,11 +29,21 @@ export const POST: RequestHandler = async ({ request }) => {
 	const db = env.DB;
 	// The other jobs can outlast the minute this tick belongs to.
 	const startedAt = new Date();
-	try {
-		await processBotMentions(env, db);
-	} catch (error) {
+	// The bot goes to servers other people chose, so the jobs after it wait for it only so long.
+	// Past that it is left to finish beside them, kept alive until it does: a mention under way is
+	// never cut off.
+	const bot = processBotMentions(env, db).catch((error) => {
 		console.error('[bot] processBotMentions failed:', error);
+	});
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<'late'>((resolve) => {
+		timer = setTimeout(() => resolve('late'), BOT_WAIT_MS);
+	});
+	if ((await Promise.race([bot, late])) === 'late') {
+		console.warn('[cron] the bot is taking long; going on without waiting for it');
+		waitUntil(bot);
 	}
+	clearTimeout(timer);
 
 	let contrail: Awaited<ReturnType<typeof ensureInit>> | undefined;
 	try {

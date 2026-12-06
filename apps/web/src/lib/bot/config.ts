@@ -27,6 +27,14 @@ export const NOTIF_LIMIT = 50;
 /** Cap mentions handled per tick so one busy minute can't blow the CPU budget. */
 export const MAX_MENTIONS_PER_RUN = 25;
 
+/** How long the bot may go on starting mentions in one tick. Each mention can send the bot to
+ *  servers its author chose, and the cron's other jobs come after the bot. Past this, the mentions
+ *  left are not started: they stay unrecorded, and the next tick takes them. */
+export const BOT_BUDGET_MS = 20_000;
+/** How long the cron waits for the bot before it goes on to its other jobs. One mention already
+ *  under way is not cut off (its write may be half done): it is left to finish beside them. */
+export const BOT_WAIT_MS = 30_000;
+
 /** Don't re-nag the same person to sign in more than once per day. */
 export const NO_TOKEN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 /** Don't repeat "no event here" to the same person more than once an hour. */
