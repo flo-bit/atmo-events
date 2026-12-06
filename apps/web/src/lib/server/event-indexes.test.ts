@@ -70,6 +70,34 @@ async function database() {
 	return { db, plan, rows };
 }
 
+// The home page's list (rsvp.atmo.event.listDiscoverable with `rsvpsCountMin`): upcoming events
+// with RSVPs, soonest first.
+const POPULAR = `SELECT r.uri FROM records_event r
+	WHERE json_extract(r.record, '$.startsAt') >= ? AND r.count_rsvp >= ?
+	ORDER BY json_extract(r.record, '$.startsAt') ASC NULLS LAST, r.time_us DESC, r.uri ASC LIMIT ?`;
+
+describe('upcoming events with RSVPs', () => {
+	it('learns each event`s count from the index, in the order of the list', async () => {
+		const { db } = await database();
+		await db.prepare(`UPDATE records_event SET count_rsvp = 2 WHERE rkey IN ('e58', 'e31')`).run();
+		const run = async (sql: string) =>
+			(await db.prepare(sql).bind('2026-12-10T00:00:00Z', 2, 21).all<Record<string, string>>())
+				.results;
+		const plan = async () =>
+			(await run(`EXPLAIN QUERY PLAN ${POPULAR}`)).map(({ detail }) => detail);
+		const before = await run(POPULAR);
+		expect(before.map(({ uri }) => uri.split('/').pop())).toEqual(['e31', 'e58']);
+		// By start alone, every upcoming event's record is read for its count.
+		expect((await plan())[0]).toBe('SEARCH r USING INDEX idx_event_startsAt (<expr>>?)');
+
+		await ensureEventIndexes(db);
+		expect(await plan()).toEqual([
+			'SEARCH r USING COVERING INDEX idx_event_startsAt_count_rsvp (<expr>>?)'
+		]);
+		expect(await run(POPULAR)).toEqual(before);
+	});
+});
+
 describe('one account`s events by start time', () => {
 	it('sorts every event of the account without the index', async () => {
 		const { plan } = await database();
@@ -128,16 +156,17 @@ describe('one account`s events by start time', () => {
 			}
 		};
 		await ensureEventIndexes(db as never);
-		// The first fails, the second is still built.
-		expect(calls).toHaveLength(2);
+		// The first fails, the others are still built.
+		expect(calls).toHaveLength(3);
 		expect(calls[1]).toContain('idx_event_did_endsAt');
+		expect(calls[2]).toContain('idx_event_startsAt_count_rsvp');
 		expect(console.error).toHaveBeenCalledWith(
 			expect.stringContaining('idx_event_did_startsAt'),
 			expect.any(Error)
 		);
 		// A later tick in the same isolate does not try again.
 		await ensureEventIndexes(db as never);
-		expect(calls).toHaveLength(2);
+		expect(calls).toHaveLength(3);
 		vi.restoreAllMocks();
 	});
 });

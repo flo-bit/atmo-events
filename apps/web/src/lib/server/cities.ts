@@ -96,39 +96,107 @@ function distanceKm(a: Point, b: Point): number {
 	return 12742 * Math.asin(Math.sqrt(Math.min(1, h)));
 }
 
-/** The only events-wide city query. Cron runs it once per global refresh interval. */
-export async function buildCatalog(db: Database, asOf: string): Promise<BuiltCity[]> {
+const ADDRESS_TYPE = 'community.lexicon.location.address';
+const POINT_TYPES = ['community.lexicon.location.geo', 'community.lexicon.location.hthree'];
+/** Events one statement of the catalog build reads. */
+const CATALOG_PAGE = 2000;
+
+/** One spelling of a city as publishers wrote it, with the events at it and their points. */
+type RawCity = CityScope & { events: Map<string, string>; points: unknown[] };
+
+/** An event's addresses and its point, read as cityConditions reads them in SQL: `locality`,
+ * `country` and `region` count only as JSON strings, and an address is a location of the
+ * address type, or of no type with a locality. */
+function eventAddresses(locations: unknown): { addresses: CityScope[]; point: unknown } {
+	const objects = (Array.isArray(locations) ? locations : []).filter(
+		(location): location is Record<string, unknown> =>
+			!!location && typeof location === 'object' && !Array.isArray(location)
+	);
+	const text = (value: unknown) => (typeof value === 'string' ? value : '');
+	const untyped = (type: unknown) => type === undefined || type === null || type === '';
+	// As SQLite's length(): characters, not UTF-16 units.
+	const short = (value: string) => value.length <= 256 || [...value].length <= 256;
+	const addressed = objects.filter(
+		(l) => l.$type === ADDRESS_TYPE || (untyped(l.$type) && text(l.locality) !== '')
+	);
+	const points = objects.filter((l) => POINT_TYPES.includes(l.$type as string));
+	// A point stands for the event's city only when the event has one address and one point.
+	const point =
+		addressed.length === 1 && points.length === 1
+			? {
+					type: points[0].$type,
+					latitude: points[0].latitude,
+					longitude: points[0].longitude,
+					value: points[0].value
+				}
+			: null;
+	const addresses = objects
+		.filter((l) => l.$type === ADDRESS_TYPE || untyped(l.$type))
+		.map((l) => ({ city: text(l.locality), country: text(l.country), region: text(l.region) }))
+		.filter((a) => a.city !== '' && short(a.city) && short(a.country) && short(a.region));
+	return { addresses, point };
+}
+
+/**
+ * Every upcoming, listed, physical event's locations, grouped by city as written. The only
+ * events-wide city read; cron runs it once per global refresh interval.
+ *
+ * Read a page of events at a time, in start order from the index, and grouped here rather than
+ * in SQL. As one statement (`json_each` over every event's locations, grouped, with a subquery
+ * per event for its point) this read 810,000 rows and took five to six seconds in D1 at 47,000
+ * upcoming events, during which D1 served nothing else and after which it refused queries for
+ * some seconds ("D1 DB is overloaded"), the one publishing the snapshot among them.
+ */
+async function rawCities(db: Database, asOf: string, pageSize: number): Promise<RawCity[]> {
 	await ensureEventDedupSchema(db);
-	const result = await db
-		.prepare(
-			`SELECT
-		${text('locality')} AS city, ${text('country')} AS country, ${text('region')} AS region,
-		json_group_array(DISTINCT json_array(r.uri, json_extract(r.record, '$.startsAt'))) AS events,
-		json_group_array(DISTINCT CASE WHEN (SELECT count(*) FROM ${LOCATIONS}
-			WHERE ${field('$type')} = 'community.lexicon.location.address'
-			OR ((${field('$type')} IS NULL OR ${field('$type')} = '') AND ${text('locality')} != '')) = 1
-			AND (SELECT count(*) FROM json_each(r.record, '$.locations') g
-			WHERE g.type = 'object' AND json_extract(g.value, '$.$type') IN
-				('community.lexicon.location.geo', 'community.lexicon.location.hthree')) = 1
-			THEN (SELECT json_object(
-				'type', json_extract(g.value, '$.$type'),
-				'latitude', json_extract(g.value, '$.latitude'),
-				'longitude', json_extract(g.value, '$.longitude'),
-				'value', json_extract(g.value, '$.value'))
-			FROM json_each(r.record, '$.locations') g
-			WHERE g.type = 'object' AND json_extract(g.value, '$.$type') IN
-				('community.lexicon.location.geo', 'community.lexicon.location.hthree')
-			LIMIT 1) END) AS points
-		FROM records_event r, ${LOCATIONS}
-		WHERE ${discoverableSql('r.record')} AND ${visibleRecordSql('r')} AND ${PHYSICAL}
-			AND ${ACTIVE} AND ${UPCOMING} AND ${ADDRESS_CONDITION}
-			AND ${notDuplicateSql('r')}
-		GROUP BY ${text('locality')}, ${text('country')}, ${text('region')}
-		ORDER BY city, country, region`
-		)
-		.bind(asOf)
-		.all<CityScope & { events: string; points: string }>();
-	const rows = result.results.flatMap((raw) => {
+	const cities = new Map<string, RawCity>();
+	// `startsAt` may carry an offset, so UPCOMING compares instants, which no index answers.
+	// An instant from now on is written as a local time less than a day earlier at any offset,
+	// so this bound on the text leaves the index a superset to walk: two days back, for margin.
+	let after = new Date(Date.parse(asOf) - 2 * 86_400_000).toISOString().slice(0, 10);
+	let afterUri = '';
+	for (;;) {
+		const page = await db
+			.prepare(
+				`SELECT r.uri, json_extract(r.record, '$.startsAt') AS startsAt,
+					json_extract(r.record, '$.locations') AS locations
+				FROM records_event r
+				WHERE json_extract(r.record, '$.startsAt') >= ?
+					AND (json_extract(r.record, '$.startsAt') > ? OR r.uri > ?)
+					AND json_type(r.record, '$.locations') = 'array'
+					AND ${discoverableSql('r.record')} AND ${visibleRecordSql('r')} AND ${PHYSICAL}
+					AND ${ACTIVE} AND ${UPCOMING} AND ${notDuplicateSql('r')}
+				ORDER BY json_extract(r.record, '$.startsAt'), r.uri LIMIT ?`
+			)
+			.bind(after, after, afterUri, asOf, pageSize)
+			.all<{ uri: string; startsAt: string; locations: string }>();
+		for (const { uri, startsAt, locations } of page.results) {
+			const { addresses, point } = eventAddresses(JSON.parse(locations));
+			for (const address of addresses) {
+				const key = scopeKey(address);
+				let city = cities.get(key);
+				if (!city) cities.set(key, (city = { ...address, events: new Map(), points: [] }));
+				city.events.set(uri, startsAt);
+				if (point) city.points.push(point);
+			}
+		}
+		const last = page.results.at(-1);
+		if (!last || page.results.length < pageSize) break;
+		after = last.startsAt;
+		afterUri = last.uri;
+	}
+	const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+	return [...cities.values()].sort(
+		(a, b) => order(a.city, b.city) || order(a.country, b.country) || order(a.region, b.region)
+	);
+}
+
+export async function buildCatalog(
+	db: Database,
+	asOf: string,
+	pageSize = CATALOG_PAGE
+): Promise<BuiltCity[]> {
+	const rows = (await rawCities(db, asOf, pageSize)).flatMap((raw) => {
 		const normalized = normalizeCityAddress(raw);
 		return normalized ? [{ raw, ...normalized }] : [];
 	});
@@ -166,11 +234,10 @@ export async function buildCatalog(db: Database, asOf: string): Promise<BuiltCit
 		const readable = (name: string) => name !== name.toUpperCase() && name !== name.toLowerCase();
 		if (!readable(group.entry.city) && readable(label.city)) group.entry.city = label.city;
 		group.entry.variants.push([raw.city, raw.country, raw.region]);
-		for (const value of JSON.parse(raw.points) as unknown[]) {
+		for (const value of raw.points) {
 			if (group.pointConflict) break;
 			try {
-				const geo = typeof value === 'string' ? JSON.parse(value) : value;
-				const point = eventPoint(geo);
+				const point = eventPoint(value);
 				if (!point) continue;
 				if (group.entry.point && distanceKm(group.entry.point, point) > MAX_CITY_POINT_SPREAD_KM) {
 					delete group.entry.point;
@@ -182,7 +249,7 @@ export async function buildCatalog(db: Database, asOf: string): Promise<BuiltCit
 				// Ignore malformed publisher-supplied coordinates.
 			}
 		}
-		for (const [uri, startsAt] of JSON.parse(raw.events) as CityMember[]) {
+		for (const [uri, startsAt] of raw.events) {
 			// ATProto datetimes may carry an offset. Only this derived index is
 			// normalized; the author's record is never modified.
 			const instant = Date.parse(startsAt);

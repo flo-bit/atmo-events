@@ -172,6 +172,30 @@ describe('existing-field city discovery', () => {
 		]);
 	});
 
+	it('reads the events a page at a time, with the same catalog whatever the page size', async () => {
+		const { db, add } = setup();
+		for (let i = 0; i < 7; i++) {
+			// These all start at the same time, so pages end between events of one start.
+			add({ locations: [address(i % 2 ? 'Berlin' : 'Hamburg')] });
+			add({
+				locations: [address('Berlin'), address('Potsdam')],
+				startsAt: `2026-11-${10 + i}T10:00:00+01:00`
+			});
+		}
+		add({ locations: [address('Berlin')], startsAt: PAST });
+		const whole = await buildCatalog(db, NOW);
+		expect(whole.map(({ city, count }) => [city, count])).toEqual([
+			['Berlin', 10],
+			['Potsdam', 7],
+			['Hamburg', 4]
+		]);
+		const prepare = vi.spyOn(db, 'prepare');
+		expect(await buildCatalog(db, NOW, 3)).toEqual(whole);
+		expect(
+			prepare.mock.calls.filter(([sql]) => sql.includes('AS locations')).length
+		).toBeGreaterThan(4);
+	});
+
 	it('publishes newly indexed membership within one refresh interval without changing old cursors', async () => {
 		const { db, add } = setup();
 		const scope = { city: 'Berlin', country: 'DE', region: '' };
@@ -729,9 +753,7 @@ describe('existing-field city discovery', () => {
 		memory.clear(); // another location gets the published global snapshot
 		expect((await readTopCities(db))[0].count).toBe(3);
 		expect(await matching(cities[0])).toHaveLength(3);
-		expect(
-			prepare.mock.calls.filter(([sql]) => sql.includes('FROM records_event r,'))
-		).toHaveLength(1);
+		expect(prepare.mock.calls.filter(([sql]) => sql.includes('AS locations'))).toHaveLength(1);
 	});
 
 	it('hydrates only supplied primary keys and rechecks hidden, moved, virtual, past and deleted events live', async () => {
@@ -782,13 +804,9 @@ describe('existing-field city discovery', () => {
 		await readTopCities(db);
 		await readTopCities(db); // another colo / an eviction still reads persisted data
 		await refreshCitySnapshot(db, Date.parse(NOW) + CITY_SNAPSHOT_INTERVAL_MS - 1);
-		expect(
-			prepare.mock.calls.filter(([sql]) => sql.includes('FROM records_event r,'))
-		).toHaveLength(1);
+		expect(prepare.mock.calls.filter(([sql]) => sql.includes('AS locations'))).toHaveLength(1);
 		await refreshCitySnapshot(db, Date.parse(NOW) + CITY_SNAPSHOT_INTERVAL_MS);
-		expect(
-			prepare.mock.calls.filter(([sql]) => sql.includes('FROM records_event r,'))
-		).toHaveLength(2);
+		expect(prepare.mock.calls.filter(([sql]) => sql.includes('AS locations'))).toHaveLength(2);
 	});
 
 	it('never scans events on a request before the first cron has published', async () => {

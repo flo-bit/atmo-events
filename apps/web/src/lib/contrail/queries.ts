@@ -291,8 +291,10 @@ export async function searchD1Query(
 ): Promise<EventsPage> {
 	const term = args.term.trim();
 	if (!term) return EMPTY_PAGE;
+	// Empty for a term that narrows nothing ("event"): every upcoming event is its result.
+	const search = literalSearch(term);
 	const response = await listDiscoverableEventsFromContrail(client, {
-		search: literalSearch(term),
+		...(search ? { search } : {}),
 		startsAtMin: now(),
 		sort: 'startsAt',
 		order: 'desc',

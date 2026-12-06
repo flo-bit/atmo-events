@@ -82,6 +82,33 @@ describe('literal user searches against a populated FTS5 index', () => {
 			expect((await ongoingQuery(client, { term })).events).toEqual([]);
 		}
 	);
+	it('leaves out of the index a term made only of words every event carries', async () => {
+		// From `mode` and `status`: 'community.lexicon.calendar.event#scheduled'.
+		expect(literalSearch('Community')).toBe('');
+		expect(literalSearch('#event calendar.')).toBe('');
+		expect(literalSearch('community jazz')).toBe('"community" AND "jazz"');
+		expect(literalSearch('events')).toBe('"events"');
+
+		const searches: Array<string | null> = [];
+		const indexed = handle;
+		handle = (request) => {
+			searches.push(new URL(request.url).searchParams.get('search'));
+			return indexed(request);
+		};
+		// No event here says "event": the list is every upcoming event, as it was (nearly) when
+		// the index answered, and none of the requests asks the index.
+		const page = await searchD1Query(client, { term: 'event' }, null);
+		expect(page.events).toHaveLength(20);
+		const next = await runLoadMoreEvents({} as Cloudflare.Env, {
+			cursor: page.cursor!,
+			q: 'event'
+		});
+		expect(next.events).toHaveLength(5);
+		expect((await happeningNowQuery(client, null, { search: 'event' })).events).toHaveLength(20);
+		expect((await ongoingQuery(client, { term: 'event' })).total).toBe(25);
+		expect(searches).toEqual([null, null, null, null]);
+		expect((await ongoingQuery(client, { term: ' ' })).events).toEqual([]);
+	});
 	it('keeps topic OR expressions intact, including live continuations', async () => {
 		const page = await topicQuery(client, { slug: 'music' }, null);
 		expect(page.events).toHaveLength(20);

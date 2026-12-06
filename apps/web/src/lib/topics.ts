@@ -147,7 +147,9 @@ export const TOPICS: Topic[] = [
 		slug: 'community',
 		name: 'Community',
 		byline: 'Social meetups and local gatherings.',
-		hashtags: ['#community', '#social', '#networking', '#meetup', '#local']
+		// Not '#community': the word is in nearly every event's search text (isEveryEventWord in
+		// contrail/search.ts), so with it this topic listed every event there is.
+		hashtags: ['#social', '#networking', '#meetup', '#local']
 	},
 	{
 		slug: 'sustainability',

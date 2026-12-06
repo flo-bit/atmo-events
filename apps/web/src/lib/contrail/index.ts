@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import { Contrail, resolveProfiles } from '@atmo-dev/contrail';
 import { createHandler } from '@atmo-dev/contrail/server';
 import { Client } from '@atcute/client';
@@ -7,13 +7,14 @@ import { moderatorDids } from '../moderation/config';
 import { contrailNetwork } from '../atproto/network';
 
 // Bind lazily: runtime bindings are unavailable during build/prerender. Cache by
-// database rather than a global boolean, and share concurrent initialization.
+// database rather than a global boolean.
 const instances = new WeakMap<
 	D1Database,
 	{
 		contrail: Contrail;
 		handle: ReturnType<typeof createHandler>;
-		ready?: Promise<void>;
+		/** Set once an init has finished. Never a promise: see ensureInit. */
+		ready?: true;
 	}
 >();
 
@@ -31,13 +32,24 @@ function instance(db: D1Database) {
 	return state;
 }
 
+/**
+ * Every request runs its own init until one has finished in this isolate. They must not wait on
+ * one shared promise: a promise belongs to the request that made it, and when that request ends
+ * first (its client went away, or it failed elsewhere) the promise never settles for the others.
+ * Each of them then fails with "This promise was created by a request that has since ended",
+ * and nothing resets the promise for the requests after them. An init against an up-to-date
+ * schema is a few reads, and running it twice at once is what separate isolates do anyway.
+ */
 export async function ensureInit(db: D1Database): Promise<Contrail> {
 	const state = instance(db);
-	state.ready ??= state.contrail.init(db, { deferModerationPolicyJob: true }).catch((error) => {
-		state.ready = undefined;
-		throw error;
-	});
-	await state.ready;
+	if (!state.ready) {
+		const init = state.contrail.init(db, { deferModerationPolicyJob: true });
+		// contrail keeps this promise for its own entry points (ingest, backfill), which wait on
+		// it from other requests. Let it settle even when this request is over before it does.
+		waitUntil(init.catch(() => {}));
+		await init;
+		state.ready = true;
+	}
 	return state.contrail;
 }
 
