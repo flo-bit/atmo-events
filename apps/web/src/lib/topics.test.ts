@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TOPICS, getTopicBySlug, orQueryFromSlug } from './topics';
+import { isEveryEventWord } from './contrail/search';
 
 describe('topics', () => {
 	it('builds a disjunction from the topic’s hashtags', () => {
@@ -7,6 +8,13 @@ describe('topics', () => {
 			expect(orQueryFromSlug(topic.slug)?.split(' OR ')).toEqual(
 				topic.hashtags.map((tag) => tag.replace(/^#/, ''))
 			);
+		}
+	});
+
+	it('tracks no word that every event carries, which would list them all', () => {
+		expect(isEveryEventWord('#Community')).toBe(true);
+		for (const topic of TOPICS) {
+			expect(topic.hashtags.filter(isEveryEventWord)).toEqual([]);
 		}
 	});
 

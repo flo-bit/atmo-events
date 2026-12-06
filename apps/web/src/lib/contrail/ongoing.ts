@@ -139,7 +139,7 @@ export async function ongoingQuery(
 ): Promise<OngoingEvents> {
 	const now = new Date().toISOString();
 	const search = args.term !== undefined ? literalSearch(args.term) : args.search;
-	if (args.term !== undefined && !search) return EMPTY_ONGOING;
+	if (args.term !== undefined && !args.term.trim()) return EMPTY_ONGOING;
 	const params = {
 		startsAtMax: now,
 		endsAtMin: now,

@@ -48,7 +48,12 @@ export async function readTopicCounts(db: D1Database): Promise<TopicCounts | nul
  * events need no endsAt; past starts only qualify while their endsAt is >= now.
  * FTS matches each record once even when it contains several tracked terms.
  * A short atomic lease prevents overlapping ticks; failures release it so the
- * next tick can retry, while crashed workers recover after the lease expires. */
+ * next tick can retry, while crashed workers recover after the lease expires.
+ *
+ * One statement per topic, not one batch of them all. Each count reads every event its topic
+ * matches, and D1 runs a batch as one uninterrupted piece of work: the batch took up to nine
+ * seconds (889,000 rows), nothing else was served meanwhile, and D1 then refused queries for
+ * some seconds more ("D1 DB is overloaded"), including the one that publishes these counts. */
 export async function refreshTopicCounts(db: D1Database, now = Date.now()): Promise<void> {
 	await ensureSchema(db);
 	const token = crypto.randomUUID();
@@ -65,23 +70,20 @@ export async function refreshTopicCounts(db: D1Database, now = Date.now()): Prom
 	try {
 		await ensureEventDedupSchema(db);
 		const asOf = new Date(now).toISOString();
-		const results = await db.batch<{ count: number }>(
-			TOPICS.map(({ slug }) =>
-				db
-					.prepare(
-						`SELECT COUNT(*) AS count FROM records_event r ${fts.join}
+		const counts: Record<string, number> = {};
+		for (const topic of TOPICS) {
+			const row = await db
+				.prepare(
+					`SELECT COUNT(*) AS count FROM records_event r ${fts.join}
 					WHERE ${fts.condition} AND ${discoverableSql('r.record')} AND ${visibleRecordSql('r')}
 					AND ${notDuplicateSql('r')}
 					AND (json_extract(r.record, '$.startsAt') >= ?
 						OR (json_extract(r.record, '$.startsAt') <= ?
 							AND json_extract(r.record, '$.endsAt') >= ?))`
-					)
-					.bind(orQueryFromSlug(slug), asOf, asOf, asOf)
-			)
-		);
-		const counts: Record<string, number> = {};
-		for (const [index, topic] of TOPICS.entries()) {
-			const count = results[index]?.results?.[0]?.count;
+				)
+				.bind(orQueryFromSlug(topic.slug), asOf, asOf, asOf)
+				.first<{ count: number }>();
+			const count = row?.count;
 			if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
 				throw new Error(`Invalid event count for topic ${topic.slug}`);
 			}
