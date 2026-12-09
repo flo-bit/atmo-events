@@ -103,6 +103,18 @@ describe('Your events on the home page', () => {
 		expect(privateNoteId(PICNIC.uri)).not.toBe(privateNoteId(DINNER.uri));
 	});
 
+	it('puts the lock line under the title, and the card’s link points at it', async () => {
+		await markup({ [DINNER.uri]: { href: '/p/host.example.com/private/3ldinner' } });
+		const card = document.querySelector('[data-testid="your-private-event"]')!;
+		const link = card.querySelector('a')!;
+		const note = document.getElementById(privateNoteId(DINNER.uri))!;
+		expect(link.getAttribute('aria-describedby')).toBe(note.id);
+		expect(link.contains(note)).toBe(true);
+		const title = link.querySelector('h3')!;
+		expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(card.lastElementChild).toBe(link);
+	});
+
 	it('says when some of their private events may be missing', async () => {
 		const body = await markup({}, { incomplete: true });
 		expect(body).toContain('data-testid="your-private-events-incomplete"');
