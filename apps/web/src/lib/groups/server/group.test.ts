@@ -488,6 +488,10 @@ describe('readPublicMeta', () => {
 	it('never takes a record whose MAC does not verify', async () => {
 		hostForAnyone(undefined, true);
 		await expect(readPublicMeta(GROUP, HOST)).rejects.toMatchObject({ name: 'GroupsError' });
+		// The three reads run together, and the first to fail ends the call while the others, and a
+		// retry of the one that failed, are still on their way. Let them finish, or they arrive at
+		// the next test's host (the library checks a MAC asynchronously since @atmo-dev/groups 0.2.0).
+		await new Promise((done) => setTimeout(done, 50));
 	});
 
 	it("reads the about record and the policy with no one's token, at the group's host only", async () => {
