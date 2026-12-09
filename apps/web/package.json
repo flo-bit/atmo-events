@@ -14,7 +14,7 @@
 		"generate:globe": "tsx scripts/bake-globe.ts",
 		"test:favicons": "node --test scripts/test-favicons.mjs",
 		"test:country-ssr": "node --test scripts/test-country-ssr.mjs",
-		"generate:pull": "contrail lexicons all --config src/lib/contrail.config.ts --no-atcute-config",
+		"generate:pull": "lex-cli pull && pnpm generate",
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"backfill": "contrail backfill --config src/lib/contrail/cli.config.ts",

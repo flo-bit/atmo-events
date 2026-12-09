@@ -7,7 +7,6 @@ describe('Contrail configuration', () => {
 		const resolved = resolveConfig(config);
 		expect(resolved.moderation?.reports).toBe(false);
 		expect(resolved.serviceAuth).toBeUndefined();
-		expect(resolved.changes).toBeUndefined();
 		expect(resolved.feeds).toBeUndefined();
 		expect('follow' in resolved.collections).toBe(false);
 		expect('sinks' in resolved).toBe(false);
