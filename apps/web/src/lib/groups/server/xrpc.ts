@@ -1,10 +1,22 @@
-// What groups add to lib/spaces' XRPC: a blob upload as the group, and telling a refused session
-// from an outage. The rest is lib/spaces'.
+// How group code tells failures apart. Reads and a person's own acts go through @atmo-dev/groups,
+// whose one error is `GroupsError`; writes to a group's public repo as the group go through
+// lib/spaces' XRPC, whose error is `XrpcError`. Each check here reads both.
+import { describeError, isGroupsError, isRefusal } from '@atmo-dev/groups';
 import { TokenInvalidError, TokenRefreshError, TokenRevokedError } from '@atcute/oauth-node-client';
-import { GET_RECORD, isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
-import { answerError, readXrpc, XrpcError, type XrpcHandle } from '#lib/spaces/server/xrpc.js';
+import {
+	answerError,
+	errorKind as xrpcErrorKind,
+	readXrpc,
+	XrpcError,
+	type XrpcHandle
+} from '#lib/spaces/server/xrpc.js';
 
 export * from '#lib/spaces/server/xrpc.js';
+
+/** A failure as a log line may give it: never a server's message. */
+export function errorKind(e: unknown): string {
+	return isGroupsError(e) ? describeError(e) : xrpcErrorKind(e);
+}
 
 /** Throws `XrpcError` on any answer but 2xx. */
 export async function xrpcBlob(
@@ -22,15 +34,13 @@ export async function xrpcBlob(
 	throw answerError(nsid, answer);
 }
 
-/** A read with a space credential, not the session, was refused: a 401 that names the credential,
- *  which signing in again would not change. */
-function isCredentialRefused(e: unknown): e is XrpcError {
-	return e instanceof XrpcError && e.status === 401 && e.nsid === GET_RECORD;
-}
+/** A space that does not take this site, which approving again would not change. */
+const APP_REFUSED = 'AppNotAuthorized';
 
 /** The session was revoked or expired at the PDS, so only signing in again fixes it. */
 export function isAuthRefused(e: unknown): boolean {
-	return e instanceof XrpcError && e.status === 401 && !isCredentialRefused(e);
+	if (isGroupsError(e, 'reauthorize')) return e.reason === undefined;
+	return e instanceof XrpcError && e.status === 401;
 }
 
 /** Only linking again fixes these: the PDS refused the session, or it can no longer be refreshed.
@@ -48,30 +58,18 @@ export function isLinkBroken(e: unknown): boolean {
 // says `ScopeMissing`, and `NotAuthorized` from its space methods: its own names, not the spec's.
 const ROLE_REFUSALS = new Set(['ScopeMissingError', 'ScopeMissing', 'Forbidden', 'NotAuthorized']);
 
-/** The names a space's refusal to give a credential takes when it is about the holder: the others
- *  (`SpaceNotFound`, `SpaceDeleted`, `AppNotAuthorized`) are about the space or this site. */
-const ROLE_DENIALS = new Set([
-	'ScopeMissingError',
-	'ScopeMissing',
-	'NotAuthorized',
-	'AccountNotAuthorized'
-]);
-
-/** What a group host answers a read with a credential it revoked, as it does once the member
- *  the grant is for reads the space no more. Its other 401s (`MissingJwt`, `BadJwtIss` and the
- *  like) are not about the roles. */
-const CREDENTIAL_REVOKED = 'CredentialRevoked';
-
 /** The session is sound, but the person's roles no longer allow the call, or no longer let it
- *  read a space: no credential for it, or the one it bought revoked. */
+ *  read a space: the scope is missing, no credential is given for it, or the one it bought was
+ *  revoked. */
 export function isRoleRefused(e: unknown): boolean {
-	// Its reason is the status and then the name the space answered with.
-	if (isSpaceAccessDenied(e)) return ROLE_DENIALS.has(e.reason.split(' ').at(-1) ?? '');
-	if (isCredentialRefused(e)) return e.error === CREDENTIAL_REVOKED;
+	if (isGroupsError(e)) {
+		if (e.error === APP_REFUSED) return false;
+		return (e.kind === 'reauthorize' || e.kind === 'refused') && e.reason === 'no-permission';
+	}
 	return e instanceof XrpcError && e.status === 403 && ROLE_REFUSALS.has(e.error ?? '');
 }
 
 /** A space was refused to the session for some reason, its roles or not: see `isRoleRefused`. */
 export function isSpaceRefused(e: unknown): boolean {
-	return isSpaceAccessDenied(e) || isCredentialRefused(e);
+	return isRefusal(e) || (isGroupsError(e, 'reauthorize') && e.error === APP_REFUSED);
 }

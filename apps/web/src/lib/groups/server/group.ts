@@ -7,31 +7,20 @@ import { env, waitUntil } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
 import type { OAuthSession } from '@atcute/oauth-node-client';
+import { isGroupsError, isRefusal, type GroupMeta as HostedMeta } from '@atmo-dev/groups';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
 import { fetchOtherServer, timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
-import {
-	didSpaceHosts,
-	isSpaceAccessDenied,
-	type SpaceHosts
-} from '#lib/spaces/server/space-credential.js';
-import { credentialSpaceReader } from '#lib/spaces/server/space-read.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 import { ensureInit, getServerClient } from '#lib/contrail/index.js';
 import {
 	declarationUri,
-	GROUP_ABOUT_COLLECTION,
-	GROUP_ABOUT_RKEY,
-	GROUP_CONFIG_COLLECTION,
-	GROUP_CONFIG_RKEY,
-	GROUP_DECLARATION_COLLECTION,
-	GROUP_DECLARATION_RKEY,
+	DECLARATION_COLLECTION,
 	metaSpaceUri,
-	SPACE_POLICY_COLLECTION,
-	SPACE_POLICY_RKEY,
+	SELF_KEY,
 	type GroupJoinPolicy
 } from '../ids';
-import { groupJoinPolicy, groupWebsite } from '../fields';
 import { groupHostUrl } from './enabled';
+import { groups } from './groups';
 import { allowedHostOrigin } from './host-api';
 import {
 	cachedProfiles,
@@ -76,7 +65,7 @@ type LinkSession = Pick<OAuthSession, 'getTokenInfo'>;
 
 /** The host a link was approved at: the origin its token is for (`aud`), kept with the session, so
  *  read with no call to the host. Null when it is not a host this site asks. */
-async function linkHost(session: LinkSession): Promise<string | null> {
+export async function linkHost(session: LinkSession): Promise<string | null> {
 	return allowedHostOrigin((await session.getTokenInfo(false)).aud);
 }
 
@@ -97,21 +86,6 @@ export async function linkStillAtHost(
 		return null;
 	}
 	return approvedAt === host;
-}
-
-/** A group's spaces as this site reads them through a link: their authority is the host the link
- *  was approved at, whatever the group's DID document says now, so a document changed since the
- *  link cannot send the link's reads elsewhere. Only the key that checks the host's answers comes
- *  from the document. */
-export function linkSpaces(session: LinkSession): SpaceHosts {
-	return {
-		repoHost: async () => {
-			const origin = await linkHost(session);
-			if (!origin) throw new Error('the link was approved at a host this site does not ask');
-			return origin;
-		},
-		kemKey: (did, fresh) => didSpaceHosts.kemKey(did, fresh)
-	};
 }
 
 /** The index alone answers, so a declaration moderation hid stays hidden. Throws when the
@@ -376,40 +350,8 @@ export interface GroupProfile {
 	avatar?: GroupPicture;
 }
 
-/** The types the about record takes for its picture, each one a browser shows as an image and
- *  never runs. */
-const GROUP_PICTURE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp'];
 /** The about record's bound on its picture. */
 export const GROUP_PICTURE_BYTES = 2_000_000;
-
-/** The about record's `avatar`, a blob: its CID and type. */
-function groupPicture(value: unknown): GroupPicture | null {
-	const blob = value as { $type?: unknown; ref?: { $link?: unknown }; mimeType?: unknown } | null;
-	if (!blob || typeof blob !== 'object' || blob.$type !== 'blob') return null;
-	const cid = blob.ref?.$link;
-	const type = blob.mimeType;
-	if (!isPictureCid(cid) || typeof type !== 'string' || !GROUP_PICTURE_TYPES.includes(type)) {
-		return null;
-	}
-	return { cid, type };
-}
-
-/** The about record requires `displayName`; a record without one reads as no profile. */
-export function parseGroupProfile(value: unknown): GroupProfile | null {
-	if (!value || typeof value !== 'object') return null;
-	const raw = value as Record<string, unknown>;
-	const name = typeof raw.displayName === 'string' ? raw.displayName.trim() : '';
-	if (!name) return null;
-	const description = typeof raw.description === 'string' ? raw.description.trim() : '';
-	const website = groupWebsite(raw.website);
-	const avatar = groupPicture(raw.avatar);
-	return {
-		name,
-		description: description || null,
-		...(website ? { website } : {}),
-		...(avatar ? { avatar } : {})
-	};
-}
 
 export interface GroupMeta {
 	profile: GroupProfile | null;
@@ -423,102 +365,78 @@ export interface LinkedMeta extends GroupMeta {
 	joinPolicy: GroupJoinPolicy | null;
 }
 
-/** Read as the group itself, through a session someone linked, for that person's page. A group
- *  host serves a space's records only to a space credential: the session asks the host for a
- *  delegation token for the meta space, the host, as the space's authority, exchanges it for a
- *  credential, and each record comes back with a MAC. All three reads share the one credential. A
- *  session whose member may no longer read the space throws `SpaceAccessDenied`. */
-export async function readLinkedMeta(
-	handle: XrpcHandle,
-	groupDid: string,
-	hosts: SpaceHosts
-): Promise<LinkedMeta> {
-	const reader = credentialSpaceReader({ handle }, hosts);
-	const space = metaSpaceUri(groupDid);
-	const read = (collection: string, rkey: string) =>
-		reader.get({ space, repo: groupDid, collection, rkey });
-	const [about, config, policy] = await Promise.all([
-		read(GROUP_ABOUT_COLLECTION, GROUP_ABOUT_RKEY),
-		read(GROUP_CONFIG_COLLECTION, GROUP_CONFIG_RKEY),
-		read(SPACE_POLICY_COLLECTION, SPACE_POLICY_RKEY)
-	]);
-	const joinPolicy = config?.value.joinPolicy;
+/** A group's meta space as @atmo-dev/groups read it, as this site shows it: no profile without a
+ *  name, which the about record requires; a picture only when its CID is one this site serves. */
+export function shownMeta(meta: HostedMeta): GroupMeta {
+	const { name, description, website, avatar } = meta;
 	return {
-		...groupMetaOf(about?.value ?? null, policy?.value ?? null),
-		joinPolicy: joinPolicy === undefined ? 'approval' : groupJoinPolicy(joinPolicy)
+		profile:
+			name === null
+				? null
+				: {
+						name,
+						description: description ?? null,
+						...(website ? { website } : {}),
+						...(avatar && isPictureCid(avatar.cid)
+							? { avatar: { cid: avatar.cid, type: avatar.mimeType } }
+							: {})
+					},
+		public: meta.publicRead
 	};
 }
 
-/** A read as anyone goes only to the group's own repo, at `origin`, the host its DID document
- *  names, as already checked. Only the key that checks the host's answers comes from the document. */
-function publicSpaces(groupDid: string, origin: string): SpaceHosts {
-	return {
-		repoHost: async (did) => {
-			if (did !== groupDid) throw new Error(`a read as anyone reads only ${groupDid}`);
-			return origin;
-		},
-		kemKey: (did, fresh) => didSpaceHosts.kemKey(did, fresh)
-	};
+/** Read as the group itself, through a session someone linked, for that person's page. A group
+ *  host serves a space's records only to a space credential: the session asks the host for a
+ *  delegation token for the meta space, the host, as the space's authority, exchanges it for a
+ *  credential, and each record comes back with a MAC. All three reads share the one credential,
+ *  and go to `origin`, the host the link was approved at, whatever the group's DID document says
+ *  now. A session whose member may no longer read the space throws a refusal. */
+export async function readLinkedMeta(
+	handle: XrpcHandle,
+	groupDid: string,
+	origin: string
+): Promise<LinkedMeta> {
+	const meta = await groups().group({ did: groupDid, handle }, { origin }).readMeta();
+	return { ...shownMeta(meta), joinPolicy: meta.joinPolicy };
 }
 
 /** Read as anyone, with no person and no link: the meta space's about record and its policy, with
  *  a space credential the group's host, as the space's authority, gives anyone for a space anyone
- *  may read (`authorizeSpaceSync` with no delegation token). Each record comes back with its MAC,
- *  checked as every read is. `closed` when the host says no one may read it so, as for a private
- *  group, or that the space is deleted. Anything else throws, and says neither: a refusal of this
- *  site, or a group whose host switched it off. */
+ *  may read (`authorizeSpaceSync` with no delegation token), at `origin`, the host the group's DID
+ *  document names, as already checked. Each record comes back with its MAC, checked as every read
+ *  is. `closed` when the host says no one may read it so, as for a private group, or that the
+ *  space is deleted. Anything else throws, and says neither: a refusal of this site, or a group
+ *  whose host switched it off. */
 export async function readPublicMeta(
 	groupDid: string,
 	origin: string
 ): Promise<GroupMeta | 'closed'> {
-	const reader = credentialSpaceReader(null, publicSpaces(groupDid, origin));
-	const space = metaSpaceUri(groupDid);
-	const read = (collection: string, rkey: string) =>
-		reader.get({ space, repo: groupDid, collection, rkey });
-	try {
-		const [about, policy] = await Promise.all([
-			read(GROUP_ABOUT_COLLECTION, GROUP_ABOUT_RKEY),
-			read(SPACE_POLICY_COLLECTION, SPACE_POLICY_RKEY)
-		]);
-		return groupMetaOf(about?.value ?? null, policy?.value ?? null);
-	} catch (e) {
-		if (closedToAnyone(e)) return 'closed';
-		throw e;
-	}
+	const meta = await groups().readPublicMeta({ did: groupDid, origin });
+	return meta === null ? 'closed' : shownMeta(meta);
 }
 
 /** The host's refusal of a read as anyone that says the space is not open to all, or is deleted. */
 const closedToAnyone = (e: unknown) =>
-	isSpaceAccessDenied(e) && /(SpaceNotFound|SpaceDeleted)$/.test(e.reason);
+	isRefusal(e, 'space-not-found') || isRefusal(e, 'space-deleted');
 
-/** The blob `cid` in the group's meta space, read as anyone as `readPublicMeta` reads, at most
- *  GROUP_PICTURE_BYTES of it: null when the host says it is not there, or it is larger. `closed` as
- *  for `readPublicMeta`, and anything else throws. Whether `cid` is the group's picture is the
- *  caller's to check, and so is its type. */
+/** The blob `cid` in the group's meta space, read as anyone as `readPublicMeta` reads and checked
+ *  against its CID, at most GROUP_PICTURE_BYTES of it: null when the host says it is not there, or
+ *  it is larger. `closed` as for `readPublicMeta`, and anything else throws. Whether `cid` is the
+ *  group's picture is the caller's to check, and so is its type. */
 export async function readPublicPicture(
 	groupDid: string,
 	origin: string,
 	cid: string
 ): Promise<Uint8Array<ArrayBuffer> | null | 'closed'> {
-	const reader = credentialSpaceReader(null, publicSpaces(groupDid, origin));
 	try {
-		return await reader.blob(
-			{ space: metaSpaceUri(groupDid), repo: groupDid, cid },
-			GROUP_PICTURE_BYTES
-		);
+		return await groups()
+			.publicReader({ did: groupDid, origin })
+			.blob({ space: metaSpaceUri(groupDid), repo: groupDid, cid }, GROUP_PICTURE_BYTES);
 	} catch (e) {
 		if (closedToAnyone(e)) return 'closed';
+		if (isGroupsError(e, 'too-large')) return null;
 		throw e;
 	}
-}
-
-/** From the meta space's about record and its published policy, either missing. */
-export function groupMetaOf(
-	about: Record<string, unknown> | null,
-	policy: Record<string, unknown> | null
-): GroupMeta {
-	const publicRead = (policy?.policy as { publicRead?: unknown } | undefined)?.publicRead;
-	return { profile: parseGroupProfile(about), public: publicRead === true };
 }
 
 /** Whether the group's public repo holds its declaration, which may not be indexed yet. */
@@ -527,8 +445,8 @@ export async function repoHasDeclaration(handle: XrpcHandle, groupDid: string): 
 		await xrpc(handle, 'com.atproto.repo.getRecord', {
 			query: {
 				repo: groupDid,
-				collection: GROUP_DECLARATION_COLLECTION,
-				rkey: GROUP_DECLARATION_RKEY
+				collection: DECLARATION_COLLECTION,
+				rkey: SELF_KEY
 			}
 		});
 		return true;

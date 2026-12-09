@@ -1,3 +1,4 @@
+import { describeError } from '@atmo-dev/groups';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import {
 	readCachedProfiles,
@@ -6,9 +7,8 @@ import {
 	storeCachedProfile
 } from '#lib/groups/server/group.js';
 import { allowedHostOrigin } from '#lib/groups/server/host-api.js';
+import { isSpaceRefused } from '#lib/groups/server/xrpc.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
-import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
-import { errorKind } from '#lib/spaces/server/xrpc.js';
 
 // A public group's picture. Its bytes are kept in the group's meta space, which a browser cannot
 // read on its own, so atmo reads them as anyone, at the host the group's DID document names, and
@@ -41,8 +41,8 @@ export async function GET({ params }) {
 		bytes = await readPublicPicture(group.did, origin, picture.cid);
 	} catch (e) {
 		// A refusal of this site, which trying again would not change.
-		if (isSpaceAccessDenied(e)) return notFound();
-		console.error(`[groups] ${group.did}: its picture could not be read: ${errorKind(e)}`);
+		if (isSpaceRefused(e)) return notFound();
+		console.error(`[groups] ${group.did}: its picture could not be read: ${describeError(e)}`);
 		return new Response('This picture could not be read right now.', {
 			status: 503,
 			headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }

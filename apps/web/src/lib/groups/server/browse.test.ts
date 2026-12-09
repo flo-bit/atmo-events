@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
 	resolveGroup: vi.fn(),
 	linkedGroups: vi.fn(),
 	actorGroups: vi.fn(),
-	hostLacks: vi.fn(),
+	listConfirmedGroups: vi.fn(),
 	groupHostOrigin: vi.fn(),
 	requestedGroups: vi.fn()
 }));
@@ -20,10 +20,11 @@ vi.mock('./group', () => ({
 	resolveGroup: mocks.resolveGroup,
 	groupHostOrigin: mocks.groupHostOrigin
 }));
-vi.mock('./host', async (actual) => ({
-	HostLacksMethod: (await actual<typeof import('./host')>()).HostLacksMethod,
+vi.mock('./host', () => ({
 	actorGroups: mocks.actorGroups,
-	hostLacks: mocks.hostLacks
+	personAt: (caller: unknown) => ({
+		listConfirmedGroups: (options: unknown) => mocks.listConfirmedGroups(caller, options)
+	})
 }));
 vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 vi.mock('./confirmation', () => ({ requestedGroups: mocks.requestedGroups }));
@@ -36,7 +37,6 @@ import {
 	yourGroups,
 	YOUR_GROUPS_LIMIT_MS
 } from './browse';
-import { HostLacksMethod } from './host';
 
 const next = (title: string) => ({
 	uri: `at://x/e/${title}`,
@@ -225,21 +225,11 @@ describe('yourGroups', () => {
 		'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation&action=read&action=create&action=delete';
 	const CONFIRMED = 'space:org.atgrp.members?authority=*&action=read_self';
 	const HERE = 'https://host.example';
-	/** The person's own PDS, listing the members spaces they have written their confirmation in. */
+	/** The person, with the groups their own PDS lists them as having written a confirmation in. */
 	const person = (
 		scope = `atproto ${YOURS} ${CONFIRM} ${CONFIRMED}`,
 		confirmedIn: string[] = []
-	) => ({
-		did: ALICE,
-		scope,
-		handle: vi.fn(async (path: string) =>
-			path.startsWith('/xrpc/com.atproto.space.listSpaces')
-				? Response.json({
-						spaces: confirmedIn.map((did) => ({ space: `at:space/${did}/org.atgrp.members/self` }))
-					})
-				: new Response('', { status: 404 })
-		)
-	});
+	) => ({ did: ALICE, scope, handle: vi.fn(), confirmedIn });
 	/** Each group's host, as its DID document names it. */
 	const hostOf: Record<string, string> = {};
 	/** What each host lists for the person. */
@@ -252,7 +242,10 @@ describe('yourGroups', () => {
 		for (const key of Object.keys(hostOf)) delete hostOf[key];
 		for (const key of Object.keys(listedAt)) delete listedAt[key];
 		mocks.groupHostOrigin.mockReturnValue(HERE);
-		mocks.hostLacks.mockReturnValue(false);
+		mocks.listConfirmedGroups.mockImplementation(async ({ confirmedIn }) => ({
+			groups: confirmedIn,
+			cutOff: false
+		}));
 		mocks.linkedGroups.mockResolvedValue([]);
 		mocks.requestedGroups.mockResolvedValue([]);
 		mocks.resolveGroup.mockImplementation(async (did: string) =>
@@ -278,9 +271,9 @@ describe('yourGroups', () => {
 
 	it('gives a group, listed or not, the address of the picture cached for it', async () => {
 		listedAt[HERE] = [group('did:plc:a'), group('did:plc:b')];
-		// At a host not asked for its list, so shown from their PDS's listing alone.
+		// At a host whose list does not come, so shown from their PDS's listing alone.
 		hostOf['did:plc:q'] = 'https://b.example';
-		mocks.hostLacks.mockReturnValue(true);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		mocks.readGroupLabels.mockResolvedValue(
 			new Map([
 				['did:plc:a', { handle: 'a.example', name: null, description: null, avatar: CID }],
@@ -300,9 +293,9 @@ describe('yourGroups', () => {
 		expect(mocks.actorGroups).not.toHaveBeenCalled();
 
 		mocks.actorGroups.mockRejectedValue(new Error('host down'));
-		const failing = person();
-		failing.handle.mockResolvedValue(new Response('', { status: 502 }));
-		expect(await yourGroups(failing)).toBe('unavailable');
+		mocks.listConfirmedGroups.mockRejectedValue(new Error('their PDS is down'));
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect(await yourGroups(person())).toBe('unavailable');
 	});
 
 	it('asks their PDS for the groups they confirmed in only when their sign-in lets it list them', async () => {
@@ -310,7 +303,7 @@ describe('yourGroups', () => {
 		// Joined before the listing was asked: their PDS would refuse it, so it is not asked.
 		const before = person(`atproto ${YOURS} ${CONFIRM}`, ['did:plc:q']);
 		expect((await listOf(before))?.groups.map((g) => g.did)).toEqual(['did:plc:a']);
-		expect(before.handle).not.toHaveBeenCalled();
+		expect(mocks.listConfirmedGroups).not.toHaveBeenCalled();
 		expect(await yourGroups(person(`atproto ${CONFIRM}`, ['did:plc:q']))).toBeNull();
 	});
 
@@ -376,18 +369,20 @@ describe('yourGroups', () => {
 		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:c']);
 	});
 
-	it('shows a group they confirmed in by its cached name when no host lists it', async () => {
+	it("shows a group they confirmed in by its cached name when its host's list does not come", async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		listedAt[HERE] = [];
 		hostOf['did:plc:q'] = 'https://quiet.example';
-		mocks.hostLacks.mockImplementation((origin: string) => origin === 'https://quiet.example');
 		mocks.readGroupLabels.mockResolvedValue(
 			new Map([['did:plc:q', { name: 'Quilters', handle: 'q.example', description: null }]])
 		);
 		expect((await listOf(person(undefined, ['did:plc:q'])))?.groups).toEqual([
 			{ did: 'did:plc:q', name: 'Quilters', handle: 'q.example' }
 		]);
-		// A host remembered as having no list is not asked for one.
-		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([HERE]);
+		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([
+			HERE,
+			'https://quiet.example'
+		]);
 	});
 
 	it("leaves out a group they confirmed in once its host's whole list leaves it out", async () => {
@@ -450,15 +445,6 @@ describe('yourGroups', () => {
 		mocks.linkedGroups.mockResolvedValue(['did:plc:c', 'did:plc:d']);
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:a', 'did:plc:c']);
-	});
-
-	it('takes a host without the list as none from it, quietly', async () => {
-		mocks.actorGroups.mockRejectedValue(
-			new HostLacksMethod(HERE, 'org.atgrp.internal.getActorGroups')
-		);
-		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		expect((await listOf(person(undefined, [])))?.groups).toEqual([]);
-		expect(warned).not.toHaveBeenCalled();
 	});
 
 	it('works with no preferred host, from what the person has here', async () => {

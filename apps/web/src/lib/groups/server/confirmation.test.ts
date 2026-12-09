@@ -1,16 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { spaceRecordUri } from '@atmo-dev/groups/ids';
 import { memoryKV, type MemoryKV } from './__fixtures__/kv';
 import {
 	confirmAdmitted,
 	confirmMembership,
-	deleteConfirmation,
 	forgetJoinRequest,
 	hasConfirmation,
 	joinRequested,
 	rememberJoinRequest,
 	requestedGroups,
-	withdrawConfirmation,
 	writeConfirmation
 } from './confirmation';
 import type { XrpcHandle } from './xrpc';
@@ -28,11 +27,16 @@ vi.mock('$app/server', () => ({
 
 const ALICE = 'did:plc:alice';
 const GROUP = 'did:plc:group';
+/** The group at its host, as already checked: nothing is looked up to write a confirmation. */
+const AT = { did: GROUP, origin: 'https://host.example' };
 const MEMBERS = `at:space/${GROUP}/org.atgrp.members/self`;
+const CONFIRMATION = spaceRecordUri(MEMBERS, ALICE, 'org.atgrp.confirmation', 'self');
+/** What a PDS answers a write, or a read, of the confirmation. */
+const stored = () => Response.json({ uri: CONFIRMATION, cid: 'bafyconfirmation', value: {} });
 /** The participate set's members-space grant, as a PDS hands it back expanded. */
 const GRANT = 'space:org.atgrp.members?authority=*&skey=self&collection=org.atgrp.confirmation';
 
-function member(scope = `atproto ${GRANT}`, answer: () => Response = () => Response.json({})) {
+function member(scope = `atproto ${GRANT}`, answer: () => Response = stored) {
 	const handle = vi.fn<XrpcHandle>(async () => answer());
 	return { did: ALICE, scope, handle };
 }
@@ -64,7 +68,7 @@ describe('a request to join made here', () => {
 	it('once admitted, has the confirmation written and is then forgotten', async () => {
 		await rememberJoinRequest(ALICE, GROUP);
 		const person = member();
-		expect(await confirmAdmitted(person, GROUP)).toBe(true);
+		expect(await confirmAdmitted(person, AT)).toBe(true);
 		expect(person.handle.mock.calls[0][0]).toBe('/xrpc/com.atproto.space.createRecord');
 		expect(await joinRequested(ALICE, GROUP)).toBe(false);
 	});
@@ -75,7 +79,7 @@ describe('a request to join made here', () => {
 		expect(
 			await confirmAdmitted(
 				member(undefined, () => new Response('', { status: 502 })),
-				GROUP
+				AT
 			)
 		).toBe(false);
 		expect(await joinRequested(ALICE, GROUP)).toBe(true);
@@ -93,25 +97,30 @@ describe('the requests to join noted for a person', () => {
 });
 
 describe('whether a member confirmed', () => {
-	it("reads their own confirmation in the group's members space", async () => {
-		const get = vi.fn(async () => ({ uri: 'x', cid: 'c', value: {} }));
-		expect(await hasConfirmation({ get } as never, GROUP, ALICE)).toBe(true);
-		expect(get).toHaveBeenCalledWith({
+	it("reads their own confirmation in the group's members space, at their own PDS", async () => {
+		const person = member();
+		expect(await hasConfirmation(person, AT)).toBe(true);
+		const read = new URL(person.handle.mock.calls[0][0], 'https://pds.example');
+		expect(read.pathname).toBe('/xrpc/com.atproto.space.getRecord');
+		expect(Object.fromEntries(read.searchParams)).toEqual({
 			space: MEMBERS,
 			repo: ALICE,
 			collection: 'org.atgrp.confirmation',
 			rkey: 'self'
 		});
-		get.mockResolvedValue(null as never);
-		expect(await hasConfirmation({ get } as never, GROUP, ALICE)).toBe(false);
+		const none = member(undefined, () =>
+			Response.json({ error: 'RecordNotFound' }, { status: 400 })
+		);
+		expect(await hasConfirmation(none, AT)).toBe(false);
 	});
 });
 
 describe("a member's confirmation", () => {
 	it("is created in the person's own repo in the group's members space, keyed self", async () => {
+		vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-26T12:00:00.000Z') });
 		const person = member();
-		const now = new Date('2026-11-26T12:00:00.000Z');
-		expect(await writeConfirmation(person, GROUP, now)).toBe('written');
+		expect(await writeConfirmation(person, AT)).toBe('written');
+		vi.useRealTimers();
 		expect(person.handle.mock.calls[0][0]).toBe('/xrpc/com.atproto.space.createRecord');
 		expect(body(person.handle)).toEqual({
 			space: MEMBERS,
@@ -126,31 +135,25 @@ describe("a member's confirmation", () => {
 		const present = member(undefined, () =>
 			Response.json({ error: 'RecordAlreadyExists' }, { status: 400 })
 		);
-		expect(await writeConfirmation(present, GROUP)).toBe('present');
+		expect(await writeConfirmation(present, AT)).toBe('present');
 
 		const none = member('atproto');
-		expect(await writeConfirmation(none, GROUP)).toBe('skipped');
-		expect(await deleteConfirmation(none, GROUP)).toBe('skipped');
+		expect(await writeConfirmation(none, AT)).toBe('skipped');
 		expect(none.handle).not.toHaveBeenCalled();
 	});
 
-	it('is deleted from the same place', async () => {
+	it('is not written for a group at a host this site does not ask', async () => {
 		const person = member();
-		expect(await deleteConfirmation(person, GROUP)).toBe('deleted');
-		expect(person.handle.mock.calls[0][0]).toBe('/xrpc/com.atproto.space.deleteRecord');
-		expect(body(person.handle)).toEqual({
-			space: MEMBERS,
-			repo: ALICE,
-			collection: 'org.atgrp.confirmation',
-			rkey: 'self'
-		});
+		await expect(
+			writeConfirmation(person, { did: GROUP, origin: 'https://10.0.0.7' })
+		).rejects.toMatchObject({ kind: 'not-a-group-host' });
+		expect(person.handle).not.toHaveBeenCalled();
 	});
 
-	it('never throws on a visit or a leave: a later visit writes it again', async () => {
+	it('never throws on a visit: a later visit writes it again', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const failing = member(undefined, () => new Response('', { status: 500 }));
-		await expect(confirmMembership(failing, GROUP)).resolves.toBeUndefined();
-		await expect(withdrawConfirmation(failing, GROUP)).resolves.toBeUndefined();
-		expect(failing.handle).toHaveBeenCalledTimes(2);
+		await expect(confirmMembership(failing, AT)).resolves.toBeUndefined();
+		expect(failing.handle).toHaveBeenCalledOnce();
 	});
 });

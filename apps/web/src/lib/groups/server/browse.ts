@@ -6,7 +6,7 @@
 // from the database, with no call to another server but for a linked group the database knows
 // nothing of. A signed-in person's linked groups lead the list, for them alone.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { groupPicturePath, MEMBERS_SPACE_TYPE } from '../ids';
+import { groupPicturePath } from '../ids';
 import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
 import { requestedGroups } from './confirmation';
 import { serverOrigin, type GroupLabel } from './declared';
@@ -18,10 +18,10 @@ import {
 	readGroupLabels,
 	resolveGroup
 } from './group';
-import { actorGroups, HostLacksMethod, hostLacks, type ActorGroup, type ActorGroups } from './host';
+import { actorGroups, personAt, type ActorGroup, type ActorGroups } from './host';
 import { allowedHostOrigin } from './host-api';
 import { linkedGroups } from './sign-in';
-import { errorKind, xrpc } from './xrpc';
+import { errorKind } from './xrpc';
 
 export interface UpcomingEntry {
 	did: string;
@@ -201,9 +201,8 @@ const OTHER_HOSTS_ASKED = 4;
  *  and a Worker on the free plan may make 50 in one. A group on the preferred host's list needs
  *  none. */
 const GROUPS_LOOKED_UP = 8;
-/** Pages of the person's members spaces read, at most. */
-const SPACE_PAGES = 3;
-const SPACE_PAGE_LIMIT = 100;
+/** Groups read from the person's own list of members spaces, at most. */
+const CONFIRMED_GROUPS_MAX = 300;
 
 /** `reading`'s answer, or null when it fails or is not in by `deadline`. */
 async function within<T>(reading: Promise<T>, deadline: number, what: string): Promise<T | null> {
@@ -220,9 +219,7 @@ async function within<T>(reading: Promise<T>, deadline: number, what: string): P
 	try {
 		return await Promise.race([
 			reading.catch((e) => {
-				if (!(e instanceof HostLacksMethod)) {
-					console.warn(`[groups] ${what} unread for Your groups: ${errorKind(e)}`);
-				}
+				console.warn(`[groups] ${what} unread for Your groups: ${errorKind(e)}`);
 				return null;
 			}),
 			late
@@ -236,33 +233,14 @@ async function within<T>(reading: Promise<T>, deadline: number, what: string): P
  *  confirmations, by the spec's own `listSpaces`. It goes on listing a space once the
  *  confirmation in it is deleted, so a group here may be one they left. */
 async function confirmedGroups(caller: CallerSession): Promise<string[]> {
-	const dids: string[] = [];
-	let cursor: string | undefined;
-	for (let page = 0; page < SPACE_PAGES; page++) {
-		const found = await xrpc(caller.handle, 'com.atproto.space.listSpaces', {
-			query: {
-				spaceType: MEMBERS_SPACE_TYPE,
-				limit: String(SPACE_PAGE_LIMIT),
-				...(cursor ? { cursor } : {})
-			}
-		});
-		const listed = Array.isArray(found.spaces) ? found.spaces : [];
-		for (const entry of listed) {
-			const space = (entry as { space?: unknown } | null)?.space;
-			const match = typeof space === 'string' ? /^at:space\/([^/]+)\/([^/]+)\//.exec(space) : null;
-			if (match && match[2] === MEMBERS_SPACE_TYPE && match[1] !== caller.did) dids.push(match[1]);
-		}
-		cursor = typeof found.cursor === 'string' && found.cursor ? found.cursor : undefined;
-		if (!cursor || listed.length === 0) break;
-	}
-	return dids;
+	const { groups } = await personAt(caller).listConfirmedGroups({ max: CONFIRMED_GROUPS_MAX });
+	return groups.filter((did) => did !== caller.did);
 }
 
 /** "Your groups", from every source this site has: the preferred group host's own list, when one
  *  is set; the groups the person's own PDS lists them as confirmed in; and the lists at up to
  *  OTHER_HOSTS_ASKED other hosts, learned from those groups, the ones they post for here, and
- *  their requests to join noted here. A host's list is its own `getActorGroups`, which a host
- *  remembered as lacking it is not asked for. Each group once, named as a host shows it to a
+ *  their requests to join noted here. A host's list is its own `getActorGroups`. Each group once, named as a host shows it to a
  *  member, else as cached here, else by its handle. A source that fails, or is not in within
  *  YOUR_GROUPS_LIMIT_MS, leaves out only what it alone would show. With them, how many groups
  *  other hosts listed that are left out for want of a lookup. Null when the sign-in can ask for no
@@ -313,7 +291,6 @@ export async function yourGroups(caller: CallerSession): Promise<OwnGroups | 'un
 	const others = canList
 		? [...new Set(hostOf.values())]
 				.filter((origin): origin is string => origin !== null && origin !== preferred)
-				.filter((origin) => !hostLacks(origin, ACTOR_GROUPS_NSID))
 				.slice(0, OTHER_HOSTS_ASKED)
 		: [];
 	const elsewhere = (await Promise.all(others.map(hostList))).map((list, i) =>

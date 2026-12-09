@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { GroupsError } from '@atmo-dev/groups';
 
 // Which picture a public group's address serves, and how.
 const GROUP = 'did:plc:groupgroupgroupgroupgrou';
@@ -103,7 +103,11 @@ describe('what is not served', () => {
 			'a host that refuses this site',
 			() => {
 				mocks.readPublicPicture.mockRejectedValue(
-					new SpaceAccessDenied('s', '400 AppNotAuthorized')
+					new GroupsError('reauthorize', 'refused', {
+						reason: 'no-permission',
+						status: 400,
+						error: 'AppNotAuthorized'
+					})
 				);
 				return get();
 			}

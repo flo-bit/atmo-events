@@ -26,7 +26,7 @@ vi.mock('#lib/groups/server/sign-in.js', () => ({
 	hasGroupSession: mocks.hasGroupSession
 }));
 
-import { NotAGroupHost } from '#lib/groups/server/host-api.js';
+import { GroupsError } from '@atmo-dev/groups';
 import { POST } from './link/+server';
 import { GET } from './callback/+server';
 
@@ -115,7 +115,9 @@ describe('starting a link', () => {
 	});
 
 	it('refuses an account at a server that is no group host, as joining does', async () => {
-		mocks.groupHostInfo.mockRejectedValue(new NotAGroupHost('names no #atgrp service there'));
+		mocks.groupHostInfo.mockRejectedValue(
+			new GroupsError('not-a-group-host', 'names no #atgrp service there')
+		);
 		for (const then of [undefined, 'post']) {
 			await expect(POST(linkRequest(GROUP, ALICE, then))).rejects.toMatchObject({
 				location: '/groups?link=not-here'

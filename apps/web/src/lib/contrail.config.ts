@@ -4,7 +4,7 @@ import { moderatorDids } from './moderation/config';
 import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
 import { hasParentEventSql, parentEventSql } from './legacy-conference';
-import { GROUP_DECLARATION_COLLECTION } from './groups/ids';
+import { DECLARATION_COLLECTION } from './groups/ids';
 import { declaredSource } from './groups/server/declared';
 
 const MAX_CITY_HYDRATION_URIS = 60;
@@ -149,7 +149,7 @@ export const config: ContrailConfig = {
 		// A group's declaration marks its DID as a group; groups browse lists them. Served only
 		// while groups are on: see servedConfig.
 		declaration: {
-			collection: GROUP_DECLARATION_COLLECTION,
+			collection: DECLARATION_COLLECTION,
 			pipelineQueries: {
 				// Endpoint: rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only
 				// the declaration at rkey `self`, the one a group publishes, so an account counts once

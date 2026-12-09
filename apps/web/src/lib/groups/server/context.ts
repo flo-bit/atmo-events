@@ -5,12 +5,8 @@
 import { waitUntil } from 'cloudflare:workers';
 import { error, redirect } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
+import { isRefusal } from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import type { SpaceReader } from '#lib/spaces/server/space-read.js';
-import {
-	isSpaceAccessDenied,
-	type SpaceAccessDenied
-} from '#lib/spaces/server/space-credential.js';
 import {
 	ACTOR_GROUPS_NSID,
 	groupAbilities,
@@ -23,7 +19,7 @@ import {
 } from '../scopes';
 import {
 	isDeclared,
-	linkSpaces,
+	linkHost,
 	linkStillAtHost,
 	readCachedProfiles,
 	readLinkedMeta,
@@ -43,13 +39,14 @@ import { groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
-import { actorGroups, HostLacksMethod, ownJoinRequest } from './host';
+import { actorGroups, ownJoinRequest } from './host';
 import {
+	isAmbiguousDenial,
 	isMemberAsPerson,
 	isPermissionRefusal,
-	personReader,
 	readMetaAsPerson,
-	type PersonalMeta
+	type PersonalMeta,
+	type PinnedGroup
 } from './person';
 import {
 	groupHandle,
@@ -178,8 +175,12 @@ async function readLinked(
 ): Promise<LinkedRead> {
 	const handle = groupHandle(session, personDid);
 	try {
+		// Read at the host the link was approved at, whatever the group's DID document says now, so
+		// a document changed since the link cannot send the link's reads elsewhere.
+		const origin = await linkHost(session);
+		if (!origin) throw new Error('the link was approved at a host this site does not ask');
 		const [meta, listed, token] = await Promise.all([
-			readLinkedMeta(handle, groupDid, linkSpaces(session)),
+			readLinkedMeta(handle, groupDid, origin),
 			repoHasDeclaration(handle, groupDid),
 			// As granted at the approval; a refresh would not change it.
 			session.getTokenInfo(false)
@@ -195,15 +196,13 @@ async function readLinked(
 		// Their role was lowered or taken away, so the session's scope or its credential for the
 		// meta space was refused.
 		if (isRoleRefused(e)) {
-			const why = isSpaceAccessDenied(e) ? e.reason : errorKind(e);
-			console.info(`[groups] ${groupDid} refused ${personDid}'s link: ${why}`);
+			console.info(`[groups] ${groupDid} refused ${personDid}'s link: ${errorKind(e)}`);
 			return 'no-role';
 		}
 		// The space is gone, or not shown to this site: the page shows what a visitor sees, and the
 		// link stays, since it may read again once the host does.
 		if (isSpaceRefused(e)) {
-			const why = isSpaceAccessDenied(e) ? e.reason : errorKind(e);
-			console.info(`[groups] ${groupDid} did not let ${personDid}'s link read it: ${why}`);
+			console.info(`[groups] ${groupDid} did not let ${personDid}'s link read it: ${errorKind(e)}`);
 			return 'hidden';
 		}
 		console.error(`[groups] ${groupDid}: ${personDid}'s link could not read it: ${errorKind(e)}`);
@@ -212,27 +211,26 @@ async function readLinked(
 }
 
 /** Whether the person's groups at the group's own host include it, by that host's own list; null
- *  when their sign-in can't ask for it, the host did not answer, or the list was cut off without
- *  it; `no-list` when the host has no such list, which is not the spec's. */
+ *  when their sign-in can't ask for it, the host did not answer (one without such a list, which is
+ *  not the spec's, among them), or the list was cut off without it. */
 async function hostListsGroup(
 	caller: CallerSession,
 	groupDid: string,
 	hostOrigin: string
-): Promise<boolean | null | 'no-list'> {
+): Promise<boolean | null> {
 	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
 		const { groups, cutOff } = await actorGroups(caller, hostOrigin);
 		if (groups.some((group) => group.did === groupDid)) return true;
 		return cutOff ? null : false;
 	} catch (e) {
-		if (e instanceof HostLacksMethod) return 'no-list';
 		console.warn(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
 		return null;
 	}
 }
 
 /** Listed, or a list their sign-in may ask for that did not come: only the host's answer that
- *  leaves the group out says no. A host with no list cannot say they are in it, so it is no. */
+ *  leaves the group out says no. */
 async function knowsGroup(
 	caller: CallerSession,
 	groupDid: string,
@@ -245,28 +243,24 @@ async function knowsGroup(
 
 /** Whether the person is a member. An ambiguous refusal of the members space is settled by the
  *  host's own list of their groups, so a brief failure never shows a member a Join button: null,
- *  could not tell, unless the list says they are not in it, as at a host with no such list. */
+ *  could not tell, unless the list says they are not in it. */
 async function membershipOf(
 	caller: CallerSession,
-	reader: SpaceReader,
-	groupDid: string,
-	hostOrigin: string
+	group: PinnedGroup
 ): Promise<boolean | null | 'no-permission'> {
 	try {
-		return await isMemberAsPerson(reader, groupDid, caller.did);
+		return await isMemberAsPerson(caller, group);
 	} catch (e) {
 		if (isPermissionRefusal(e)) return 'no-permission';
-		if (isSpaceAccessDenied(e) && isAmbiguousDenial(e)) {
-			return (await hostListsGroup(caller, groupDid, hostOrigin)) === false ? false : null;
+		if (isAmbiguousDenial(e)) {
+			return (await hostListsGroup(caller, group.did, group.origin)) === false ? false : null;
 		}
-		console.warn(`[groups] ${groupDid}: ${caller.did}'s membership could not be read:`, e);
+		console.warn(
+			`[groups] ${group.did}: ${caller.did}'s membership could not be read: ${errorKind(e)}`
+		);
 		return null;
 	}
 }
-
-/** A PDS answers SpaceNotFound for a refusal, and also when it could not reach the space's
- *  authority: a reason to hide the space, never to act on it. */
-const isAmbiguousDenial = (e: SpaceAccessDenied) => e.reason.endsWith('SpaceNotFound');
 
 interface PersonalRead {
 	meta: PersonalMeta | null;
@@ -290,14 +284,15 @@ interface PersonalRead {
  *  Otherwise only read, so the page can offer to confirm. */
 async function ownConfirmation(
 	caller: CallerSession,
-	reader: SpaceReader,
-	groupDid: string
+	group: PinnedGroup
 ): Promise<boolean | null | 'admitted'> {
-	if (await joinRequested(caller.did, groupDid)) {
-		return (await confirmAdmitted(caller, groupDid)) ? 'admitted' : false;
+	if (await joinRequested(caller.did, group.did)) {
+		return (await confirmAdmitted(caller, group)) ? 'admitted' : false;
 	}
-	return hasConfirmation(reader, groupDid, caller.did).catch((e) => {
-		console.warn(`[groups] ${groupDid}: ${caller.did}'s confirmation could not be read:`, e);
+	return hasConfirmation(caller, group).catch((e) => {
+		console.warn(
+			`[groups] ${group.did}: ${caller.did}'s confirmation could not be read: ${errorKind(e)}`
+		);
 		return null;
 	});
 }
@@ -313,8 +308,7 @@ async function requestState(
 	if (!(await joinRequested(caller.did, group.did))) return 'none';
 	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
 	const waiting = await ownJoinRequest(caller, group).catch((e) => {
-		// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
-		if (e instanceof HostLacksMethod) return null;
+		// The host could not say: the note says alone, as for an older sign-in.
 		console.warn(
 			`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
 		);
@@ -332,12 +326,12 @@ async function personalRead(
 	groupDid: string,
 	hostOrigin: string
 ): Promise<PersonalRead> {
-	const reader = personReader(caller, { did: groupDid, origin: hostOrigin });
+	const group: PinnedGroup = { did: groupDid, origin: hostOrigin };
 	let meta: PersonalMeta;
 	try {
-		meta = await readMetaAsPerson(reader, groupDid);
+		meta = await readMetaAsPerson(caller, group);
 	} catch (e) {
-		if (isSpaceAccessDenied(e)) {
+		if (isRefusal(e) || isPermissionRefusal(e)) {
 			const unsure = isAmbiguousDenial(e) && (await knowsGroup(caller, groupDid, hostOrigin));
 			return {
 				meta: null,
@@ -348,7 +342,9 @@ async function personalRead(
 				unsure
 			};
 		}
-		console.error(`[groups] ${groupDid}: the meta space could not be read for ${caller.did}:`, e);
+		console.error(
+			`[groups] ${groupDid}: the meta space could not be read for ${caller.did}: ${errorKind(e)}`
+		);
 		return {
 			meta: null,
 			member: null,
@@ -358,11 +354,11 @@ async function personalRead(
 			unsure: true
 		};
 	}
-	const membership = await membershipOf(caller, reader, groupDid, hostOrigin);
+	const membership = await membershipOf(caller, group);
 	const member = membership === 'no-permission' ? null : membership;
 	const own =
 		member && holdsConfirmationGrant(caller.scope, 'create', groupDid)
-			? await ownConfirmation(caller, reader, groupDid)
+			? await ownConfirmation(caller, group)
 			: null;
 	return {
 		meta,

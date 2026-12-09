@@ -95,8 +95,9 @@ describe("a person's group permissions, as asked", () => {
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 			'space:org.atgrp.members?authority=*&action=read_self'
 		]);
-		// The set itself grants nothing until a PDS hands it back expanded.
-		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(false);
+		// A granted scope that still names the set is read as the grants the set lists
+		// (@atmo-dev/groups), though a PDS hands it back expanded.
+		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(true);
 	});
 
 	it('are held as the same grants one by one, each of them needed', () => {

@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env, waitUntil } from 'cloudflare:workers';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
-import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { GroupsError } from '@atmo-dev/groups';
 import { memoryKV, type MemoryKV } from './__fixtures__/kv';
-import { HostLacksMethod } from './host';
 import { clearRoleDropNote } from './role-note';
 import { XrpcError } from './xrpc';
 
@@ -16,7 +15,6 @@ const mocks = vi.hoisted(() => ({
 	readCachedProfiles: vi.fn(),
 	storeCachedProfile: vi.fn(),
 	readPublicMeta: vi.fn(),
-	personReader: vi.fn(),
 	groupSession: vi.fn(),
 	groupSignInAvailable: vi.fn(),
 	hasGroupSession: vi.fn(),
@@ -36,7 +34,7 @@ vi.mock('./host-api', async (actual) => ({
 	groupHostCheck: mocks.groupHostCheck
 }));
 vi.mock('./group', async (actual) => ({
-	linkSpaces: (await actual<typeof import('./group')>()).linkSpaces,
+	linkHost: (await actual<typeof import('./group')>()).linkHost,
 	linkStillAtHost: (await actual<typeof import('./group')>()).linkStillAtHost,
 	resolveGroup: mocks.resolveGroup,
 	isDeclared: mocks.isDeclared,
@@ -56,12 +54,11 @@ vi.mock('./sign-in', () => ({
 }));
 vi.mock('./person', async (actual) => ({
 	isPermissionRefusal: (await actual<typeof import('./person')>()).isPermissionRefusal,
-	personReader: mocks.personReader,
+	isAmbiguousDenial: (await actual<typeof import('./person')>()).isAmbiguousDenial,
 	readMetaAsPerson: mocks.readMetaAsPerson,
 	isMemberAsPerson: mocks.isMemberAsPerson
 }));
-vi.mock('./host', async (actual) => ({
-	HostLacksMethod: (await actual<typeof import('./host')>()).HostLacksMethod,
+vi.mock('./host', () => ({
 	actorGroups: mocks.actorGroups,
 	ownJoinRequest: mocks.ownJoinRequest
 }));
@@ -87,7 +84,28 @@ import { PROFILE_FRESH_MS } from './declared';
 
 const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
-const META = `at:space/${GROUP}/org.atgrp.meta/self`;
+
+/** What @atmo-dev/groups throws when a server refuses a read of a space, by the name the server
+ *  answered with: a missing permission, or an app the space does not take, is one to ask again
+ *  for; any other name is a refusal for its reason. */
+function denied(reason: string): GroupsError {
+	const [status, name] = reason.split(' ');
+	const init = { status: Number(status), error: name };
+	if (['ScopeMissing', 'ScopeMissingError', 'AppNotAuthorized'].includes(name)) {
+		return new GroupsError('reauthorize', reason, { ...init, reason: 'no-permission' });
+	}
+	const reasons = {
+		NotAuthorized: 'no-permission',
+		AccountNotAuthorized: 'no-permission',
+		CredentialRevoked: 'no-permission',
+		SpaceNotFound: 'space-not-found',
+		SpaceDeleted: 'space-deleted'
+	} as const;
+	return new GroupsError('refused', reason, {
+		...init,
+		reason: reasons[name as keyof typeof reasons] ?? 'other'
+	});
+}
 /** The scope the host grants an admin's session, and a member's. */
 const ADMIN_SCOPE = [
 	'atproto',
@@ -119,7 +137,6 @@ beforeEach(() => {
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
 	mocks.groupSession.mockResolvedValue(null);
 	mocks.groupSignInAvailable.mockReturnValue(true);
-	mocks.personReader.mockReturnValue({});
 	mocks.groupHostCheck.mockResolvedValue('host');
 	mocks.readPublicMeta.mockRejectedValue(new Error('no answer'));
 });
@@ -488,12 +505,12 @@ describe('groupView for someone who linked the group', () => {
 		['the PDS', new XrpcError(GET_RECORD, 403, 'ScopeMissing')],
 		['the PDS', new XrpcError(GET_RECORD, 403, 'NotAuthorized')],
 		['the PDS', new XrpcError(GET_RECORD, 403, 'Forbidden')],
-		['the space', new SpaceAccessDenied(META, '403 ScopeMissing')],
-		['the space', new SpaceAccessDenied(META, '403 ScopeMissingError')],
-		['the space', new SpaceAccessDenied(META, '403 NotAuthorized')],
-		['the space', new SpaceAccessDenied(META, '403 AccountNotAuthorized')],
-		// The credential it bought, revoked once the person's role no longer reads the space.
-		['the space', new XrpcError(GET_RECORD, 401, 'CredentialRevoked')]
+		['the space', denied('403 ScopeMissing')],
+		['the space', denied('403 ScopeMissingError')],
+		['the space', denied('403 NotAuthorized')],
+		['the space', denied('403 AccountNotAuthorized')],
+		// A credential revoked once the person's role no longer reads the space.
+		['the space', denied('401 CredentialRevoked')]
 	])(
 		'drops the link and shows the group without it when its roles no longer allow reading it (%s: %s)',
 		async (_from, refusal) => {
@@ -515,14 +532,9 @@ describe('groupView for someone who linked the group', () => {
 	);
 
 	it.each([
-		['the space', new SpaceAccessDenied(META, '404 SpaceNotFound')],
-		['the space', new SpaceAccessDenied(META, '400 SpaceDeleted')],
-		['the space', new SpaceAccessDenied(META, '403 AppNotAuthorized')],
-		// A credential refused for something other than the person's role.
-		['the space', new XrpcError(GET_RECORD, 401, 'MissingJwt')],
-		['the space', new XrpcError(GET_RECORD, 401, 'BadJwtIss')],
-		['the space', new XrpcError(GET_RECORD, 401, 'BadSpaceAudience')],
-		['the space', new XrpcError(GET_RECORD, 401, null)]
+		['the space', denied('404 SpaceNotFound')],
+		['the space', denied('400 SpaceDeleted')],
+		['the space', denied('403 AppNotAuthorized')]
 	])(
 		'keeps the link and shows what a visitor sees when the read is refused for another reason (%s: %s)',
 		async (_from, refusal) => {
@@ -706,9 +718,9 @@ describe('a link to a group at another group host', () => {
 			moved: false,
 			canAct: true
 		});
-		const [, did, hosts] = mocks.readGroupMeta.mock.calls[0];
+		const [, did, origin] = mocks.readGroupMeta.mock.calls[0];
 		expect(did).toBe(GROUP);
-		expect(await hosts.repoHost(GROUP)).toBe(OTHER);
+		expect(origin).toBe(OTHER);
 	});
 
 	it('is written through while the group is still there', async () => {
@@ -926,7 +938,10 @@ describe('groupView for a person with their own group permissions', () => {
 			confirmed: true,
 			admitted: true
 		});
-		expect(mocks.confirmAdmitted).toHaveBeenCalledWith(caller, GROUP);
+		expect(mocks.confirmAdmitted).toHaveBeenCalledWith(caller, {
+			did: GROUP,
+			origin: 'https://host.example'
+		});
 		expect(mocks.hasConfirmation).not.toHaveBeenCalled();
 	});
 
@@ -992,19 +1007,6 @@ describe('groupView for a person with their own group permissions', () => {
 			});
 			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
 		});
-
-		it('goes by the note alone, and says nothing of it, at a host without getJoinRequest', async () => {
-			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			mocks.ownJoinRequest.mockRejectedValue(
-				new HostLacksMethod('https://host.example', 'org.atgrp.internal.getJoinRequest')
-			);
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				requested: true,
-				requestGone: false
-			});
-			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
-			expect(warned).not.toHaveBeenCalled();
-		});
 	});
 
 	it('writes no confirmation for a member whose sign-in cannot write it', async () => {
@@ -1033,9 +1035,7 @@ describe('groupView for a person with their own group permissions', () => {
 		'settles a members space their PDS could not open by the host’s list: %s',
 		async (_why, listed, member) => {
 			mocks.isDeclared.mockResolvedValue(true);
-			mocks.isMemberAsPerson.mockRejectedValue(
-				new SpaceAccessDenied(`at:space/${GROUP}/org.atgrp.members/self`, '400 SpaceNotFound')
-			);
+			mocks.isMemberAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 			if (listed) mocks.actorGroups.mockResolvedValue({ groups: listed, cutOff: false });
 			else mocks.actorGroups.mockRejectedValue(new Error('host down'));
 			vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1047,22 +1047,17 @@ describe('groupView for a person with their own group permissions', () => {
 		'treats a host list cut off %s as could not tell, never as not a member',
 		async (_why, groups, member, unchecked) => {
 			mocks.isDeclared.mockResolvedValue(true);
-			mocks.isMemberAsPerson.mockRejectedValue(
-				new SpaceAccessDenied(`at:space/${GROUP}/org.atgrp.members/self`, '400 SpaceNotFound')
-			);
+			mocks.isMemberAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 			mocks.actorGroups.mockResolvedValue({ groups: [...groups], cutOff: true });
 			expect(await groupView(GROUP, ALICE, person())).toMatchObject({ member });
-			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+			mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 			expect(await groupView(GROUP, ALICE, person())).toMatchObject({ unchecked });
 		}
 	);
 
 	it('asks them to allow atmo again, not Join, when the permission is what was refused', async () => {
 		mocks.isDeclared.mockResolvedValue(true);
-		const refused = new SpaceAccessDenied(
-			`at:space/${GROUP}/org.atgrp.members/self`,
-			'403 ScopeMissingError'
-		);
+		const refused = denied('403 ScopeMissingError');
 		mocks.isMemberAsPerson.mockRejectedValue(refused);
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
@@ -1073,7 +1068,7 @@ describe('groupView for a person with their own group permissions', () => {
 
 	it('asks them to allow atmo again when the permission to read the group is what was refused', async () => {
 		mocks.isDeclared.mockResolvedValue(true);
-		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '403 ScopeMissingError'));
+		mocks.readMetaAsPerson.mockRejectedValue(denied('403 ScopeMissingError'));
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 			personal: null,
 			member: null,
@@ -1089,7 +1084,7 @@ describe('groupView for a person with their own group permissions', () => {
 
 	it('is the same 404 for a private group the host keeps them out of', async () => {
 		mocks.isDeclared.mockResolvedValue(false);
-		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 NotAuthorized'));
+		mocks.readMetaAsPerson.mockRejectedValue(denied('400 NotAuthorized'));
 		await expect(groupView(GROUP, ALICE, person())).rejects.toMatchObject({
 			status: 404,
 			body: { message: GROUP_NOT_FOUND }
@@ -1111,7 +1106,7 @@ describe('groupView for a person with their own group permissions', () => {
 	it.each([
 		['fails', new XrpcError('com.atproto.space.getRecord', 502, null)],
 		['is too slow', new DOMException('The operation was aborted due to timeout', 'TimeoutError')],
-		['is unclear for a group they are in', new SpaceAccessDenied(META, '400 SpaceNotFound')]
+		['is unclear for a group they are in', denied('400 SpaceNotFound')]
 	])('shows a listed group as unchecked for them when its host %s', async (_why, e) => {
 		mocks.isDeclared.mockResolvedValue(true);
 		mocks.readMetaAsPerson.mockRejectedValue(e);
@@ -1131,8 +1126,8 @@ describe('groupView for a person with their own group permissions', () => {
 
 	it.each([
 		['lets them in', null],
-		['refuses them', new SpaceAccessDenied(META, '400 NotAuthorized')],
-		['is unclear for a group they are not in', new SpaceAccessDenied(META, '400 SpaceNotFound')]
+		['refuses them', denied('400 NotAuthorized')],
+		['is unclear for a group they are not in', denied('400 SpaceNotFound')]
 	])('never shows a listed group as unchecked when its host %s', async (_why, e) => {
 		mocks.isDeclared.mockResolvedValue(true);
 		if (e) mocks.readMetaAsPerson.mockRejectedValue(e);
@@ -1152,7 +1147,7 @@ describe('groupView for a person with their own group permissions', () => {
 
 	it("is a 503, not a 404, when the host's answer is unclear for a group they are in", async () => {
 		mocks.isDeclared.mockResolvedValue(false);
-		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+		mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 		mocks.actorGroups.mockResolvedValue({
 			groups: [{ did: GROUP, handle: 'knit.example', displayName: null }],
 			cutOff: false
@@ -1168,7 +1163,7 @@ describe('groupView for a person with their own group permissions', () => {
 
 	it('is a 503, not a 404, when the host neither lets them in nor lists their groups', async () => {
 		mocks.isDeclared.mockResolvedValue(false);
-		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+		mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 		mocks.actorGroups.mockRejectedValue(new Error('host down'));
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		await expect(groupView(GROUP, ALICE, person())).rejects.toMatchObject({
@@ -1183,44 +1178,20 @@ describe('groupView for a person with their own group permissions', () => {
 		await expect(groupView(GROUP, ALICE, person(scope))).rejects.toMatchObject({ status: 404 });
 	});
 
-	describe('at a host without getActorGroups', () => {
-		const lacks = () =>
-			new HostLacksMethod('https://host.example', 'org.atgrp.internal.getActorGroups');
-
-		it("shows a visitor's view of a declared group, not a 503, when its answer is unclear", async () => {
-			mocks.isDeclared.mockResolvedValue(true);
-			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
-			mocks.actorGroups.mockRejectedValue(lacks());
-			// The visitor's view reads the group as anyone, which answers.
-			mocks.readPublicMeta.mockResolvedValue(meta);
-			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				personal: null,
-				member: null
-			});
-			expect(warned).not.toHaveBeenCalled();
+	it('cannot tell, at a host that does not answer for its list, one without getActorGroups among them', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.isDeclared.mockResolvedValue(true);
+		mocks.isMemberAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
+		mocks.actorGroups.mockRejectedValue(
+			new GroupsError('unavailable', 'no such method', { status: 501 })
+		);
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
+			name: 'Knitters',
+			personal: { public: true },
+			member: null
 		});
-
-		it('is the same 404 as anywhere for an undeclared group it keeps unclear, not a 503', async () => {
-			mocks.isDeclared.mockResolvedValue(false);
-			mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
-			mocks.actorGroups.mockRejectedValue(lacks());
-			await expect(groupView(GROUP, ALICE, person())).rejects.toMatchObject({
-				status: 404,
-				body: { message: GROUP_NOT_FOUND }
-			});
-		});
-
-		it("shows a member's view, saying it could not tell, when the members read is unclear", async () => {
-			mocks.isDeclared.mockResolvedValue(true);
-			mocks.isMemberAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
-			mocks.actorGroups.mockRejectedValue(lacks());
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				name: 'Knitters',
-				personal: { public: true },
-				member: null
-			});
-		});
+		mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({ unchecked: true });
 	});
 
 	it('asks for the permissions a sign-in lacks, and reads nothing with it', async () => {
@@ -1244,10 +1215,9 @@ describe('groupView for a person with their own group permissions', () => {
 			canAct: true,
 			askAccess: false
 		});
-		expect(mocks.personReader).toHaveBeenCalledWith(caller, {
-			did: GROUP,
-			origin: 'https://b.example'
-		});
+		const at = { did: GROUP, origin: 'https://b.example' };
+		expect(mocks.readMetaAsPerson).toHaveBeenCalledWith(caller, at);
+		expect(mocks.isMemberAsPerson).toHaveBeenCalledWith(caller, at);
 		// A sign-in without the group permissions is asked for them there too.
 		expect(await groupView(GROUP, ALICE, person('atproto'))).toMatchObject({ askAccess: true });
 	});
@@ -1255,7 +1225,7 @@ describe('groupView for a person with their own group permissions', () => {
 	it("settles an unclear answer by the person's list at the group's own host", async () => {
 		mocks.isDeclared.mockResolvedValue(false);
 		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: 'https://b.example' });
-		mocks.readMetaAsPerson.mockRejectedValue(new SpaceAccessDenied(META, '400 SpaceNotFound'));
+		mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
 		mocks.actorGroups.mockResolvedValue({ groups: [], cutOff: false });
 		const caller = person();
 		await expect(groupView(GROUP, ALICE, caller)).rejects.toMatchObject({ status: 404 });
@@ -1282,7 +1252,7 @@ describe('groupView for a person with their own group permissions', () => {
 			mocks.resolveGroup.mockResolvedValue(resolved);
 			expect(await groupView(GROUP, 'did:plc:bob', person())).toMatchObject({ personal: null });
 			expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
-			expect(mocks.personReader).not.toHaveBeenCalled();
+			expect(mocks.isMemberAsPerson).not.toHaveBeenCalled();
 			expect(mocks.actorGroups).not.toHaveBeenCalled();
 		}
 	);

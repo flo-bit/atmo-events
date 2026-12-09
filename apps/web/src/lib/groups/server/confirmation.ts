@@ -7,82 +7,40 @@
 // ahead when they point at a link to it. The note of a request turned down stays until a load of
 // the page, while they are not a member, finds it gone at the host, or for 90 days, so a
 // membership they come by in another way meanwhile, by an invite say, is confirmed by it too.
-// Deleted when they leave.
+// Deleted when they leave (./host.ts).
 import { getRequestEvent } from '$app/server';
+import type { GroupAt as HostedGroup } from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import type { SpaceReader } from '#lib/spaces/server/space-read.js';
-import { GROUP_CONFIRMATION_COLLECTION, GROUP_CONFIRMATION_RKEY, membersSpaceUri } from '../ids';
 import { holdsConfirmationGrant } from '../scopes';
+import { personAt } from './host';
 import { groupsKV, listKeys } from './kv';
-import { errorKind, xrpc, XrpcError } from './xrpc';
+import { errorKind } from './xrpc';
+
+// Each takes the group with its host's origin, as already checked, so nothing is looked up to
+// write to the member's own PDS.
 
 /** A create, so an existing confirmation keeps its date and nothing need be read first. `skipped`
  *  when the session lacks the grant, as on a PDS without spaces. */
 export async function writeConfirmation(
 	member: CallerSession,
-	groupDid: string,
-	now: Date = new Date()
+	group: HostedGroup
 ): Promise<'written' | 'present' | 'skipped'> {
-	if (!holdsConfirmationGrant(member.scope, 'create', groupDid)) return 'skipped';
-	try {
-		await xrpc(member.handle, 'com.atproto.space.createRecord', {
-			body: {
-				space: membersSpaceUri(groupDid),
-				repo: member.did,
-				collection: GROUP_CONFIRMATION_COLLECTION,
-				rkey: GROUP_CONFIRMATION_RKEY,
-				record: { $type: GROUP_CONFIRMATION_COLLECTION, createdAt: now.toISOString() }
-			}
-		});
-		return 'written';
-	} catch (e) {
-		// The reference PDS's name for a record already there.
-		if (e instanceof XrpcError && e.status === 400 && e.error === 'RecordAlreadyExists') {
-			return 'present';
-		}
-		throw e;
-	}
-}
-
-/** `skipped` when the session lacks the grant. */
-export async function deleteConfirmation(
-	member: CallerSession,
-	groupDid: string
-): Promise<'deleted' | 'skipped'> {
-	if (!holdsConfirmationGrant(member.scope, 'delete', groupDid)) return 'skipped';
-	await xrpc(member.handle, 'com.atproto.space.deleteRecord', {
-		body: {
-			space: membersSpaceUri(groupDid),
-			repo: member.did,
-			collection: GROUP_CONFIRMATION_COLLECTION,
-			rkey: GROUP_CONFIRMATION_RKEY
-		}
-	});
-	return 'deleted';
+	if (!holdsConfirmationGrant(member.scope, 'create', group.did)) return 'skipped';
+	return personAt(member).confirmMembership(group);
 }
 
 /** For a member's own act. A failure leaves them unconfirmed, and the group's page offers it. */
-export async function confirmMembership(member: CallerSession, groupDid: string): Promise<void> {
+export async function confirmMembership(member: CallerSession, group: HostedGroup): Promise<void> {
 	try {
-		await writeConfirmation(member, groupDid);
+		await writeConfirmation(member, group);
 	} catch (e) {
-		console.warn(`[groups] ${member.did} has no confirmation in ${groupDid} yet: ${errorKind(e)}`);
+		console.warn(`[groups] ${member.did} has no confirmation in ${group.did} yet: ${errorKind(e)}`);
 	}
 }
 
-/** Whether the member's confirmation is in their repo, read with their own access. */
-export async function hasConfirmation(
-	reader: SpaceReader,
-	groupDid: string,
-	memberDid: string
-): Promise<boolean> {
-	const found = await reader.get({
-		space: membersSpaceUri(groupDid),
-		repo: memberDid,
-		collection: GROUP_CONFIRMATION_COLLECTION,
-		rkey: GROUP_CONFIRMATION_RKEY
-	});
-	return found !== null;
+/** Whether the member's confirmation is in their repo, read at their own PDS. */
+export function hasConfirmation(member: CallerSession, group: HostedGroup): Promise<boolean> {
+	return personAt(member).hasConfirmation(group);
 }
 
 // A request to join made here, noted so the first load of the page after the host admits it writes
@@ -157,23 +115,13 @@ export async function forgetCancelledRequest(personDid: string, groupDid: string
 /** On the first visit after the host admitted a request made here: the confirmation, then the
  *  note forgotten. Whether the confirmation is there now; a failure keeps the note, for the next
  *  visit. */
-export async function confirmAdmitted(member: CallerSession, groupDid: string): Promise<boolean> {
+export async function confirmAdmitted(member: CallerSession, group: HostedGroup): Promise<boolean> {
 	try {
-		const written = await writeConfirmation(member, groupDid);
-		await forgetJoinRequest(member.did, groupDid);
+		const written = await writeConfirmation(member, group);
+		await forgetJoinRequest(member.did, group.did);
 		return written !== 'skipped';
 	} catch (e) {
-		console.warn(`[groups] ${member.did} has no confirmation in ${groupDid} yet: ${errorKind(e)}`);
+		console.warn(`[groups] ${member.did} has no confirmation in ${group.did} yet: ${errorKind(e)}`);
 		return false;
-	}
-}
-
-/** Once the host has taken a leave. A confirmation with no membership confirms nothing, so a
- *  failure here does not undo the leave. */
-export async function withdrawConfirmation(member: CallerSession, groupDid: string): Promise<void> {
-	try {
-		await deleteConfirmation(member, groupDid);
-	} catch (e) {
-		console.warn(`[groups] ${member.did}'s confirmation in ${groupDid} stays: ${errorKind(e)}`);
 	}
 }

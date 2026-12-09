@@ -1,11 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
+import { isGroupsError } from '@atmo-dev/groups';
 import { isDeclared, resolveGroup } from '#lib/groups/server/group.js';
-import {
-	allowedHostOrigin,
-	groupHostInfo,
-	hostBlocked,
-	NotAGroupHost
-} from '#lib/groups/server/host-api.js';
+import { allowedHostOrigin, groupHostInfo, hostBlocked } from '#lib/groups/server/host-api.js';
 import { groupPath } from '#lib/groups/server/context.js';
 import {
 	groupSignInAvailable,
@@ -37,7 +33,7 @@ export async function POST({ request, locals }) {
 		url = await startGroupLink(group.did, locals.did, then);
 	} catch (e) {
 		// An ordinary PDS is never asked for the group permissions.
-		if (e instanceof NotAGroupHost) redirect(303, '/groups?link=not-here');
+		if (isGroupsError(e, 'not-a-group-host')) redirect(303, '/groups?link=not-here');
 		console.error(`[groups] starting a link to ${group.did} failed:`, e);
 		// Back to the group's page when it opens for them: they hold a link to it, or they asked
 		// there to post and the group is declared, so its page is shown to anyone. Anyone else to

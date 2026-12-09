@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { GroupsError } from '@atmo-dev/groups';
 import { memoryKV } from './server/__fixtures__/kv';
-import { GroupActionRefused, OwnServerFailed } from './server/host';
-import { NotAGroupHost } from './server/host-api';
-import { XrpcError } from './server/xrpc';
 
 const mocks = vi.hoisted(() => ({
 	getRequestEvent: vi.fn(),
@@ -32,7 +29,6 @@ vi.mock('./server/confirmation', () => ({
 }));
 vi.mock('./server/person', async (importActual) => ({
 	isPermissionRefusal: (await importActual<typeof import('./server/person')>()).isPermissionRefusal,
-	personReader: () => ({}),
 	isMemberAsPerson: mocks.isMemberAsPerson
 }));
 vi.mock('$app/server', () => ({
@@ -45,9 +41,7 @@ vi.mock('./server/context', () => ({
 	GROUP_NOT_FOUND: 'Group not found'
 }));
 vi.mock('./server/host', async (importActual) => ({
-	...(({ GroupActionRefused, OwnServerFailed }) => ({ GroupActionRefused, OwnServerFailed }))(
-		await importActual<typeof import('./server/host')>()
-	),
+	hosted: (await importActual<typeof import('./server/host')>()).hosted,
 	requestJoin: mocks.requestJoin,
 	cancelJoinRequest: mocks.cancelJoinRequest,
 	leaveGroup: mocks.leaveGroup
@@ -59,6 +53,8 @@ const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
 const caller = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 const AT_HOST = { did: GROUP, handle: null, pds: 'https://host.example' };
+/** The group as @atmo-dev/groups takes it: at the host it is at, so nothing is looked up. */
+const HOSTED = { did: GROUP, origin: 'https://host.example' };
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -155,7 +151,7 @@ describe("a person's own membership", () => {
 	it('writes the confirmation when they join an open group, since joining is their act', async () => {
 		mocks.requestJoin.mockResolvedValue('joined');
 		await joinGroup({ groupDid: GROUP });
-		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, GROUP);
+		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, HOSTED);
 		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
 	});
 
@@ -167,7 +163,9 @@ describe("a person's own membership", () => {
 	});
 
 	it('writes nothing when the host refuses the join', async () => {
-		mocks.requestJoin.mockRejectedValue(new GroupActionRefused('join-closed'));
+		mocks.requestJoin.mockRejectedValue(
+			new GroupsError('refused', 'refused', { reason: 'join-closed' })
+		);
 		await expect(joinGroup({ groupDid: GROUP })).rejects.toMatchObject({ status: 409 });
 		expect(mocks.confirmMembership).not.toHaveBeenCalled();
 		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
@@ -177,7 +175,7 @@ describe("a person's own membership", () => {
 		mocks.isMemberAsPerson.mockResolvedValue(true);
 		mocks.writeConfirmation.mockResolvedValue('written');
 		expect(await confirmMember({ groupDid: GROUP })).toEqual({ ok: true });
-		expect(mocks.writeConfirmation).toHaveBeenCalledWith(caller, GROUP);
+		expect(mocks.writeConfirmation).toHaveBeenCalledWith(caller, HOSTED);
 
 		mocks.writeConfirmation.mockClear();
 		mocks.isMemberAsPerson.mockResolvedValue(false);
@@ -235,7 +233,9 @@ describe("a person's own membership", () => {
 
 	it('answers a server that is no group host with a 404 that says so', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.requestJoin.mockRejectedValue(new NotAGroupHost('names did:web:other.example'));
+		mocks.requestJoin.mockRejectedValue(
+			new GroupsError('not-a-group-host', 'names did:web:other.example')
+		);
 		await expect(joinGroup({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 404,
 			body: { message: expect.stringContaining('not at a group host') }
@@ -245,7 +245,9 @@ describe("a person's own membership", () => {
 
 	it('says plainly that the host refused, for a refusal it has no words for', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		mocks.leaveGroup.mockRejectedValue(new XrpcError('org.atgrp.leaveGroup', 400, 'MembersOnly'));
+		mocks.leaveGroup.mockRejectedValue(
+			new GroupsError('refused', 'refused', { status: 400, error: 'MembersOnly' })
+		);
 		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 409,
 			body: { message: "The group's host refused, so nothing changed." }
@@ -262,7 +264,11 @@ describe("a person's own membership", () => {
 	it('asks them to allow atmo, not that the host is down, when the membership read refuses the permission', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.isMemberAsPerson.mockRejectedValue(
-			new SpaceAccessDenied(`at:space/${GROUP}/org.atgrp.members/self`, '403 ScopeMissingError')
+			new GroupsError('reauthorize', 'refused', {
+				reason: 'no-permission',
+				source: 'own-server',
+				error: 'ScopeMissingError'
+			})
 		);
 		await expect(confirmMember({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 403,
@@ -277,7 +283,7 @@ describe("a person's own membership", () => {
 	] as const)(
 		'says why in plain words when the host refuses: %s',
 		async (reason, status, words) => {
-			mocks.leaveGroup.mockRejectedValue(new GroupActionRefused(reason));
+			mocks.leaveGroup.mockRejectedValue(new GroupsError('refused', 'refused', { reason }));
 			await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({
 				status,
 				body: { message: expect.stringContaining(words) }
@@ -296,7 +302,9 @@ describe("a person's own membership", () => {
 
 	it("names the person's own server when it, not the host, failed", async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.cancelJoinRequest.mockRejectedValue(new OwnServerFailed(new Error('refresh failed')));
+		mocks.cancelJoinRequest.mockRejectedValue(
+			new GroupsError('reauthorize', 'not sent', { source: 'own-server' })
+		);
 		await expect(cancelJoin({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 502,
 			body: { message: expect.stringContaining('Your own server') }
@@ -306,7 +314,12 @@ describe("a person's own membership", () => {
 	it("names the person's own server when saving to their account fails there", async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.isMemberAsPerson.mockResolvedValue(true);
-		mocks.writeConfirmation.mockRejectedValue(new Error('their PDS answered 500'));
+		mocks.writeConfirmation.mockRejectedValue(
+			new GroupsError('unavailable', 'their PDS answered 500', {
+				source: 'own-server',
+				status: 500
+			})
+		);
 		await expect(confirmMember({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 502,
 			body: {

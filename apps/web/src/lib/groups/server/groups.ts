@@ -1,0 +1,112 @@
+// This site's one instance of @atmo-dev/groups, which does the protocol work for Atmosphere Groups:
+// finding a group's host and checking it, a person's own acts there, and reads of group spaces.
+// What stays here is the site's own: which hosts are asked at all, the network it sends on, and
+// the lookups it shares with the OAuth library.
+import { env } from 'cloudflare:workers';
+import type { Did, Handle } from '@atcute/lexicons';
+import {
+	createGroups,
+	originRefusal,
+	type DidDocument,
+	type Groups,
+	type IdentityResolver
+} from '@atmo-dev/groups';
+import { createDidDocumentResolver, createHandleResolver } from '@svelte-atproto/oauth/network';
+import { atprotoNetwork } from '#lib/atproto/network.js';
+import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
+import { groupHostUrl } from './enabled';
+
+/** GROUP_HOSTS_BLOCKED: origins, split by commas or white space; a bare name is its https origin.
+ *  An entry that is not an address is skipped. */
+function blockedOrigins(): Set<string> {
+	const blocked = new Set<string>();
+	for (const entry of (env.GROUP_HOSTS_BLOCKED ?? '').split(/[\s,]+/)) {
+		if (!entry) continue;
+		try {
+			blocked.add(
+				new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(entry) ? entry : `https://${entry}`).origin
+			);
+		} catch {
+			// Not an address: nothing to block.
+		}
+	}
+	return blocked;
+}
+
+/** Whether `address` is at an origin GROUP_HOSTS_BLOCKED lists. */
+export function hostBlocked(address: string | null | undefined): boolean {
+	try {
+		return blockedOrigins().has(new URL(address ?? '').origin);
+	} catch {
+		return false;
+	}
+}
+
+/** Whether a did:web is at a name that could be a public server's: no IP address, no localhost,
+ *  no name without a dot. Its port is its own. */
+function publicDidWeb(did: string): boolean {
+	try {
+		const host = decodeURIComponent(did.slice('did:web:'.length).split(':')[0]);
+		return originRefusal(new URL(`https://${new URL(`https://${host}`).hostname}`)) === null;
+	} catch {
+		return false;
+	}
+}
+
+/** DIDs and handles looked up as the rest of the site looks them up: on this deployment's network,
+ *  each request within its time limit. A server can name any DID as its own, so a did:web is
+ *  looked up only at a public name, except on an isolated network, which names its own origins. */
+function identity(): IdentityResolver {
+	// Each made when first needed: a handle's lookup needs services a DID's does not.
+	let documents: ReturnType<typeof createDidDocumentResolver> | undefined;
+	let handles: ReturnType<typeof createHandleResolver> | undefined;
+	return {
+		resolveDid: async (did, options) => {
+			const network = timeLimitedNetwork();
+			if (did.startsWith('did:web:') && !network.isolated && !publicDidWeb(did)) {
+				throw new Error('a did:web that is not at a public name is not looked up');
+			}
+			documents ??= createDidDocumentResolver({ network });
+			const document = await documents.resolve(did as Did<'plc'> | Did<'web'>, {
+				noCache: options?.fresh
+			});
+			return document as unknown as DidDocument;
+		},
+		resolveHandle: async (handle) => {
+			handles ??= createHandleResolver({ network: timeLimitedNetwork() });
+			return handles.resolve(handle as Handle);
+		}
+	};
+}
+
+let made: { trusted: string | null; groups: Groups } | undefined;
+
+/** One instance for the isolate, so the hosts it has checked are kept between requests; made again
+ *  only when GROUP_HOST_URL names another host. The host that setting names is taken as the
+ *  deployment named it, a local one included; every other host must be https at a public name.
+ *  GROUP_HOSTS_BLOCKED is read at each call, so it applies to the named host too. */
+export function groups(): Groups {
+	const trusted = groupHostUrl()?.origin ?? null;
+	if (!made || made.trusted !== trusted) {
+		made = {
+			trusted,
+			groups: createGroups({
+				// Taken out first: a built Worker throws "Illegal invocation" if the runtime's fetch
+				// runs as a method of the network.
+				fetch: (input, init) => {
+					const { fetch: send } = atprotoNetwork();
+					return send(input, init);
+				},
+				identity: identity(),
+				allowOrigin: (origin) => !blockedOrigins().has(origin.origin),
+				trustedOrigins: trusted ? [trusted] : []
+			})
+		};
+	}
+	return made.groups;
+}
+
+/** For tests, which change hosts and settings between them. */
+export function forgetGroups(): void {
+	made = undefined;
+}

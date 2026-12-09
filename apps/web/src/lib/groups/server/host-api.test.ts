@@ -17,16 +17,17 @@ vi.mock('#lib/atproto/network.js', () => ({
 	})
 }));
 
+import { forgetGroups } from './groups';
 import {
 	allowedHostOrigin,
-	forgetGroupHostInfo,
 	groupHostCheck,
 	groupHostInfo,
 	HOST_CHECK_WAIT_MS,
-	HOST_INFO_ORIGINS_KEPT,
-	newGroupUrl,
-	NotAGroupHost
+	newGroupUrl
 } from './host-api';
+
+/** How @atmo-dev/groups says a server is no group host this site asks. */
+const NOT_A_GROUP_HOST = { name: 'GroupsError', kind: 'not-a-group-host' };
 
 const HOST = 'https://host.example';
 
@@ -50,7 +51,7 @@ beforeEach(() => {
 	vi.resetAllMocks();
 	vi.useRealTimers();
 	mocks.isolated = false;
-	forgetGroupHostInfo();
+	forgetGroups();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example/' });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 });
@@ -99,17 +100,16 @@ describe('a group host, as it describes itself', () => {
 			documentNaming('did:web:pds.example', 'https://pds.example', '#atproto_pds')
 		]
 	])('refuses an ordinary server that names its own did:web, with %s', async (_why, doc) => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
 		described({ did: 'did:web:pds.example' });
 		if (doc) mocks.resolveDid.mockResolvedValue(doc);
 		else mocks.resolveDid.mockRejectedValue(new Error('not found'));
-		await expect(groupHostInfo('https://pds.example')).rejects.toBeInstanceOf(NotAGroupHost);
-		expect(mocks.resolveDid).toHaveBeenCalledWith('did:web:pds.example');
+		await expect(groupHostInfo('https://pds.example')).rejects.toMatchObject(NOT_A_GROUP_HOST);
+		expect(mocks.resolveDid.mock.calls[0][0]).toBe('did:web:pds.example');
 	});
 
 	it('throws for an answer with no DID', async () => {
 		described({ availableUserDomains: ['.groups.example'] });
-		await expect(groupHostInfo(HOST)).rejects.toThrow('names no DID');
+		await expect(groupHostInfo(HOST)).rejects.toMatchObject(NOT_A_GROUP_HOST);
 	});
 
 	it("takes a DID whose document names an #atgrp service at the host's own origin", async () => {
@@ -119,7 +119,7 @@ describe('a group host, as it describes itself', () => {
 			origin: 'https://other.example',
 			did: 'did:plc:host'
 		});
-		expect(mocks.resolveDid).toHaveBeenCalledWith('did:plc:host');
+		expect(mocks.resolveDid.mock.calls[0][0]).toBe('did:plc:host');
 	});
 
 	it('takes the service by its full id too', async () => {
@@ -147,14 +147,11 @@ describe('a group host, as it describes itself', () => {
 			documentNaming('did:plc:h', 'https://other.example', '#atproto_pds')
 		],
 		['a DID with no document', 'did:plc:h', null]
-	])('refuses, and says why, a host that names %s as its DID', async (_why, did, doc) => {
-		const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+	])('refuses a host that names %s as its DID', async (_why, did, doc) => {
 		described({ did });
 		if (doc) mocks.resolveDid.mockResolvedValue(doc);
 		else mocks.resolveDid.mockRejectedValue(new Error('not found'));
-		await expect(groupHostInfo('https://other.example')).rejects.toThrow(did);
-		await expect(groupHostInfo('https://other.example')).rejects.toBeInstanceOf(NotAGroupHost);
-		expect(String(logged.mock.calls[0]?.[0])).toContain(did);
+		await expect(groupHostInfo('https://other.example')).rejects.toMatchObject(NOT_A_GROUP_HOST);
 	});
 
 	it.each([
@@ -162,9 +159,8 @@ describe('a group host, as it describes itself', () => {
 		['a did:web at localhost', 'did:web:localhost'],
 		['a DID method other than plc or web', 'did:key:z6Mk']
 	])('refuses, with no lookup, a host that names %s', async (_why, did) => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
 		described({ did });
-		await expect(groupHostInfo('https://other.example')).rejects.toThrow(did);
+		await expect(groupHostInfo('https://other.example')).rejects.toMatchObject(NOT_A_GROUP_HOST);
 		expect(mocks.resolveDid).not.toHaveBeenCalled();
 	});
 
@@ -179,12 +175,9 @@ describe('a group host, as it describes itself', () => {
 	it('remembers a failure for a minute, so a host that is down costs one wait', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		mocks.networkFetch.mockImplementation(async () => new Response('down', { status: 502 }));
-		await expect(groupHostInfo(HOST)).rejects.toThrow(
-			'com.atproto.server.describeServer failed: 502'
-		);
-		await expect(groupHostInfo(HOST)).rejects.toThrow('502');
+		await expect(groupHostInfo(HOST)).rejects.toMatchObject({ status: 502 });
 		// Down, not a server that is no group host.
-		await expect(groupHostInfo(HOST)).rejects.not.toBeInstanceOf(NotAGroupHost);
+		await expect(groupHostInfo(HOST)).rejects.toMatchObject({ kind: 'unavailable' });
 		expect(mocks.networkFetch).toHaveBeenCalledOnce();
 		described({ did: 'did:web:host.example' });
 		vi.advanceTimersByTime(61_000);
@@ -202,50 +195,6 @@ describe('a group host, as it describes itself', () => {
 		vi.advanceTimersByTime(2 * 60_000);
 		await groupHostInfo(HOST);
 		expect(mocks.networkFetch).toHaveBeenCalledTimes(2);
-	});
-
-	it(`keeps at most ${HOST_INFO_ORIGINS_KEPT} hosts, dropping the oldest`, async () => {
-		mocks.networkFetch.mockImplementation(async (input) =>
-			Response.json({ did: `did:web:${new URL(String(input)).host}` })
-		);
-		mocks.resolveDid.mockImplementation(async (did: string) =>
-			documentNaming(did, `https://${did.slice('did:web:'.length)}`)
-		);
-		for (let i = 0; i <= HOST_INFO_ORIGINS_KEPT; i++) await groupHostInfo(`https://h${i}.example`);
-		expect(mocks.networkFetch).toHaveBeenCalledTimes(HOST_INFO_ORIGINS_KEPT + 1);
-		await groupHostInfo(`https://h${HOST_INFO_ORIGINS_KEPT}.example`);
-		expect(mocks.networkFetch).toHaveBeenCalledTimes(HOST_INFO_ORIGINS_KEPT + 1);
-		await groupHostInfo('https://h0.example');
-		expect(mocks.networkFetch).toHaveBeenCalledTimes(HOST_INFO_ORIGINS_KEPT + 2);
-	});
-
-	it('cuts off an answer over 1 MB, and takes nothing from it', async () => {
-		const big = JSON.stringify({ did: 'did:web:host.example', pad: 'x'.repeat(1_100_000) });
-		mocks.networkFetch.mockImplementation(
-			async () =>
-				new Response(
-					new ReadableStream({
-						start(controller) {
-							controller.enqueue(new TextEncoder().encode(big));
-							controller.close();
-						}
-					}),
-					{ headers: { 'content-type': 'application/json' } }
-				)
-		);
-		await expect(groupHostInfo(HOST)).rejects.toThrow('too large');
-	});
-
-	it('refuses an answer that says it is over 1 MB without reading it', async () => {
-		const cancel = vi.fn();
-		mocks.networkFetch.mockImplementation(
-			async () =>
-				new Response(new ReadableStream({ cancel }), {
-					headers: { 'content-length': '2000000' }
-				})
-		);
-		await expect(groupHostInfo(HOST)).rejects.toThrow('too large');
-		expect(cancel).toHaveBeenCalled();
 	});
 });
 
@@ -265,7 +214,7 @@ describe('which hosts are asked at all', () => {
 		['no address', 'not a url']
 	])('refuses %s, before any request', async (_why, address) => {
 		expect(allowedHostOrigin(address)).toBeNull();
-		await expect(groupHostInfo(address)).rejects.toBeInstanceOf(NotAGroupHost);
+		await expect(groupHostInfo(address)).rejects.toMatchObject(NOT_A_GROUP_HOST);
 		expect(mocks.networkFetch).not.toHaveBeenCalled();
 		expect(mocks.resolveDid).not.toHaveBeenCalled();
 	});
@@ -276,9 +225,11 @@ describe('which hosts are asked at all', () => {
 		expect(allowedHostOrigin(null)).toBeNull();
 	});
 
-	it('takes plain http only on an isolated network, as other servers are asked', () => {
+	it('takes plain http only for the host the site names, on an isolated network too', () => {
 		mocks.isolated = true;
-		expect(allowedHostOrigin('http://other.example')).toBe('http://other.example');
+		expect(allowedHostOrigin('http://other.example')).toBeNull();
+		Object.assign(env, { GROUP_HOST_URL: 'http://localhost:2584' });
+		expect(allowedHostOrigin('http://localhost:2584/')).toBe('http://localhost:2584');
 	});
 
 	it('takes the host the site names, as it is named, port and all', () => {
@@ -298,7 +249,7 @@ describe('which hosts are asked at all', () => {
 			'https://host.example'
 		]) {
 			expect(allowedHostOrigin(address), address).toBeNull();
-			await expect(groupHostInfo(address)).rejects.toThrow('blocked');
+			await expect(groupHostInfo(address)).rejects.toMatchObject(NOT_A_GROUP_HOST);
 		}
 		expect(allowedHostOrigin('https://good.example')).toBe('https://good.example');
 		expect(mocks.networkFetch).not.toHaveBeenCalled();
@@ -321,7 +272,6 @@ describe("the group host's page for making a group", () => {
 
 describe('a group host, checked for a page', () => {
 	it('is a host once it passed, and no host for an ordinary server', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.networkFetch.mockImplementation(async (input) =>
 			Response.json({ did: `did:web:${new URL(String(input)).host}` })
 		);
@@ -338,7 +288,7 @@ describe('a group host, checked for a page', () => {
 		vi.useFakeTimers();
 		mocks.networkFetch.mockImplementation(async () => new Response('down', { status: 502 }));
 		expect(await groupHostCheck(HOST)).toBe('unknown');
-		forgetGroupHostInfo();
+		forgetGroups();
 		let answer!: (r: Response) => void;
 		mocks.networkFetch.mockReturnValue(new Promise((resolve) => (answer = resolve)));
 		const check = groupHostCheck(HOST);
