@@ -7,6 +7,7 @@ import { env } from 'cloudflare:workers';
 import { getRequestEvent } from '$app/server';
 import type { Did, OAuthSession } from '@svelte-atproto/oauth/server';
 import { getAuth } from '#lib/atproto/server/oauth.js';
+import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
 import { groupsKV } from './kv';
@@ -193,10 +194,13 @@ export async function groupSession(
 	return restored?.session ?? null;
 }
 
-/** Sends as the group, with one log line per write, never the token. */
+/** Sends as the group, with one log line per write, never the token. Like any stored session used
+ *  on someone's behalf: a time limit on each request, and a redirect comes back as the 3xx it is,
+ *  so a host cannot send a read anywhere else. */
 export function groupHandle(session: OAuthSession, personDid: string): XrpcHandle {
+	const send = guardedSession(session);
 	return async (pathname, init) => {
-		const res = await session.handle(pathname, init);
+		const res = await send(pathname, init);
 		if ((init.method ?? 'GET').toUpperCase() !== 'GET') {
 			const nsid = pathname.replace(/^\/xrpc\//, '').split('?')[0];
 			console.info(`[groups] ${session.did} ${nsid} for ${personDid}: ${res.status}`);

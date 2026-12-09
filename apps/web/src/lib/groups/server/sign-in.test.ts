@@ -361,4 +361,18 @@ describe('groupHandle', () => {
 			`[groups] ${GROUP} com.atproto.repo.createRecord for ${ALICE}: 200`
 		);
 	});
+	it('does not follow a redirect, and gives each request a time limit', async () => {
+		const session = {
+			did: GROUP,
+			handle: vi.fn<(p: string, i: RequestInit) => Promise<Response>>(
+				async () => new Response(null, { status: 302 })
+			)
+		};
+		const handle = groupHandle(session as never, ALICE);
+		const res = await handle('/xrpc/org.atgrp.getGroup', { method: 'GET' });
+		expect(res.status).toBe(302);
+		const init = session.handle.mock.calls[0][1];
+		expect(init.redirect).toBe('manual');
+		expect(init.signal).toBeInstanceOf(AbortSignal);
+	});
 });
