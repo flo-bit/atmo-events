@@ -14,7 +14,8 @@ import {
 	getViewerRsvpFromContrail,
 	listConferenceTalksFromContrail,
 	withD1Retry,
-	RSVP_HYDRATE_LIMIT
+	RSVP_HYDRATE_LIMIT,
+	type HostProfile
 } from '#lib/contrail.js';
 import { getServerClient } from '#lib/contrail/index.js';
 import type { Client } from '@atcute/client';
@@ -23,8 +24,19 @@ import { eventDescriptionTexts, parseEventDescription } from '#lib/server/event-
 import { richTextToPlainText } from '@atmo-dev/kit/richtext';
 import { isConferenceEvent, getParentEventRef, parseEventUri } from '@atmo-dev/kit/events-data';
 import { conferenceTalksActor } from '#lib/legacy-conference.js';
+import { groupHostName } from '#lib/groups/server/known-group.js';
 
 type EventRecord = Awaited<ReturnType<typeof getEventRecordFromContrail>>;
+
+/** A group's host line: its name over its handle, which the kit shows otherwise. */
+function withGroupName(
+	host: HostProfile | null,
+	did: string,
+	groupName: string | null
+): HostProfile | null {
+	if (!groupName) return host;
+	return { ...(host ?? { did }), displayName: groupName };
+}
 
 /** Retry transient reads, but never serve stale content without checking current
  * moderation. A database outage must fail closed rather than resurrect a hide. */
@@ -92,6 +104,10 @@ export async function load({ params, locals, url }) {
 	// full list (two 200-row profile hydrations, seconds on large events) is
 	// fetched by `loadAttendees` only when someone opens a list.
 	const attendees = eventAttendeesFromRecord(fullEventRecord);
+
+	// A group hosting the event is shown by its name, as its own page shows it: it has no profile
+	// of the kind a person's name is read from.
+	const groupName = groupHostName(did);
 
 	// Secondary hydration is best-effort: the event already loaded, so a hiccup
 	// fetching rsvp/parent/talks/speakers must not take down (or 404) the page.
@@ -195,7 +211,7 @@ export async function load({ params, locals, url }) {
 		description,
 		actorDid: did,
 		rkey,
-		hostProfile: getHostProfile(did, fullEventRecord.profiles) ?? null,
+		hostProfile: withGroupName(getHostProfile(did, fullEventRecord.profiles), did, await groupName),
 		attendees,
 		viewerRsvpStatus: getRsvpStatus(viewerRsvpRecord?.value?.status),
 		viewerRsvpRkey: viewerRsvpRecord?.rkey ?? null,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ getRecord: vi.fn(), match: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getRecord: vi.fn(), match: vi.fn(), groupHostName: vi.fn() }));
+vi.mock('#lib/groups/server/known-group.js', () => ({ groupHostName: mocks.groupHostName }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail.js', () => ({
 	getEventRecordFromContrail: mocks.getRecord,
@@ -16,7 +17,7 @@ vi.mock('#lib/contrail.js', () => ({
 	eventAttendeesFromRecord: () => ({ going: [], interested: [], goingCount: 0, interestedCount: 0 })
 }));
 import { load } from './+page.server';
-import { flattenEventRecord } from '#lib/contrail.js';
+import { flattenEventRecord, getHostProfile } from '#lib/contrail.js';
 const event = {
 	params: { actor: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', rkey: 'event' },
 	locals: { did: null },
@@ -74,6 +75,19 @@ describe('event visibility fails closed', () => {
 		const data = await load(event);
 		expect(data.description).toBeNull();
 		expect(data.pageDescription).toBe('Event: Meetup');
+	});
+
+	it("names a group that hosts it by the group's name, and a person as before", async () => {
+		const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const uri = `at://${did}/community.lexicon.calendar.event/event`;
+		const host = { did, handle: 'wardens.groups.example' };
+		mocks.getRecord.mockResolvedValue({ uri });
+		vi.mocked(flattenEventRecord).mockReturnValue({ uri, did, name: 'Walk' } as never);
+		vi.mocked(getHostProfile).mockReturnValue(host);
+		mocks.groupHostName.mockResolvedValueOnce('Fell wardens');
+		expect((await load(event)).hostProfile).toEqual({ ...host, displayName: 'Fell wardens' });
+		mocks.groupHostName.mockResolvedValueOnce(null);
+		expect((await load(event)).hostProfile).toEqual(host);
 	});
 
 	it('does not resurrect a hidden/missing event from the legacy cache', async () => {

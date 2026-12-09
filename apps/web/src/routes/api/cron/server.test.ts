@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
 	refreshCitySnapshot: vi.fn(async () => {}),
 	refreshEventDuplicates: vi.fn(async () => {}),
 	ensureEventIndexes: vi.fn(async () => {}),
-	pruneOAuthSessions: vi.fn(async () => null)
+	pruneOAuthSessions: vi.fn(async () => null),
+	storeNextEvents: vi.fn(async () => {})
 }));
 vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
 vi.mock('#lib/contrail/index.js', () => ({ ensureInit: vi.fn(async () => mocks) }));
@@ -22,12 +23,15 @@ vi.mock('#lib/server/event-indexes.js', () => ({ ensureEventIndexes: mocks.ensur
 vi.mock('#lib/server/event-duplicates.js', () => ({
 	refreshEventDuplicates: mocks.refreshEventDuplicates
 }));
+vi.mock('#lib/groups/server/declared.js', () => ({
+	storeNextEvents: mocks.storeNextEvents
+}));
 import { env, waitUntil } from 'cloudflare:workers';
 import { POST } from './+server';
 const DB = {};
 const OAUTH_DB = {};
-function event(secret = 'secret') {
-	Object.assign(env, { DB, OAUTH_DB, CRON_SECRET: 'secret' });
+function event(secret = 'secret', groupHost = '') {
+	Object.assign(env, { DB, OAUTH_DB, CRON_SECRET: 'secret', GROUP_HOST_URL: groupHost });
 	return {
 		request: new Request('https://atmo.rsvp/api/cron', {
 			method: 'POST',
@@ -74,6 +78,16 @@ describe('scheduled ingestion', () => {
 			OAUTH_DB,
 			new Date('2026-12-02T03:17:59Z')
 		);
+	});
+	it("stores each group's next event every tick, only while groups are on", async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.storeNextEvents).not.toHaveBeenCalled();
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(mocks.storeNextEvents).toHaveBeenCalledExactlyOnceWith(DB, expect.any(String));
+		mocks.storeNextEvents.mockRejectedValueOnce(new Error('query failed'));
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(mocks.syncEventStarterPacks).toHaveBeenCalledTimes(3);
 	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

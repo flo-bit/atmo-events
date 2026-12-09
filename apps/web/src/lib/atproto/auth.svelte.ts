@@ -35,6 +35,7 @@ import {
 	blueskyPostingScope,
 	type LoginContext
 } from './settings';
+import { signInReturnTo } from '../groups/ask-access';
 
 export const user = {
 	get profile() {
@@ -67,14 +68,19 @@ function begin(handle: string | undefined, scope: string[], returnTo: string) {
 
 /** Starts it and, if the server rejects the request for its scopes at once, starts it one more
  *  time with the required permissions only. Never a third time. */
-async function start(handle: string | undefined, scope: string[], context: LoginContext) {
+async function start(
+	handle: string | undefined,
+	scope: string[],
+	context: LoginContext,
+	returnTo?: string
+) {
 	const attempt: LoginAttempt = {
 		...(handle === undefined ? {} : { handle }),
 		meetings: context.meetings === true,
 		optional: optionalPermissions(scope),
 		// The address bar's page, as the OAuth library takes it by default, but not as it is: it may
-		// still carry an earlier attempt's error.
-		returnTo: withoutAuthError(new URL(location.href)),
+		// still carry an earlier attempt's error. A group's "Sign in to join" names its own.
+		returnTo: returnTo ?? withoutAuthError(new URL(location.href)),
 		retried: false,
 		at: Date.now()
 	};
@@ -126,12 +132,17 @@ export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNot
 	return null;
 }
 
-export function login(handle: string, options?: LoginContext & { scopes?: readonly string[] }) {
+/** `did` is the account picked in the log-in, when it was picked rather than typed. */
+export async function login(
+	handle: string,
+	options?: LoginContext & { scopes?: readonly string[]; did?: string }
+) {
 	let normalized = handle.trim().replace(/^@/, '');
 	if (!normalized.startsWith('did:') && !normalized.includes('.') && normalized.length > 3) {
 		normalized += '.bsky.social';
 	}
-	return start(normalized, getLoginScopes(options?.scopes, options), options ?? {});
+	const returnTo = options?.groups ? await signInReturnTo(options.did ?? normalized) : undefined;
+	return start(normalized, getLoginScopes(options?.scopes, options), options ?? {}, returnTo);
 }
 
 /** Incrementally authorize this setting without dropping any prior request tokens. */
