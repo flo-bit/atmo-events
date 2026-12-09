@@ -12,6 +12,7 @@ const group = { did: GROUP, handle: 'knit.example', pds: HOST };
 const mocks = vi.hoisted(() => ({
 	enabled: { value: true },
 	resolveGroup: vi.fn(),
+	isDeclared: vi.fn(),
 	readCachedProfiles: vi.fn(),
 	readPublicPicture: vi.fn(),
 	storeCachedProfile: vi.fn()
@@ -22,6 +23,7 @@ vi.mock('#lib/groups/server/enabled.js', async (actual) => ({
 }));
 vi.mock('#lib/groups/server/group.js', () => ({
 	resolveGroup: mocks.resolveGroup,
+	isDeclared: mocks.isDeclared,
 	readCachedProfiles: mocks.readCachedProfiles,
 	readPublicPicture: mocks.readPublicPicture,
 	storeCachedProfile: mocks.storeCachedProfile
@@ -53,6 +55,7 @@ beforeEach(() => {
 	mocks.enabled.value = true;
 	mocks.resolveGroup.mockImplementation(async (actor: string) => (actor === GROUP ? group : null));
 	kept({ cid: CID, type: 'image/webp' });
+	mocks.isDeclared.mockResolvedValue(true);
 	mocks.readPublicPicture.mockResolvedValue(BYTES);
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
 	vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -113,6 +116,13 @@ describe('what is not served', () => {
 			}
 		],
 		[
+			'a group the index does not list as declared, as one moderation hid',
+			() => {
+				mocks.isDeclared.mockResolvedValue(false);
+				return get();
+			}
+		],
+		[
 			'groups turned off',
 			() => {
 				mocks.enabled.value = false;
@@ -128,6 +138,14 @@ describe('what is not served', () => {
 			'cache-control': 'no-store',
 			'x-content-type-options': 'nosniff'
 		});
+	});
+
+	it('is a 503, never cached, when the index cannot say whether it is declared', async () => {
+		mocks.isDeclared.mockRejectedValue(new Error('index down'));
+		const res = await get();
+		expect(res.status).toBe(503);
+		expect(res.headers.get('cache-control')).toBe('no-store');
+		expect(mocks.readPublicPicture).not.toHaveBeenCalled();
 	});
 
 	it('reads no blob for a CID that is not its about record’s', async () => {
