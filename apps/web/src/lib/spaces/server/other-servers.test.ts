@@ -102,11 +102,17 @@ describe('a stored session, guarded', () => {
 				serverMetadata: {}
 			} as never,
 			'did:plc:hosthosthosthosthosthost',
+			'did:plc:hosthosthosthosthosthost',
 			{
-				getSession: async (_did: string, refresh: unknown) => {
+				getSession: async (_sessionId: string, refresh: unknown) => {
 					if (refresh === true) token = 'fresh';
 					return {
-						tokenSet: { aud: 'https://pds.test', token_type: 'DPoP', access_token: token }
+						tokenSet: {
+							sub: 'did:plc:hosthosthosthosthosthost',
+							aud: 'https://pds.test',
+							token_type: 'DPoP',
+							access_token: token
+						}
 					};
 				},
 				deleteStored: async () => {}
@@ -420,9 +426,15 @@ describe('a guarded session over the OAuth network', () => {
 				serverMetadata: {}
 			} as never,
 			'did:plc:hosthosthosthosthosthost',
+			'did:plc:hosthosthosthosthosthost',
 			{
 				getSession: async () => ({
-					tokenSet: { aud: 'https://pds.stalled.test', token_type: 'DPoP', access_token: 't' }
+					tokenSet: {
+						sub: 'did:plc:hosthosthosthosthosthost',
+						aud: 'https://pds.stalled.test',
+						token_type: 'DPoP',
+						access_token: 't'
+					}
 				}),
 				deleteStored: async () => {}
 			} as never,

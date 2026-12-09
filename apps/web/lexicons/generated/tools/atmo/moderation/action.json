@@ -25,20 +25,6 @@
             "type": "string",
             "maxLength": 128
           },
-          "labels": {
-            "type": "array",
-            "minLength": 1,
-            "maxLength": 128,
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            }
-          },
-          "src": {
-            "type": "string",
-            "format": "did"
-          },
           "expiresAt": {
             "type": "string",
             "format": "datetime"

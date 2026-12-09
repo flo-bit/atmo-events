@@ -6,6 +6,25 @@ import * as CommunityLexiconLocationFsq from "../location/fsq.js";
 import * as CommunityLexiconLocationGeo from "../location/geo.js";
 import * as CommunityLexiconLocationHthree from "../location/hthree.js";
 
+const _aspectRatioSchema = /*#__PURE__*/ v.object(
+	{
+		"$type": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.literal("community.lexicon.calendar.event#aspectRatio")),
+		/**
+		 * @minimum 1
+		 */
+		"height": /*#__PURE__*/ v.constrain(
+			/*#__PURE__*/ v.integer(),
+			[/*#__PURE__*/ v.integerRange(1)]
+		),
+		/**
+		 * @minimum 1
+		 */
+		"width": /*#__PURE__*/ v.constrain(
+			/*#__PURE__*/ v.integer(),
+			[/*#__PURE__*/ v.integerRange(1)]
+		),
+	}
+);
 const _cancelledSchema = /*#__PURE__*/ v.literal("community.lexicon.calendar.event#cancelled");
 const _hybridSchema = /*#__PURE__*/ v.literal("community.lexicon.calendar.event#hybrid");
 const _inpersonSchema = /*#__PURE__*/ v.literal("community.lexicon.calendar.event#inperson");
@@ -37,6 +56,16 @@ const _mainSchema = /*#__PURE__*/ v.record(
 					CommunityLexiconLocationGeo.mainSchema,
 					CommunityLexiconLocationHthree.mainSchema
 				])))
+			},
+			/**
+			 * Images associated with the event, with roles indicating their intended use.
+			 * @maxLength 16
+			 */
+			get "media"() {
+				return /*#__PURE__*/ v.optional(/*#__PURE__*/ v.constrain(
+					/*#__PURE__*/ v.array(mediaSchema),
+					[/*#__PURE__*/ v.arrayLength(0, 16)]
+				))
 			},
 			/**
 			 * The attendance mode of the event.
@@ -71,6 +100,50 @@ const _mainSchema = /*#__PURE__*/ v.record(
 		}
 	)
 );
+const _mediaSchema = /*#__PURE__*/ v.object(
+	{
+		"$type": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.literal("community.lexicon.calendar.event#media")),
+		/**
+		 * Alternative text describing the image for accessibility. Optional but producers should provide meaningful alternative text.
+		 * @maxLength 20000
+		 * @maxGraphemes 2000
+		 */
+		"alt": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.constrain(
+			/*#__PURE__*/ v.string(),
+			[
+				/*#__PURE__*/ v.stringLength(0, 20000),
+				/*#__PURE__*/ v.stringGraphemes(0, 2000)
+			]
+		)),
+		/**
+		 * The image's width-to-height ratio. Producers should provide this when known.
+		 */
+		get "aspect_ratio"() {
+			return /*#__PURE__*/ v.optional(aspectRatioSchema)
+		},
+		/**
+		 * The image file.
+		 * @accept image/*
+		 * @maxSize 10000000
+		 */
+		"content": /*#__PURE__*/ v.constrain(
+			/*#__PURE__*/ v.blob(),
+			[
+				/*#__PURE__*/ v.blobSize(10000000),
+				/*#__PURE__*/ v.blobAccept(["image/*"])
+			]
+		),
+		/**
+		 * The intended use of the image. Suggested roles are thumbnail (a preview image, preferably square), flyer (a portrait promotional image), and header (a wide image displayed above the event). Other roles are allowed. Roles are display hints, not aspect ratio constraints; consumers should use aspect_ratio when available.
+		 * @minLength 1
+		 * @maxLength 128
+		 */
+		"role": /*#__PURE__*/ v.constrain(
+			/*#__PURE__*/ v.string<"flyer" | "header" | "thumbnail" | (string & {})>(),
+			[/*#__PURE__*/ v.stringLength(1, 128)]
+		),
+	}
+);
 const _modeSchema = /*#__PURE__*/ v.optional(
 	/*#__PURE__*/ v.string<"community.lexicon.calendar.event#hybrid" | "community.lexicon.calendar.event#inperson" | "community.lexicon.calendar.event#virtual" | (string & {})>(),
 	"community.lexicon.calendar.event#inperson"
@@ -94,10 +167,12 @@ const _uriSchema = /*#__PURE__*/ v.object(
 	}
 );
 const _virtualSchema = /*#__PURE__*/ v.literal("community.lexicon.calendar.event#virtual");
+type aspectRatio$schematype = typeof _aspectRatioSchema;
 type cancelled$schematype = typeof _cancelledSchema;
 type hybrid$schematype = typeof _hybridSchema;
 type inperson$schematype = typeof _inpersonSchema;
 type main$schematype = typeof _mainSchema;
+type media$schematype = typeof _mediaSchema;
 type mode$schematype = typeof _modeSchema;
 type planned$schematype = typeof _plannedSchema;
 type postponed$schematype = typeof _postponedSchema;
@@ -107,6 +182,8 @@ type status$schematype = typeof _statusSchema;
 type uri$schematype = typeof _uriSchema;
 type virtual$schematype = typeof _virtualSchema;
 
+export interface aspectRatioSchema extends aspectRatio$schematype {}
+
 export interface cancelledSchema extends cancelled$schematype {}
 
 export interface hybridSchema extends hybrid$schematype {}
@@ -114,6 +191,8 @@ export interface hybridSchema extends hybrid$schematype {}
 export interface inpersonSchema extends inperson$schematype {}
 
 export interface mainSchema extends main$schematype {}
+
+export interface mediaSchema extends media$schematype {}
 
 export interface modeSchema extends mode$schematype {}
 
@@ -130,10 +209,12 @@ export interface statusSchema extends status$schematype {}
 export interface uriSchema extends uri$schematype {}
 
 export interface virtualSchema extends virtual$schematype {}
+export const aspectRatioSchema = _aspectRatioSchema as aspectRatioSchema;
 export const cancelledSchema = _cancelledSchema as cancelledSchema;
 export const hybridSchema = _hybridSchema as hybridSchema;
 export const inpersonSchema = _inpersonSchema as inpersonSchema;
 export const mainSchema = _mainSchema as mainSchema;
+export const mediaSchema = _mediaSchema as mediaSchema;
 export const modeSchema = _modeSchema as modeSchema;
 export const plannedSchema = _plannedSchema as plannedSchema;
 export const postponedSchema = _postponedSchema as postponedSchema;
@@ -142,11 +223,15 @@ export const scheduledSchema = _scheduledSchema as scheduledSchema;
 export const statusSchema = _statusSchema as statusSchema;
 export const uriSchema = _uriSchema as uriSchema;
 export const virtualSchema = _virtualSchema as virtualSchema;
+
+export interface AspectRatio extends v.InferInput<typeof aspectRatioSchema> {}
 export type Cancelled = v.InferInput<typeof cancelledSchema>;
 export type Hybrid = v.InferInput<typeof hybridSchema>;
 export type Inperson = v.InferInput<typeof inpersonSchema>;
 
 export interface Main extends v.InferInput<typeof mainSchema> {}
+
+export interface Media extends v.InferInput<typeof mediaSchema> {}
 export type Mode = v.InferInput<typeof modeSchema>;
 export type Planned = v.InferInput<typeof plannedSchema>;
 export type Postponed = v.InferInput<typeof postponedSchema>;

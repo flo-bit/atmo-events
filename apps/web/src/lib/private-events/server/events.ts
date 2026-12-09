@@ -19,8 +19,11 @@ import {
 } from '#lib/spaces/server/space-read.js';
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
-import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace';
-import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
+import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace-data';
+import {
+	mainSchema as eventSchema,
+	mediaSchema
+} from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
 	eventSpace,
@@ -211,6 +214,20 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
 	await write(caller, 'com.atproto.space.deleteSpace', { space }, 'event not cancelled');
 }
 
+/** As many pictures as the event's lexicon takes. */
+const MAX_MEDIA = 16;
+
+/** A picture as the event's lexicon takes one: as stored, or else without its optional size and
+ *  alt text, which events saved before the lexicon checked them may carry in a shape it refuses.
+ *  Null when even that is refused. */
+function shownPicture<T extends Record<string, unknown>>(picture: T): T | null {
+	if (v.safeParse(mediaSchema, picture).ok) return picture;
+	const plain: Record<string, unknown> = { ...picture };
+	delete plain.aspect_ratio;
+	delete plain.alt;
+	return v.safeParse(mediaSchema, plain).ok ? (plain as T) : null;
+}
+
 /** As the event components take it: the record whole, its address beside it, and only the pictures
  *  atmo serves itself, which every page loads through its own route. No other image, since a page
  *  would load a poster or an "Event Image" link from wherever it points without a click. Null for
@@ -218,7 +235,11 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
  *  that breaks their guests' pages, and with no start, which every page needs. */
 export function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
 	const value = { ...record.value };
-	const pictures = Array.isArray(value.media) ? value.media.filter(isPicture) : [];
+	// A picture the lexicon refuses, or one too many, is left out rather than the event.
+	const pictures = (Array.isArray(value.media) ? value.media.filter(isPicture) : [])
+		.map(shownPicture)
+		.filter((picture) => picture !== null)
+		.slice(0, MAX_MEDIA);
 	delete value.media;
 	if (pictures.length > 0) value.media = pictures;
 	delete value.poster;

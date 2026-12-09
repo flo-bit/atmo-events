@@ -582,6 +582,17 @@ describe('readPrivateEventPage', () => {
 		expect(page?.event.media).toEqual([picture()]);
 	});
 
+	it('keeps an event saved before the lexicon checked its pictures, and its pictures', async () => {
+		const flat = { ...picture(), aspect_ratio: { width: 800, height: 0 } };
+		const many = Array.from({ length: 17 }, () => picture());
+		theSpaceHolds({}, { ...RECORD, media: [flat, ...many] } as typeof RECORD);
+		reader.writers.mockResolvedValue([]);
+		const page = await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
+		const plain: Record<string, unknown> = { ...flat };
+		delete plain.aspect_ratio;
+		expect(page?.event.media).toEqual([plain, ...many.slice(0, 15)]);
+	});
+
 	it('shows no media when none of it is well-formed', async () => {
 		theSpaceHolds({}, { ...RECORD, media: [{ image: 'x' }] } as typeof RECORD);
 		reader.writers.mockResolvedValue([]);

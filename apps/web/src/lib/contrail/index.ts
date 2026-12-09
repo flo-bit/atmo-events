@@ -43,7 +43,7 @@ function instance(db: D1Database) {
 export async function ensureInit(db: D1Database): Promise<Contrail> {
 	const state = instance(db);
 	if (!state.ready) {
-		const init = state.contrail.init(db, { deferModerationPolicyJob: true });
+		const init = state.contrail.init(db);
 		// contrail keeps this promise for its own entry points (ingest, backfill), which wait on
 		// it from other requests. Let it settle even when this request is over before it does.
 		waitUntil(init.catch(() => {}));
