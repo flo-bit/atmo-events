@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	resolveGroup: vi.fn(),
 	isDeclared: vi.fn(),
 	readCachedProfiles: vi.fn(),
+	readPublicMeta: vi.fn(),
 	readPublicPicture: vi.fn(),
 	storeCachedProfile: vi.fn()
 }));
@@ -25,6 +26,7 @@ vi.mock('#lib/groups/server/group.js', () => ({
 	resolveGroup: mocks.resolveGroup,
 	isDeclared: mocks.isDeclared,
 	readCachedProfiles: mocks.readCachedProfiles,
+	readPublicMeta: mocks.readPublicMeta,
 	readPublicPicture: mocks.readPublicPicture,
 	storeCachedProfile: mocks.storeCachedProfile
 }));
@@ -42,6 +44,12 @@ const kept = (avatar: { cid: string; type: string } | null) =>
 		])
 	);
 
+/** The group's about record, read as anyone now, names this picture. */
+const current = (avatar: { cid: string; type: string } | null) => ({
+	profile: { name: 'Knitters', description: null, ...(avatar ? { avatar } : {}) },
+	public: true
+});
+
 async function answer(res: Response) {
 	return {
 		status: res.status,
@@ -56,6 +64,7 @@ beforeEach(() => {
 	mocks.resolveGroup.mockImplementation(async (actor: string) => (actor === GROUP ? group : null));
 	kept({ cid: CID, type: 'image/webp' });
 	mocks.isDeclared.mockResolvedValue(true);
+	mocks.readPublicMeta.mockResolvedValue(current({ cid: CID, type: 'image/webp' }));
 	mocks.readPublicPicture.mockResolvedValue(BYTES);
 	mocks.storeCachedProfile.mockResolvedValue(undefined);
 	vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -151,6 +160,21 @@ describe('what is not served', () => {
 	it('reads no blob for a CID that is not its about record’s', async () => {
 		await get({ cid: OTHER });
 		expect(mocks.readPublicPicture).not.toHaveBeenCalled();
+	});
+
+	it('is a 404 for the picture a group replaced, and its kept copy names the new one', async () => {
+		const now = current({ cid: OTHER, type: 'image/png' });
+		mocks.readPublicMeta.mockResolvedValue(now);
+		expect((await get()).status).toBe(404);
+		expect(mocks.readPublicPicture).not.toHaveBeenCalled();
+		expect(mocks.storeCachedProfile).toHaveBeenCalledWith(group, now);
+	});
+
+	it('is a 404 once the group turned private, read before its picture, and its kept copy goes', async () => {
+		mocks.readPublicMeta.mockResolvedValue('closed');
+		expect((await get()).status).toBe(404);
+		expect(mocks.readPublicPicture).not.toHaveBeenCalled();
+		expect(mocks.storeCachedProfile).toHaveBeenCalledWith(group, { profile: null, public: false });
 	});
 
 	it('is a 404 once the group is private or deleted, and its kept copy goes', async () => {
