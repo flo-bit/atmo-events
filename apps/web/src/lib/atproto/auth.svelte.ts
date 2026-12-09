@@ -18,11 +18,10 @@ import {
 import {
 	arrival,
 	clearAttempt,
-	mayRetry,
+	nextRetry,
 	optionalPermissions,
 	rejectedForScope,
 	rememberAttempt,
-	requiredScopesFor,
 	takeAttempt,
 	withoutAuthError,
 	type LoginAttempt
@@ -66,8 +65,9 @@ function begin(handle: string | undefined, scope: string[], returnTo: string) {
 	return handle === undefined ? oauthSignup(options) : oauthLogin(handle, options);
 }
 
-/** Starts it and, if the server rejects the request for its scopes at once, starts it one more
- *  time with the required permissions only. Never a third time. */
+/** Starts it and, if the server rejects the request for its scopes at once, starts it again with
+ *  less (`nextRetry`): the required permissions only, then, for a group's sign-in, without the
+ *  group permissions. */
 async function start(
 	handle: string | undefined,
 	scope: string[],
@@ -88,12 +88,19 @@ async function start(
 	// Kept for the page they come back to: the server may only reject it there.
 	rememberAttempt(attempt);
 	try {
-		try {
-			await begin(handle, scope, attempt.returnTo);
-		} catch (error) {
-			if (!rejectedForScope(error) || !mayRetry(attempt)) throw error;
-			rememberAttempt({ ...attempt, retried: true });
-			await begin(handle, requiredScopesFor(context), attempt.returnTo);
+		let current = attempt;
+		let asked = scope;
+		for (;;) {
+			try {
+				await begin(handle, asked, attempt.returnTo);
+				return;
+			} catch (error) {
+				const next = rejectedForScope(error) ? nextRetry(current) : null;
+				if (!next) throw error;
+				current = next.attempt;
+				asked = next.scope;
+				rememberAttempt(current);
+			}
 		}
 	} catch (error) {
 		// Nothing is under way any more, so there is nothing for a later page to resume or report.
@@ -111,17 +118,19 @@ export interface LoginNotice {
 const SIGN_IN_FAILED: LoginNotice = { text: 'Could not sign in. Try again.', alert: true };
 
 /** Call once on arriving at a page. A sign-in that came back rejected for its scopes is started
- *  again with the required permissions only, once. Resolves to a line to show: that a sign-in
+ *  again with less (`nextRetry`). Resolves to a line to show: that a sign-in
  *  failed, or what someone now signed in could not be asked for. Else null. */
 export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNotice | null> {
 	const next = arrival(url, signedIn, takeAttempt());
 	if (next.kind === 'reduced') return { text: next.notice, alert: false };
 	if (next.kind === 'failed') return SIGN_IN_FAILED;
 	if (next.kind !== 'retry') return null;
-	const { attempt } = next;
-	rememberAttempt({ ...attempt, retried: true, at: Date.now() });
+	const retry = nextRetry(next.attempt);
+	if (!retry) return SIGN_IN_FAILED;
+	const { attempt } = retry;
+	rememberAttempt({ ...attempt, at: Date.now() });
 	try {
-		await begin(attempt.handle, requiredScopesFor(attempt), attempt.returnTo);
+		await begin(attempt.handle, retry.scope, attempt.returnTo);
 	} catch {
 		clearAttempt();
 		return SIGN_IN_FAILED;

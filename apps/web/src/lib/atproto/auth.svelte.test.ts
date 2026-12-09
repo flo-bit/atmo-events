@@ -342,6 +342,59 @@ describe("the sign-in a group's Sign in to join starts", () => {
 		});
 	});
 
+	/** Where a try comes back to, as the server sends it back after rejecting it for its scopes. */
+	const rejectedAt = (call: number) => {
+		const url = new URL(returnTo(call) ?? GROUP_PAGE, GROUP_PAGE);
+		url.searchParams.set('error', 'auth_failed');
+		url.searchParams.set('error_code', 'invalid_scope');
+		return url;
+	};
+	const scopes = () => mocks.login.mock.calls.map((call) => call[1].scope);
+
+	it('signs in without the group permissions when the server rejects them too, at once', async () => {
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		await login(ALICE, { groups: true });
+		expect(scopes()).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		// Back on the group's page, which says their server did not give atmo the group permissions.
+		expect(returnTo(1)).toBe(returnTo(0));
+		expect(backAs(ALICE)).toBe('refused');
+		expect(await resumeLogin(new URL(returnTo(1)!, GROUP_PAGE), true)).toBeNull();
+	});
+
+	it('drops the optional permissions first, then the group ones, and never tries a fourth time', async () => {
+		mocks.login.mockRejectedValue(invalidScope());
+		await expect(login(ALICE, { groups: true, scopes: [blueskyPostingScope] })).rejects.toThrow(
+			'Unable to start authorization'
+		);
+		expect(scopes()).toEqual([
+			[...requiredScopes, blueskyPostingScope, ...JOIN_SCOPES],
+			[...requiredScopes, ...JOIN_SCOPES],
+			requiredScopes
+		]);
+		expect(tab.size).toBe(0);
+	});
+
+	it('does the same from the page it comes back to, when rejected at their server', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(await resumeLogin(rejectedAt(1), false)).toBeNull();
+		expect(scopes().slice(1)).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		expect(returnTo(2)).toBe(returnTo(0));
+		// Rejected a third time: nothing more is started.
+		expect(await resumeLogin(rejectedAt(2), false)).toEqual(failed);
+		expect(mocks.login).toHaveBeenCalledTimes(3);
+	});
+
+	it('says only what optional permission is missing once signed in without the group ones', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		await resumeLogin(rejectedAt(0), false);
+		await resumeLogin(rejectedAt(1), false);
+		expect(await resumeLogin(new URL(returnTo(2)!, GROUP_PAGE), true)).toEqual({
+			text: 'Bluesky posts could not be requested.',
+			alert: false
+		});
+	});
+
 	it('comes back marked as the group trip does, so a server that dropped them is told so at once', async () => {
 		await login('alice.test', { groups: true });
 		expect(backAs(ALICE)).toBe('refused');
