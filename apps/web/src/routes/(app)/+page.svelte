@@ -54,10 +54,13 @@
 	{#if link}
 		{@const noteId = privateNoteId(event.uri)}
 		<div data-testid="your-private-event" {@attach describeLinkBy(noteId)}>
-			<EventCard {event} href={link.href} mediaUrl={pictureUrl(event.rkey)} />
-			<p id={noteId} class="text-base-600 dark:text-base-400 mt-1 text-xs">
-				<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />Private event
-			</p>
+			<EventCard {event} href={link.href} mediaUrl={pictureUrl(event.rkey)}>
+				{#snippet belowTitle()}
+					<span id={noteId}>
+						<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />Private event
+					</span>
+				{/snippet}
+			</EventCard>
 		</div>
 	{:else}
 		<EventCard {event} />
