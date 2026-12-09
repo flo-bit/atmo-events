@@ -838,6 +838,16 @@ describe('requireGroupWriter', () => {
 			body: { message: GROUP_UNCHECKED }
 		});
 	});
+
+	it('is a 503, and sends nothing, when the host the link was approved at cannot be read', async () => {
+		const session = linkedSession();
+		session.getTokenInfo.mockRejectedValue(new Error('D1 unavailable'));
+		mocks.groupSession.mockResolvedValue(session);
+		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+			status: 503,
+			body: { message: GROUP_UNCHECKED }
+		});
+	});
 });
 
 describe('requireStoredLink', () => {

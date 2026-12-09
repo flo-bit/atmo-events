@@ -645,7 +645,11 @@ export async function requireGroupWriter(
 	}
 	if (!session) error(404, GROUP_NOT_FOUND);
 	const group = await resolveGroup(groupDid);
-	if (!group || (await linkStillAtHost(session, group)) === false) error(404, GROUP_NOT_FOUND);
+	if (!group) error(404, GROUP_NOT_FOUND);
+	const stillAtHost = await linkStillAtHost(session, group);
+	if (stillAtHost === false) error(404, GROUP_NOT_FOUND);
+	// A write goes out only once the host is known to be the one the link was approved at.
+	if (stillAtHost === null) error(503, GROUP_UNCHECKED);
 	return { did: groupDid, handle: groupHandle(session, callerDid) };
 }
 
