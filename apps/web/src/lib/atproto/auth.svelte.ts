@@ -125,17 +125,26 @@ export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNot
 	if (next.kind === 'reduced') return { text: next.notice, alert: false };
 	if (next.kind === 'failed') return SIGN_IN_FAILED;
 	if (next.kind !== 'retry') return null;
-	const retry = nextRetry(next.attempt);
-	if (!retry) return SIGN_IN_FAILED;
-	const { attempt } = retry;
-	rememberAttempt({ ...attempt, at: Date.now() });
-	try {
-		await begin(attempt.handle, retry.scope, attempt.returnTo);
-	} catch {
-		clearAttempt();
-		return SIGN_IN_FAILED;
+	// As `start` does: a retry its server rejects at once for its scopes goes on to the next.
+	let current = next.attempt;
+	for (;;) {
+		const retry = nextRetry(current);
+		if (!retry) {
+			clearAttempt();
+			return SIGN_IN_FAILED;
+		}
+		current = { ...retry.attempt, at: Date.now() };
+		rememberAttempt(current);
+		try {
+			await begin(current.handle, retry.scope, current.returnTo);
+			return null;
+		} catch (error) {
+			if (!rejectedForScope(error)) {
+				clearAttempt();
+				return SIGN_IN_FAILED;
+			}
+		}
 	}
-	return null;
 }
 
 /** `did` is the account picked in the log-in, when it was picked rather than typed. */

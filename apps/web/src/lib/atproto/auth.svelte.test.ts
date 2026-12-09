@@ -385,6 +385,14 @@ describe("the sign-in a group's Sign in to join starts", () => {
 		expect(mocks.login).toHaveBeenCalledTimes(3);
 	});
 
+	it('goes on to the last try when a retry from the page is rejected at once too', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(scopes().slice(1)).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		expect(returnTo(2)).toBe(returnTo(0));
+	});
+
 	it('says only what optional permission is missing once signed in without the group ones', async () => {
 		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
 		await resumeLogin(rejectedAt(0), false);
