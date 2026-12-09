@@ -71,11 +71,14 @@ describe('the group client', () => {
 });
 
 describe('which approvals are kept', () => {
-	it('keeps one that can post, approved by the person signed in here or at a host that names no one', () => {
+	it('keeps one that can post, approved by the person signed in here', () => {
 		expect(keepsApproval(approval(GRANTED, { member: ALICE }))).toBe(true);
-		expect(keepsApproval(approval(GRANTED))).toBe(true);
+	});
+
+	it('keeps none from a host that names no one as approving', () => {
+		expect(keepsApproval(approval(GRANTED))).toEqual({ reject: 'no-member' });
 		// Not a DID the host could mean: it names no one.
-		expect(keepsApproval(approval(GRANTED, { member: 7 }))).toBe(true);
+		expect(keepsApproval(approval(GRANTED, { member: 7 }))).toEqual({ reject: 'no-member' });
 	});
 
 	it('keeps none the host says another member approved, whatever it grants', () => {

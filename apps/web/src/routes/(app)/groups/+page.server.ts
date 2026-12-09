@@ -23,6 +23,8 @@ const LINK_NOTICES = {
 	expired:
 		'That took too long, or came back to a different browser than the one you started in, so nothing changed. Try again.',
 	'other-account': 'That approval was made by a different account, so nothing changed. Try again.',
+	'no-approver':
+		"That group host didn't say who approved, so atmo can't use the approval. Nothing changed.",
 	'signed-out':
 		'You were signed out before that finished, so nothing changed. Sign in and try again.',
 	'other-group':

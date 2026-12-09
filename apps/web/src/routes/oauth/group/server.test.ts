@@ -367,6 +367,19 @@ describe('the callback', () => {
 		});
 	});
 
+	it('says on the list when the host did not say who approved, even to one holding a link', async () => {
+		mocks.finishGroupLink.mockResolvedValue({
+			ok: false,
+			groupDid: GROUP,
+			cause: 'no-approver',
+			reason: 'x'
+		});
+		mocks.hasGroupSession.mockResolvedValue(true);
+		await expect(GET(callback(ALICE))).rejects.toMatchObject({
+			location: '/groups?link=no-approver'
+		});
+	});
+
 	it("goes back to the group's page on a refusal to someone whose link it was approving again", async () => {
 		mocks.finishGroupLink.mockResolvedValue({ ok: false, groupDid: GROUP, reason: 'denied' });
 		mocks.hasGroupSession.mockResolvedValue(true);

@@ -89,8 +89,9 @@ export type GroupLinkResult =
 			 *  browser than the one it was started in. `unreachable`: the group host gave no answer, or
 			 *  the link could not be stored. `other-account`: someone else than the one who started it
 			 *  finished it, or the host names another member than them as the one who approved it.
-			 *  `signed-out`: nobody was signed in to finish it. Otherwise the host turned it down. */
-			cause?: 'expired' | 'unreachable' | 'other-account' | 'signed-out';
+			 *  `no-approver`: the host did not say who approved it. `signed-out`: nobody was signed
+			 *  in to finish it. Otherwise the host turned it down. */
+			cause?: 'expired' | 'unreachable' | 'other-account' | 'no-approver' | 'signed-out';
 			reason: string;
 	  };
 
@@ -147,6 +148,9 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 			const rejection = result.rejection as LinkRejection | undefined;
 			if (rejection === 'other-member') {
 				return refused('approved at the host by another member', { cause: 'other-account' });
+			}
+			if (rejection === 'no-member') {
+				return refused('the host did not say which member approved', { cause: 'no-approver' });
 			}
 			if (rejection === 'cannot-post' && groupDid && result.owner) {
 				await approvedAfresh(groupDid, result.owner);

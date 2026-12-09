@@ -133,6 +133,9 @@ describe('the groups list', () => {
 		expect((await load(request('?link=expired'))).notice).toBe(
 			'That took too long, or came back to a different browser than the one you started in, so nothing changed. Try again.'
 		);
+		expect((await load(request('?link=no-approver'))).notice).toBe(
+			"That group host didn't say who approved, so atmo can't use the approval. Nothing changed."
+		);
 		expect((await load(request('?link=other-account'))).notice).toBe(
 			'That approval was made by a different account, so nothing changed. Try again.'
 		);

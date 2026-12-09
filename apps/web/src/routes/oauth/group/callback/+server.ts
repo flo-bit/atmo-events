@@ -19,6 +19,7 @@ export async function GET({ url, locals }) {
 		// Finished, or approved at the host, as someone else than who started it, whatever link they
 		// hold: the list says so.
 		if (result.cause === 'other-account') redirect(303, '/groups?link=other-account');
+		if (result.cause === 'no-approver') redirect(303, '/groups?link=no-approver');
 		const unreachable = result.cause === 'unreachable';
 		// Back to the group's page when it opens for them: they hold a link to it, which the page
 		// shows as it was, or they asked there to post and the group is declared, so its page is

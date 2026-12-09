@@ -227,6 +227,23 @@ describe('finishGroupLink', () => {
 		expect(mocks.delegated.has).not.toHaveBeenCalled();
 	});
 
+	it('reports an approval from a host that names no member as having no approver', async () => {
+		mocks.delegated.finish.mockResolvedValue({
+			ok: false,
+			reason: 'rejected',
+			rejection: 'no-member',
+			account: GROUP,
+			owner: ALICE,
+			state: { then: 'post' }
+		});
+		expect(await finishGroupLink(params())).toMatchObject({
+			ok: false,
+			groupDid: GROUP,
+			cause: 'no-approver'
+		});
+		expect(mocks.delegated.has).not.toHaveBeenCalled();
+	});
+
 	describe('an approval that cannot post, which the library revoked and did not store', () => {
 		beforeEach(() => {
 			mocks.delegated.finish.mockResolvedValue({

@@ -41,9 +41,9 @@ export const GROUP_SESSION_SCOPES = [
 export const GROUP_SESSION_SCOPE = GROUP_SESSION_SCOPES.join(' ');
 
 /** Why a new approval was not kept. `other-member`: the host names another member than the person
- *  signed in here as the one who approved. `cannot-post`: it does not let atmo post events as the
- *  group. */
-export type LinkRejection = 'other-member' | 'cannot-post';
+ *  signed in here as the one who approved. `no-member`: the host names no one. `cannot-post`: it
+ *  does not let atmo post events as the group. */
+export type LinkRejection = 'other-member' | 'no-member' | 'cannot-post';
 
 /** Whether a new approval is kept, before anything is stored. One that is not is revoked by the
  *  library, and a link the person already holds to the group stays as it was.
@@ -51,14 +51,13 @@ export type LinkRejection = 'other-member' | 'cannot-post';
  *  - bluesky-social/group-host adds `member`, the DID of the member who approved, to its token
  *    answer. Approved as another member than the person signed in here, the link would let this
  *    account post for the group with that member's role. A host that names no member can't be
- *    held to this.
+ *    held to this, so its approvals are not kept.
  *  - A link that can't post is of no use, and would stay approved for less once an admin lets the
  *    person's role post: they approve afresh instead. */
 export function keepsApproval({ owner, scope, tokenResponse }: DelegatedGrant): DelegatedDecision {
 	const member = tokenResponse.member;
-	if (typeof member === 'string' && member !== owner) {
-		return { reject: 'other-member' satisfies LinkRejection };
-	}
+	if (typeof member !== 'string') return { reject: 'no-member' satisfies LinkRejection };
+	if (member !== owner) return { reject: 'other-member' satisfies LinkRejection };
 	if (!groupAbilities(scope.join(' ')).post) {
 		return { reject: 'cannot-post' satisfies LinkRejection };
 	}
