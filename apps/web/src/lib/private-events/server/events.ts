@@ -19,7 +19,7 @@ import {
 } from '#lib/spaces/server/space-read.js';
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
-import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace';
+import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace-data';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
