@@ -215,7 +215,7 @@ describe('the note of a link dropped for the role, once shown', () => {
 	const OTHER = 'did:plc:other';
 	const BOB = 'did:plc:bob';
 	beforeEach(async () => {
-		Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_SESSIONS: memoryKV() });
+		Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_STATES: memoryKV() });
 		for (const [group, person] of [
 			[GROUP, ALICE],
 			[OTHER, ALICE],

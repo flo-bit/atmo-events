@@ -45,7 +45,7 @@ let kv: MemoryKV;
 beforeEach(() => {
 	vi.restoreAllMocks();
 	kv = memoryKV();
-	Object.assign(env, { OAUTH_SESSIONS: kv });
+	Object.assign(env, { OAUTH_STATES: kv });
 	cookies.clear();
 });
 

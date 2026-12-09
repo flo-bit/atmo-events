@@ -78,7 +78,6 @@ const postingSession = () => ({
 });
 
 let sessions: MemoryKV;
-let states: MemoryKV;
 
 /** Each test has its own KV, so the clients it builds are its own; the last is the newest. */
 function latest() {
@@ -160,18 +159,16 @@ beforeEach(() => {
 	mocks.callback.mockReset();
 	mocks.revoke.mockReset();
 	sessions = memoryKV();
-	states = memoryKV();
 	Object.assign(env, {
 		OAUTH_PUBLIC_URL: 'https://atmo.example',
 		CLIENT_ASSERTION_KEY: JSON.stringify({ kty: 'EC', kid: 'k' }),
-		OAUTH_SESSIONS: sessions,
-		OAUTH_STATES: states,
+		OAUTH_STATES: sessions,
 		GROUP_HOST_URL: 'https://host.example'
 	});
 });
 
 describe('availability', () => {
-	it.each(['OAUTH_PUBLIC_URL', 'CLIENT_ASSERTION_KEY', 'OAUTH_SESSIONS', 'GROUP_HOST_URL'])(
+	it.each(['OAUTH_PUBLIC_URL', 'CLIENT_ASSERTION_KEY', 'OAUTH_STATES', 'GROUP_HOST_URL'])(
 		'is off without %s',
 		(name) => {
 			Reflect.deleteProperty(env, name);
@@ -234,14 +231,13 @@ describe('the group client', () => {
 		}
 	});
 
-	it('keeps sign-in state under its prefix in OAUTH_SESSIONS, never in the library store', async () => {
+	it("keeps sign-in state under its own prefix, apart from the library's keys", async () => {
 		await startGroupLink(GROUP, ALICE);
 		const { options } = latest();
 
 		await options.stores.states.set('s1', { issuer: 'x' } as unknown as StoredState);
 		expect(sessions.keys()).toEqual(['group:state:s1']);
 		expect(sessions.ttlOf('group:state:s1')).toBe(600);
-		expect(states.keys()).toEqual([]);
 	});
 
 	it("files each person's sessions under that person", async () => {

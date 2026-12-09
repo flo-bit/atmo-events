@@ -111,7 +111,7 @@ describe("a person's own membership", () => {
 		kv.delete = async () => {
 			throw new Error('KV unavailable');
 		};
-		Object.assign(env, { OAUTH_SESSIONS: kv });
+		Object.assign(env, { OAUTH_STATES: kv });
 		const cookies = new Map<string, string>();
 		mocks.getRequestEvent.mockReturnValue({
 			locals: { did: ALICE, session: {} },

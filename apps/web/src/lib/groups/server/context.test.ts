@@ -112,7 +112,7 @@ let sessions: MemoryKV;
 beforeEach(() => {
 	vi.resetAllMocks();
 	sessions = memoryKV();
-	Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_SESSIONS: sessions });
+	Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_STATES: sessions });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.resolveGroup.mockResolvedValue(resolved);
 	mocks.readCachedProfiles.mockResolvedValue(new Map());

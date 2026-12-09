@@ -2,6 +2,7 @@
 // host, findable by its declaration in the index, and described by its meta space, read here
 // through a link, with a person's own access, or, for a public group, as anyone. A copy of its
 // profile is cached for visitors, in a table of its own.
+import { groupsKV } from './kv';
 import { env, waitUntil } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
@@ -173,10 +174,9 @@ let heldForgotten = 0;
 export async function heldAtGroupHost(): Promise<string[] | null> {
 	const origin = groupHostOrigin();
 	if (!origin) return null;
-	const cached = await env.OAUTH_SESSIONS?.get<{ origin: string; dids?: string[] }>(
-		HELD_KEY,
-		'json'
-	).catch(() => null);
+	const cached = await groupsKV()
+		?.get<{ origin: string; dids?: string[] }>(HELD_KEY, 'json')
+		.catch(() => null);
 	if (cached?.origin === origin) return cached.dids ?? null;
 	if (!heldReading) {
 		heldReading = readHeld(origin).finally(() => {
@@ -196,9 +196,11 @@ export async function forgetHeldAtGroupHost(): Promise<void> {
 	heldForgotten++;
 	heldReading = null;
 	listed.clear();
-	await env.OAUTH_SESSIONS?.delete(HELD_KEY).catch((e) => {
-		console.warn('[groups] what the group host holds could not be forgotten:', e);
-	});
+	await groupsKV()
+		?.delete(HELD_KEY)
+		.catch((e) => {
+			console.warn('[groups] what the group host holds could not be forgotten:', e);
+		});
 }
 
 /** Stops before the next page once `signal` aborts. */
@@ -231,7 +233,7 @@ async function listHeld(origin: string, signal: AbortSignal): Promise<string[]> 
 }
 
 async function readHeld(origin: string): Promise<string[] | null> {
-	const kv = env.OAUTH_SESSIONS;
+	const kv = groupsKV();
 	const forgotten = heldForgotten;
 	const current = () => forgotten === heldForgotten;
 	let timer: ReturnType<typeof setTimeout> | undefined;

@@ -19,13 +19,12 @@ import {
 } from '@atcute/oauth-node-client';
 import type { Did } from '@atcute/lexicons';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
-import { oauthRequestLock } from '#lib/atproto/server/oauth.js';
 import { oauthOrigin } from '#lib/atproto/server/origin.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { groupAbilities, GROUP_CALENDAR_SET_SCOPE, GROUP_META_READ_SCOPE } from '../scopes';
 import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
-import { listKeys, prefixedKV } from './kv';
+import { groupsKV, listKeys, prefixedKV } from './kv';
 import { clearRoleDropNote } from './role-note';
 import type { XrpcHandle } from './xrpc';
 import webManifest from '../../../../static/site.webmanifest?raw';
@@ -64,18 +63,34 @@ export const GROUP_SESSION_SCOPE = [
 	scope.blob({ accept: ['image/*'] })
 ].join(' ');
 
+const pending = new Map<string, Promise<unknown>>();
+
+/** One refresh at a time per session in this process, as the sign-in library's default lock does.
+ *  Not a lock across Workers. */
+async function oauthRequestLock<T>(name: string, operation: () => T | PromiseLike<T>): Promise<T> {
+	const previous = pending.get(name);
+	const current = (async () => {
+		if (previous) await previous.catch(() => {});
+		return operation();
+	})();
+	pending.set(name, current);
+	try {
+		return await current;
+	} finally {
+		if (pending.get(name) === current) pending.delete(name);
+	}
+}
+
 /** A loopback client cannot have a second client_id. One client serves every group host: it finds
  *  each group's host from the group's DID. */
 export function groupSignInAvailable(): boolean {
-	return Boolean(
-		env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && env.OAUTH_SESSIONS && groupsEnabled()
-	);
+	return Boolean(env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && groupsKV() && groupsEnabled());
 }
 
 // A DID holds no `/`.
 const personPrefix = (personDid: string) => `${SESSION_PREFIX}${personDid}/`;
 const sessionStore = (personDid: string) =>
-	prefixedKV<Did, StoredSession>(env.OAUTH_SESSIONS, personPrefix(personDid), {
+	prefixedKV<Did, StoredSession>(groupsKV(), personPrefix(personDid), {
 		ttl: SESSION_TTL_SECONDS
 	});
 
@@ -85,7 +100,7 @@ const clients = new WeakMap<KVNamespace, Map<string, OAuthClient>>();
 
 /** `personDid` null is the client that serves the metadata, which holds no session. */
 function clientFor(personDid: string | null): OAuthClient {
-	const kv = env.OAUTH_SESSIONS;
+	const kv = groupsKV();
 	let byPerson = clients.get(kv);
 	if (!byPerson) clients.set(kv, (byPerson = new Map()));
 	const key = personDid ?? '';
@@ -123,7 +138,7 @@ function buildClient(
 		fetch: watch ? watch(network.fetch as typeof fetch) : (network.fetch as typeof fetch),
 		stores: {
 			sessions,
-			states: prefixedKV<string, StoredState>(env.OAUTH_SESSIONS, STATE_PREFIX, {
+			states: prefixedKV<string, StoredState>(groupsKV(), STATE_PREFIX, {
 				ttl: STATE_TTL_SECONDS
 			})
 		},
@@ -284,7 +299,7 @@ export async function finishGroupLink(
 	signedInDid: string | null
 ): Promise<GroupLinkResult> {
 	const stateId = params.get('state');
-	const states = prefixedKV<string, StoredState>(env.OAUTH_SESSIONS, STATE_PREFIX);
+	const states = prefixedKV<string, StoredState>(groupsKV(), STATE_PREFIX);
 	const stored = stateId ? await states.get(stateId) : undefined;
 	const link = linkState(stored?.userState);
 	if (!stateId || !link) {
@@ -407,8 +422,8 @@ export async function finishGroupLink(
 }
 
 export async function hasGroupSession(groupDid: string, personDid: string): Promise<boolean> {
-	if (!env.OAUTH_SESSIONS) return false;
-	return (await env.OAUTH_SESSIONS.get(personPrefix(personDid) + groupDid, 'text')) !== null;
+	if (!groupsKV()) return false;
+	return (await groupsKV().get(personPrefix(personDid) + groupDid, 'text')) !== null;
 }
 
 /** The person's session as the group, or null when they have not linked it. Not refreshed
@@ -436,7 +451,7 @@ export function groupHandle(session: OAuthSession, personDid: string): XrpcHandl
 /** The groups the person has linked, by DID, from this site's own record of their links. */
 export async function linkedGroups(personDid: string): Promise<string[]> {
 	if (!groupSignInAvailable()) return [];
-	return (await listKeys(env.OAUTH_SESSIONS, personPrefix(personDid))).filter((did) =>
+	return (await listKeys(groupsKV(), personPrefix(personDid))).filter((did) =>
 		did.startsWith('did:')
 	);
 }
@@ -448,6 +463,6 @@ export async function unlinkGroup(groupDid: string, personDid: string): Promise<
 	} catch (e) {
 		console.warn(`[groups] revoking ${personDid}'s session for ${groupDid} failed:`, e);
 	} finally {
-		await env.OAUTH_SESSIONS.delete(personPrefix(personDid) + groupDid);
+		await groupsKV().delete(personPrefix(personDid) + groupDid);
 	}
 }

@@ -623,7 +623,7 @@ describe("the accounts this site's group host holds", () => {
 	beforeEach(async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		kv = memoryKV();
-		Object.assign(env, { OAUTH_SESSIONS: kv });
+		Object.assign(env, { OAUTH_STATES: kv });
 		await forgetHeldAtGroupHost();
 		hostHolds([[GROUP, true]]);
 	});
@@ -756,7 +756,7 @@ describe('the limits a deployment may set on the groups list', () => {
 	beforeEach(async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		kv = memoryKV();
-		Object.assign(env, { OAUTH_SESSIONS: kv });
+		Object.assign(env, { OAUTH_STATES: kv });
 		for (const name of SETTINGS) Reflect.deleteProperty(env, name);
 		await forgetHeldAtGroupHost();
 		mocks.ensureInit.mockResolvedValue(undefined);

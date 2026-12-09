@@ -8,13 +8,12 @@
 // the page, while they are not a member, finds it gone at the host, or for 90 days, so a
 // membership they come by in another way meanwhile, by an invite say, is confirmed by it too.
 // Deleted when they leave.
-import { env } from 'cloudflare:workers';
 import { getRequestEvent } from '$app/server';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { SpaceReader } from '#lib/spaces/server/space-read.js';
 import { GROUP_CONFIRMATION_COLLECTION, GROUP_CONFIRMATION_RKEY, membersSpaceUri } from '../ids';
 import { holdsConfirmationGrant } from '../scopes';
-import { listKeys } from './kv';
+import { groupsKV, listKeys } from './kv';
 import { errorKind, xrpc, XrpcError } from './xrpc';
 
 /** A create, so an existing confirmation keeps its date and nothing need be read first. `skipped`
@@ -110,7 +109,7 @@ const cancelledHere = (key: string) => getRequestEvent().cookies.get(CANCELLED_C
 export async function rememberJoinRequest(personDid: string, groupDid: string): Promise<void> {
 	const key = requestedKey(personDid, groupDid);
 	if (cancelledHere(key)) getRequestEvent().cookies.delete(CANCELLED_COOKIE, { path: '/' });
-	await env.OAUTH_SESSIONS?.put(key, '1', { expirationTtl: REQUESTED_TTL_SECONDS });
+	await groupsKV()?.put(key, '1', { expirationTtl: REQUESTED_TTL_SECONDS });
 }
 
 /** False when it could not be read, or was cancelled in this browser: then the page offers
@@ -118,13 +117,15 @@ export async function rememberJoinRequest(personDid: string, groupDid: string): 
 export async function joinRequested(personDid: string, groupDid: string): Promise<boolean> {
 	const key = requestedKey(personDid, groupDid);
 	if (cancelledHere(key)) return false;
-	const kept = await env.OAUTH_SESSIONS?.get(key, 'text').catch(() => null);
+	const kept = await groupsKV()
+		?.get(key, 'text')
+		.catch(() => null);
 	return kept !== null && kept !== undefined;
 }
 
 /** The groups the person has a request to join noted here for, by DID. */
 export async function requestedGroups(personDid: string): Promise<string[]> {
-	const kv = env.OAUTH_SESSIONS;
+	const kv = groupsKV();
 	if (!kv) return [];
 	return (await listKeys(kv, `${REQUESTED_PREFIX}${personDid}/`)).filter((did) =>
 		did.startsWith('did:')
@@ -134,7 +135,7 @@ export async function requestedGroups(personDid: string): Promise<string[]> {
 /** Whether it was forgotten. */
 export async function forgetJoinRequest(personDid: string, groupDid: string): Promise<boolean> {
 	try {
-		await env.OAUTH_SESSIONS?.delete(requestedKey(personDid, groupDid));
+		await groupsKV()?.delete(requestedKey(personDid, groupDid));
 		return true;
 	} catch (e) {
 		console.warn(`[groups] ${personDid}'s request to ${groupDid} was not forgotten:`, e);

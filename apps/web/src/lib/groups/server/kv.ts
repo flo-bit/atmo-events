@@ -1,7 +1,14 @@
 import type { Store } from '@atcute/oauth-node-client';
+import { env } from 'cloudflare:workers';
+
+/** Where group code keeps its notes and short-lived caches (a join asked for, a link dropped for a
+ *  role, which groups a host holds), each under a `group:` prefix and with a time to live. Nothing
+ *  here is a record of its own: the group host and each person's server hold those. It is the
+ *  namespace the sign-in library keeps callback state in, so groups need no binding of their own. */
+export const groupsKV = (): KVNamespace => env.OAUTH_STATES;
 
 /** A KV store whose keys all start with `prefix`, so group sessions and their sign-in
- *  state share `OAUTH_SESSIONS` with the library's sessions without meeting them. */
+ *  state share a namespace with the library's own keys without meeting them. */
 export function prefixedKV<K extends string, V>(
 	kv: KVNamespace,
 	prefix: string,

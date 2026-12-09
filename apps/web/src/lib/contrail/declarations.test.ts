@@ -643,7 +643,7 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		}
 		const kv = memoryKV();
 		await kv.put('groups:held-at-host', JSON.stringify({ origin: HOME, dids: held }));
-		Object.assign(env, { GROUP_HOST_URL: `${HOME}/`, OAUTH_SESSIONS: kv });
+		Object.assign(env, { GROUP_HOST_URL: `${HOME}/`, OAUTH_STATES: kv });
 		try {
 			const first = await listDeclared(db, { server: HOME });
 			expect(dids(first)).toEqual(held.slice(0, DECLARED_PAGE));
@@ -652,7 +652,7 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			expect(second.cursor).toBeUndefined();
 		} finally {
 			Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-			Reflect.deleteProperty(env, 'OAUTH_SESSIONS');
+			Reflect.deleteProperty(env, 'OAUTH_STATES');
 		}
 	});
 
