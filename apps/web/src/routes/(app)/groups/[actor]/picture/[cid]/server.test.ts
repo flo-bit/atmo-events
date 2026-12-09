@@ -115,8 +115,8 @@ describe('what is not served', () => {
 			'a host that refuses this site',
 			() => {
 				mocks.readPublicPicture.mockRejectedValue(
-					new GroupsError('reauthorize', 'refused', {
-						reason: 'no-permission',
+					new GroupsError('refused', 'refused', {
+						reason: 'app-not-authorized',
 						status: 400,
 						error: 'AppNotAuthorized'
 					})

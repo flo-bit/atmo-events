@@ -93,12 +93,21 @@ describe('whether the person is a member', () => {
 describe('telling refusals apart', () => {
 	const error = (...args: ConstructorParameters<typeof GroupsError>) => new GroupsError(...args);
 
-	it('reads a missing permission, or an app the space does not take, as one to ask again for', () => {
-		for (const name of ['ScopeMissingError', 'ScopeMissing', 'AppNotAuthorized']) {
+	it('reads a missing permission as one to ask again for', () => {
+		for (const name of ['ScopeMissingError', 'ScopeMissing']) {
 			const refused = error('reauthorize', 'x', { reason: 'no-permission', error: name });
 			expect(isPermissionRefusal(refused)).toBe(true);
 			expect(isAmbiguousDenial(refused)).toBe(false);
 		}
+	});
+
+	it('does not read an app the space does not take as one, since asking again would not change it', () => {
+		const refused = error('refused', 'x', {
+			reason: 'app-not-authorized',
+			error: 'AppNotAuthorized'
+		});
+		expect(isPermissionRefusal(refused)).toBe(false);
+		expect(isAmbiguousDenial(refused)).toBe(false);
 	});
 
 	it('does not read a refusal of the person, a dead session or an outage as one', () => {

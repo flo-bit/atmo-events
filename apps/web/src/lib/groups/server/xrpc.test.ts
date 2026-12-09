@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GroupsError } from '@atmo-dev/groups';
-import { OAuthResponseError } from '@atcute/oauth-node-client';
+import { OAuthResponseError, TokenRefreshError } from '@atcute/oauth-node-client';
 import {
 	isAuthRefused,
 	isLinkBroken,
@@ -52,22 +52,28 @@ describe('telling a refused session from an outage', () => {
 		expect(isAuthRefused(new Error('network'))).toBe(false);
 	});
 
-	it('reads the package\'s "sign in again" as a dead session, but not when the token request had no answer', () => {
-		const tokenRequest = (status: number) =>
-			new GroupsError('reauthorize', 'not sent', {
+	it('reads a refresh of a session made here as broken, but not when the token request had no answer', () => {
+		const refresh = (status: number) =>
+			new TokenRefreshError('did:plc:group', 'refresh failed', {
 				cause: new OAuthResponseError(
 					new Response(null, { status }),
 					status === 400 ? 'invalid_grant' : 'server_error'
 				)
 			});
+		expect(isLinkBroken(refresh(400))).toBe(true);
+		for (const status of [429, 500, 503]) {
+			expect(isLinkBroken(refresh(status))).toBe(false);
+		}
+	});
+
+	it('reads the package\'s "sign in again" as a dead session, and its "unavailable" as an outage', () => {
 		expect(isAuthRefused(new GroupsError('reauthorize', 'answered 401', { status: 401 }))).toBe(
 			true
 		);
-		expect(isAuthRefused(tokenRequest(400))).toBe(true);
-		for (const status of [429, 500, 503]) {
-			expect(isAuthRefused(tokenRequest(status))).toBe(false);
-			expect(isLinkBroken(tokenRequest(status))).toBe(false);
-		}
+		// What the package makes of a token request the server could not answer.
+		const outage = new GroupsError('unavailable', 'not sent', { status: 503 });
+		expect(isAuthRefused(outage)).toBe(false);
+		expect(isLinkBroken(outage)).toBe(false);
 		// A missing permission is the role's, not the session's.
 		expect(
 			isAuthRefused(new GroupsError('reauthorize', 'no scope', { reason: 'no-permission' }))

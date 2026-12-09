@@ -86,13 +86,16 @@ const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
 
 /** What @atmo-dev/groups throws when a server refuses a read of a space, by the name the server
- *  answered with: a missing permission, or an app the space does not take, is one to ask again
- *  for; any other name is a refusal for its reason. */
+ *  answered with: a missing permission is one to ask again for; an app the space does not take,
+ *  and any other name, is a refusal for its reason. */
 function denied(reason: string): GroupsError {
 	const [status, name] = reason.split(' ');
 	const init = { status: Number(status), error: name };
-	if (['ScopeMissing', 'ScopeMissingError', 'AppNotAuthorized'].includes(name)) {
+	if (['ScopeMissing', 'ScopeMissingError'].includes(name)) {
 		return new GroupsError('reauthorize', reason, { ...init, reason: 'no-permission' });
+	}
+	if (name === 'AppNotAuthorized') {
+		return new GroupsError('refused', reason, { ...init, reason: 'app-not-authorized' });
 	}
 	// No answer worth the name: an outage.
 	if (init.status >= 500) return new GroupsError('unavailable', reason, init);

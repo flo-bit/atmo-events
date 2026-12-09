@@ -39,11 +39,9 @@ export async function xrpcBlob(
 	throw answerError(nsid, answer);
 }
 
-/** A space that does not take this site, which approving again would not change. */
-const APP_REFUSED = 'AppNotAuthorized';
-
-/** The package reads every failed token request as "sign in again". One the server could not
- *  answer (a 5xx, or too many requests) is an outage, which signing in again would not fix. */
+/** A token request the server could not answer (a 5xx, or too many requests): an outage, which
+ *  signing in again would not fix. The package reads its own calls so; this is for the session's
+ *  requests made here, whose errors come from the OAuth library as they are. */
 function isTokenOutage(e: unknown): boolean {
 	const cause = e instanceof Error ? e.cause : undefined;
 	return cause instanceof OAuthResponseError && (cause.status >= 500 || cause.status === 429);
@@ -51,7 +49,7 @@ function isTokenOutage(e: unknown): boolean {
 
 /** The session was revoked or expired at the PDS, so only signing in again fixes it. */
 export function isAuthRefused(e: unknown): boolean {
-	if (isGroupsError(e, 'reauthorize')) return e.reason === undefined && !isTokenOutage(e);
+	if (isGroupsError(e, 'reauthorize')) return e.reason === undefined;
 	return e instanceof XrpcError && e.status === 401;
 }
 
@@ -60,7 +58,7 @@ export function isAuthRefused(e: unknown): boolean {
 export function isLinkBroken(e: unknown): boolean {
 	return (
 		isAuthRefused(e) ||
-		e instanceof TokenRefreshError ||
+		(e instanceof TokenRefreshError && !isTokenOutage(e)) ||
 		e instanceof TokenRevokedError ||
 		e instanceof TokenInvalidError
 	);
@@ -75,13 +73,13 @@ const ROLE_REFUSALS = new Set(['ScopeMissingError', 'ScopeMissing', 'Forbidden',
  *  revoked. */
 export function isRoleRefused(e: unknown): boolean {
 	if (isGroupsError(e)) {
-		if (e.error === APP_REFUSED) return false;
 		return (e.kind === 'reauthorize' || e.kind === 'refused') && e.reason === 'no-permission';
 	}
 	return e instanceof XrpcError && e.status === 403 && ROLE_REFUSALS.has(e.error ?? '');
 }
 
-/** A space was refused to the session for some reason, its roles or not: see `isRoleRefused`. */
+/** A space was refused to the session for some reason, its roles or not (`isRoleRefused`), the
+ *  space not taking this site among them (`app-not-authorized`). */
 export function isSpaceRefused(e: unknown): boolean {
-	return isRefusal(e) || (isGroupsError(e, 'reauthorize') && e.error === APP_REFUSED);
+	return isRefusal(e);
 }

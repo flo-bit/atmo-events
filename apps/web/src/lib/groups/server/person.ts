@@ -28,8 +28,9 @@ export async function readMetaAsPerson(
 	return { ...shownMeta(meta), joinPolicy: meta.joinPolicy ?? 'approval' };
 }
 
-/** A refusal of this app or of the permission it holds, by their PDS or the host: it says nothing
- *  of whether they are a member, only that they need to allow atmo again. */
+/** A refusal of the permission atmo holds, by their PDS or the host: it says nothing of whether
+ *  they are a member, only that they need to allow atmo again. A space that does not take this
+ *  app is a refusal (`app-not-authorized`), which allowing again would not change. */
 export const isPermissionRefusal = (e: unknown): boolean =>
 	isGroupsError(e, 'reauthorize') && e.reason === 'no-permission';
 
@@ -42,7 +43,7 @@ export const isAmbiguousDenial = (e: unknown): boolean => isRefusal(e, 'space-no
  *  only members may read. A person the host does not let in is not a member; any other failure
  *  throws, a space their own PDS says is not there among them: it answers so for a refusal and
  *  also when it could not reach the host, so it says nothing either way. So does a refusal of the
- *  permission or the app (`isPermissionRefusal`). */
+ *  permission (`isPermissionRefusal`) or of the app. */
 export function isMemberAsPerson(caller: CallerSession, group: PinnedGroup): Promise<boolean> {
 	return personAt(caller).isMember(group);
 }
