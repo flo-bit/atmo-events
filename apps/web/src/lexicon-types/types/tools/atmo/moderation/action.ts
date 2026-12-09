@@ -17,18 +17,6 @@ const _mainSchema = /*#__PURE__*/ v.record(
 			"createdAt": /*#__PURE__*/ v.datetimeString(),
 			"expiresAt": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.datetimeString()),
 			/**
-			 * @minLength 1
-			 * @maxLength 128
-			 */
-			"labels": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.constrain(
-				/*#__PURE__*/ v.array(/*#__PURE__*/ v.constrain(
-					/*#__PURE__*/ v.string(),
-					[/*#__PURE__*/ v.stringLength(1, 128)]
-				)),
-				[/*#__PURE__*/ v.arrayLength(1, 128)]
-			)),
-			"src": /*#__PURE__*/ v.optional(/*#__PURE__*/ v.didString()),
-			/**
 			 * @maxLength 8192
 			 */
 			"subject": /*#__PURE__*/ v.constrain(
