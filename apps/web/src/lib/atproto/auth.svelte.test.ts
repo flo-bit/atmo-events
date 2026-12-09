@@ -393,6 +393,14 @@ describe("the sign-in a group's Sign in to join starts", () => {
 		expect(returnTo(2)).toBe(returnTo(0));
 	});
 
+	it('is retried when it was started on the page while it still showed an earlier failure', async () => {
+		vi.stubGlobal('location', new URL(`${GROUP_PAGE}&error=auth_failed&error_code=access_denied`));
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		expect(returnTo()).not.toContain('error');
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(mocks.login).toHaveBeenCalledTimes(2);
+	});
+
 	it('says only what optional permission is missing once signed in without the group ones', async () => {
 		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
 		await resumeLogin(rejectedAt(0), false);
