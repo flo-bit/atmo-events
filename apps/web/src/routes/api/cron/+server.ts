@@ -8,6 +8,8 @@ import { refreshEventDuplicates } from '#lib/server/event-duplicates.js';
 import { ensureEventIndexes } from '#lib/server/event-indexes.js';
 import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
 import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
+import { groupsEnabled } from '#lib/groups/server/enabled.js';
+import { storeNextEvents } from '#lib/groups/server/declared.js';
 import type { RequestHandler } from './$types';
 
 /**
@@ -65,6 +67,15 @@ export const POST: RequestHandler = async ({ request }) => {
 			await contrail.retryBackfill({ maxAccounts: 5 }, db);
 		} catch (error) {
 			console.error('[cron] backfill retries failed:', error);
+		}
+		if (groupsEnabled()) {
+			// Each group's next event, for the groups list to read instead of finding it on every
+			// view.
+			try {
+				await storeNextEvents(db, new Date().toISOString());
+			} catch (error) {
+				console.error("[cron] the groups' next events were not stored:", error);
+			}
 		}
 	}
 	// Which copies of an event the shared lists leave out, for what this tick indexed. Before the

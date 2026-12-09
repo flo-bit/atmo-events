@@ -52,12 +52,13 @@ function asRecord(value: unknown): Record<string, unknown> {
 	return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 }
 
-/** A space the holder may not read throws `SpaceAccessDenied`: no access, not an outage.
+/** A space the holder may not read throws `SpaceAccessDenied`: no access, not an outage. With no
+ *  holder, it reads as anyone, so only a space anyone may read.
  *  Make one for each request, since it holds its credentials. Across requests a held one keeps
  *  reading for its remaining minutes after the authority takes someone off a list, which is too long
  *  where the list is the only thing that says who may read. */
 export function credentialSpaceReader(
-	holder: SpaceHolder,
+	holder: SpaceHolder | null,
 	hosts: SpaceHosts = didSpaceHosts
 ): SpaceReader {
 	// By space, so reads that start together share one exchange and a refusal reaches them all.
