@@ -17,6 +17,7 @@ export interface LoginAttempt {
 	/** Absent for a sign-up. */
 	handle?: string;
 	meetings: boolean;
+	groups?: boolean;
 	/** Labels of the optional permissions asked for; empty when there were none. */
 	optional: string[];
 	/** The page it comes back to, without an earlier attempt's error (`withoutAuthError`). */
@@ -71,6 +72,7 @@ export function takeAttempt(now = Date.now(), storage = tabStorage()): LoginAtte
 			!value ||
 			(value.handle !== undefined && typeof value.handle !== 'string') ||
 			typeof value.meetings !== 'boolean' ||
+			(value.groups !== undefined && typeof value.groups !== 'boolean') ||
 			typeof value.returnTo !== 'string' ||
 			!Array.isArray(value.optional) ||
 			value.optional.some((label) => typeof label !== 'string') ||
@@ -96,7 +98,7 @@ export function mayRetry(attempt: LoginAttempt): boolean {
 	return !attempt.retried && attempt.optional.length > 0;
 }
 
-/** What the retry asks for: the required permissions, and the page's own (meetings). */
+/** What the retry asks for: the required permissions and the page's own. */
 export function requiredScopesFor(context: LoginContext): string[] {
 	return getLoginScopes([], context);
 }

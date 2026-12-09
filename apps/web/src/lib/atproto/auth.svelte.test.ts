@@ -328,6 +328,20 @@ describe("the sign-in a group's Sign in to join starts", () => {
 	}
 	const returnTo = (call = 0) => mocks.login.mock.calls[call]?.[1].returnTo;
 
+	it('keeps the group permissions when the server rejects optional scopes on return', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		const rejected = new URL(returnTo() ?? GROUP_PAGE, GROUP_PAGE);
+		rejected.searchParams.set('error', 'auth_failed');
+		rejected.searchParams.set('error_code', 'invalid_scope');
+
+		expect(await resumeLogin(rejected, false)).toBeNull();
+		expect(mocks.login).toHaveBeenNthCalledWith(2, ALICE, {
+			scope: [...requiredScopes, ...JOIN_SCOPES],
+			saveReturnTo: true,
+			returnTo: returnTo()
+		});
+	});
+
 	it('comes back marked as the group trip does, so a server that dropped them is told so at once', async () => {
 		await login('alice.test', { groups: true });
 		expect(backAs(ALICE)).toBe('refused');

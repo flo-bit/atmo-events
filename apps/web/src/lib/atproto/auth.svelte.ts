@@ -77,6 +77,7 @@ async function start(
 	const attempt: LoginAttempt = {
 		...(handle === undefined ? {} : { handle }),
 		meetings: context.meetings === true,
+		groups: context.groups === true,
 		optional: optionalPermissions(scope),
 		// The address bar's page, as the OAuth library takes it by default, but not as it is: it may
 		// still carry an earlier attempt's error. A group's "Sign in to join" names its own.
@@ -120,11 +121,7 @@ export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNot
 	const { attempt } = next;
 	rememberAttempt({ ...attempt, retried: true, at: Date.now() });
 	try {
-		await begin(
-			attempt.handle,
-			requiredScopesFor({ meetings: attempt.meetings }),
-			attempt.returnTo
-		);
+		await begin(attempt.handle, requiredScopesFor(attempt), attempt.returnTo);
 	} catch {
 		clearAttempt();
 		return SIGN_IN_FAILED;
