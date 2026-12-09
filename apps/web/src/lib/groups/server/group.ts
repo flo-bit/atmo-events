@@ -385,12 +385,11 @@ export function shownMeta(meta: HostedMeta): GroupMeta {
 	};
 }
 
-/** Read as the group itself, through a session someone linked, for that person's page. A group
- *  host serves a space's records only to a space credential: the session asks the host for a
- *  delegation token for the meta space, the host, as the space's authority, exchanges it for a
- *  credential, and each record comes back with a MAC. All three reads share the one credential,
- *  and go to `origin`, the host the link was approved at, whatever the group's DID document says
- *  now. A session whose member may no longer read the space throws a refusal. */
+/** Read as the group itself, through a session someone linked, for that person's page: the
+ *  group's own records in its meta space, which its host gives its own session with no space
+ *  credential. The session sends to the host the link was approved at, whatever the group's DID
+ *  document says now; `origin` is that host, which the package asks for and this read never
+ *  looks anything up by. A session whose member may no longer read the space throws a refusal. */
 export async function readLinkedMeta(
 	handle: XrpcHandle,
 	groupDid: string,

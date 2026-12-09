@@ -14,11 +14,7 @@ import type { LinkRejection } from './link-client';
 import { clearRoleDropNote } from './role-note';
 import type { XrpcHandle } from './xrpc';
 
-export {
-	GROUP_CALLBACK_PATH,
-	GROUP_CLIENT_METADATA_PATH,
-	GROUP_SESSION_SCOPE
-} from './link-client';
+export { GROUP_SESSION_SCOPE } from './link-client';
 
 /** Only for a deployed site, with a public address and a key: the client the library uses without
  *  them, in development, has not been tried at a group host. One client serves every group host:
@@ -176,9 +172,11 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 	}
 }
 
-/** Whether the person holds a link to the group that is still good to try: one store read. */
+/** Whether the person holds a link to the group that is still good to try: one store read. Also
+ *  where a new link can't be made (`groupSignInAvailable`), so one made before still shows and
+ *  comes off. */
 export async function hasGroupSession(groupDid: string, personDid: string): Promise<boolean> {
-	if (!groupSignInAvailable()) return false;
+	if (!groupsEnabled()) return false;
 	onlyTheirOwn(personDid);
 	return delegated().has(groupDid as Did);
 }

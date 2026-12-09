@@ -123,6 +123,18 @@ describe('group writes', () => {
 		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
+	it('report the same refusal when the link it drops could not be removed', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.handle.mockImplementation(async () =>
+			Response.json({ error: 'Forbidden', message: 'x' }, { status: 403 })
+		);
+		mocks.unlinkGroup.mockRejectedValue(new Error('the session store did not answer'));
+		await expect(deleteGroupEvent({ groupDid: GROUP, rkey: 'r' })).rejects.toMatchObject({
+			status: 403,
+			body: { message: 'Your role in this group no longer allows that.' }
+		});
+	});
+
 	it('report a link the host no longer takes as a 403 that says to approve again', async () => {
 		mocks.handle.mockResolvedValue(Response.json({ error: 'invalid_token' }, { status: 401 }));
 		await expect(putGroupEvent({ groupDid: GROUP, rkey: 'r', record: {} })).rejects.toMatchObject({

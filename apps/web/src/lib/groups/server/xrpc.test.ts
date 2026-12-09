@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isAuthRefused, isRoleRefused, xrpc, xrpcBlob, type XrpcHandle } from './xrpc';
+import { GroupsError } from '@atmo-dev/groups';
+import { OAuthResponseError } from '@atcute/oauth-node-client';
+import {
+	isAuthRefused,
+	isLinkBroken,
+	isRoleRefused,
+	xrpc,
+	xrpcBlob,
+	type XrpcHandle
+} from './xrpc';
 
 const answering = (status: number, body: unknown) =>
 	vi.fn<XrpcHandle>(async () => new Response(JSON.stringify(body), { status }));
@@ -41,5 +50,27 @@ describe('telling a refused session from an outage', () => {
 			expect(isRoleRefused(failure)).toBe(false);
 		}
 		expect(isAuthRefused(new Error('network'))).toBe(false);
+	});
+
+	it('reads the package\'s "sign in again" as a dead session, but not when the token request had no answer', () => {
+		const tokenRequest = (status: number) =>
+			new GroupsError('reauthorize', 'not sent', {
+				cause: new OAuthResponseError(
+					new Response(null, { status }),
+					status === 400 ? 'invalid_grant' : 'server_error'
+				)
+			});
+		expect(isAuthRefused(new GroupsError('reauthorize', 'answered 401', { status: 401 }))).toBe(
+			true
+		);
+		expect(isAuthRefused(tokenRequest(400))).toBe(true);
+		for (const status of [429, 500, 503]) {
+			expect(isAuthRefused(tokenRequest(status))).toBe(false);
+			expect(isLinkBroken(tokenRequest(status))).toBe(false);
+		}
+		// A missing permission is the role's, not the session's.
+		expect(
+			isAuthRefused(new GroupsError('reauthorize', 'no scope', { reason: 'no-permission' }))
+		).toBe(false);
 	});
 });

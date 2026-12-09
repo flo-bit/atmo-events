@@ -39,7 +39,7 @@ import { groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
 import { allowedHostOrigin, groupHostCheck } from './host-api';
 import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
-import { actorGroups, ownJoinRequest } from './host';
+import { actorGroups, hostLacksMethod, ownJoinRequest } from './host';
 import {
 	isAmbiguousDenial,
 	isMemberAsPerson,
@@ -211,26 +211,27 @@ async function readLinked(
 }
 
 /** Whether the person's groups at the group's own host include it, by that host's own list; null
- *  when their sign-in can't ask for it, the host did not answer (one without such a list, which is
- *  not the spec's, among them), or the list was cut off without it. */
+ *  when their sign-in can't ask for it, the host did not answer, or the list was cut off without
+ *  it; `no-list` when the host has no such list, which is not the spec's. */
 async function hostListsGroup(
 	caller: CallerSession,
 	groupDid: string,
 	hostOrigin: string
-): Promise<boolean | null> {
+): Promise<boolean | null | 'no-list'> {
 	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
 		const { groups, cutOff } = await actorGroups(caller, hostOrigin);
 		if (groups.some((group) => group.did === groupDid)) return true;
 		return cutOff ? null : false;
 	} catch (e) {
+		if (hostLacksMethod(e)) return 'no-list';
 		console.warn(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
 		return null;
 	}
 }
 
 /** Listed, or a list their sign-in may ask for that did not come: only the host's answer that
- *  leaves the group out says no. */
+ *  leaves the group out says no. A host with no list cannot say they are in it, so it is no. */
 async function knowsGroup(
 	caller: CallerSession,
 	groupDid: string,
@@ -308,7 +309,8 @@ async function requestState(
 	if (!(await joinRequested(caller.did, group.did))) return 'none';
 	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
 	const waiting = await ownJoinRequest(caller, group).catch((e) => {
-		// The host could not say: the note says alone, as for an older sign-in.
+		// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
+		if (hostLacksMethod(e)) return null;
 		console.warn(
 			`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
 		);
@@ -468,7 +470,13 @@ export async function groupView(
 		else if (read === 'no-role') {
 			// A link exists only while it can post: once an admin lets their role post, they approve
 			// afresh from the page's foot.
-			await unlinkGroup(group.did, callerDid);
+			// A link that could not be removed now is dropped by the next load: this page says why
+			// either way.
+			try {
+				await unlinkGroup(group.did, callerDid);
+			} catch (e) {
+				console.warn(`[groups] ${group.did}: a link refused for its role was not removed:`, e);
+			}
 			// Without the note, only a later load goes unexplained: this one still says why.
 			await noteRoleDrop(group.did, callerDid).catch((e) => {
 				console.warn(`[groups] ${group.did}: the note of a dropped link could not be stored:`, e);

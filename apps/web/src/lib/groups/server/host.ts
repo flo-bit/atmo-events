@@ -4,7 +4,12 @@
 // that host's checked DID and the exact method. A host this site does not ask, or whose DID is not
 // its own, is refused before any pass is asked for (`not-a-group-host`). The host decides every
 // act: there is no check here it does not also make. Every failure is a `GroupsError`.
-import { describeError, type GroupAt as HostedGroup, type PersonClient } from '@atmo-dev/groups';
+import {
+	describeError,
+	isGroupsError,
+	type GroupAt as HostedGroup,
+	type PersonClient
+} from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { ResolvedGroup } from './group';
 import { groups } from './groups';
@@ -95,6 +100,16 @@ export async function actorGroups(caller: CallerSession, origin: string): Promis
 		})),
 		cutOff
 	};
+}
+
+/** A host that has no such method, as the reference host's own `org.atgrp.internal.*` ones are
+ *  not the spec's: XRPC's 501 `MethodNotImplemented`, or a 404 that names nothing else, bare as a
+ *  router without the route sends it, or as `XRPCNotSupported`. The package has one word for it and
+ *  for an outage (`unavailable`); here it is no failure, only a host that cannot say. */
+export function hostLacksMethod(e: unknown): boolean {
+	if (!isGroupsError(e) || e.source !== 'host') return false;
+	if (e.status === 501 || e.error === 'MethodNotImplemented') return true;
+	return e.status === 404 && (e.error === undefined || e.error === 'XRPCNotSupported');
 }
 
 export { describeError };

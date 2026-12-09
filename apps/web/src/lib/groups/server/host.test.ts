@@ -16,7 +16,14 @@ vi.mock('#lib/atproto/network.js', () => ({
 }));
 
 import { forgetGroups } from './groups';
-import { actorGroups, cancelJoinRequest, leaveGroup, ownJoinRequest, requestJoin } from './host';
+import {
+	actorGroups,
+	cancelJoinRequest,
+	hostLacksMethod,
+	leaveGroup,
+	ownJoinRequest,
+	requestJoin
+} from './host';
 
 const ALICE = 'did:plc:alice';
 const GROUP_DID = 'did:plc:group';
@@ -242,5 +249,28 @@ describe('the groups a person is in at a host', () => {
 			})
 		);
 		expect((await actorGroups(caller(), 'https://host.example')).cutOff).toBe(true);
+	});
+
+	it.each([
+		['501 MethodNotImplemented', 501, { error: 'MethodNotImplemented' }, true],
+		['a bare 404, as a router without the route sends', 404, null, true],
+		['404 XRPCNotSupported', 404, { error: 'XRPCNotSupported' }, true],
+		['an outage', 502, { error: 'UpstreamFailure' }, false],
+		['a refusal by name', 400, { error: 'InvalidRequest' }, false]
+	])(
+		'tells a host without the method from one that failed: %s',
+		async (_what, status, body, lacks) => {
+			hostAnswers(() =>
+				body ? Response.json(body, { status }) : new Response('Not Found', { status })
+			);
+			const failure = await actorGroups(caller(), 'https://host.example').catch((e: unknown) => e);
+			expect(failure).toBeInstanceOf(Error);
+			expect(hostLacksMethod(failure)).toBe(lacks);
+		}
+	);
+
+	it('takes no failure of anything but the host as a host without the method', () => {
+		expect(hostLacksMethod(new Error('501'))).toBe(false);
+		expect(hostLacksMethod(null)).toBe(false);
 	});
 });

@@ -2,7 +2,12 @@
 // whose one error is `GroupsError`; writes to a group's public repo as the group go through
 // lib/spaces' XRPC, whose error is `XrpcError`. Each check here reads both.
 import { describeError, isGroupsError, isRefusal } from '@atmo-dev/groups';
-import { TokenInvalidError, TokenRefreshError, TokenRevokedError } from '@atcute/oauth-node-client';
+import {
+	OAuthResponseError,
+	TokenInvalidError,
+	TokenRefreshError,
+	TokenRevokedError
+} from '@atcute/oauth-node-client';
 import {
 	answerError,
 	errorKind as xrpcErrorKind,
@@ -37,9 +42,16 @@ export async function xrpcBlob(
 /** A space that does not take this site, which approving again would not change. */
 const APP_REFUSED = 'AppNotAuthorized';
 
+/** The package reads every failed token request as "sign in again". One the server could not
+ *  answer (a 5xx, or too many requests) is an outage, which signing in again would not fix. */
+function isTokenOutage(e: unknown): boolean {
+	const cause = e instanceof Error ? e.cause : undefined;
+	return cause instanceof OAuthResponseError && (cause.status >= 500 || cause.status === 429);
+}
+
 /** The session was revoked or expired at the PDS, so only signing in again fixes it. */
 export function isAuthRefused(e: unknown): boolean {
-	if (isGroupsError(e, 'reauthorize')) return e.reason === undefined;
+	if (isGroupsError(e, 'reauthorize')) return e.reason === undefined && !isTokenOutage(e);
 	return e instanceof XrpcError && e.status === 401;
 }
 

@@ -320,11 +320,21 @@ describe("a person's links", () => {
 		for (const asked of Object.values(mocks.delegated)) expect(asked).not.toHaveBeenCalled();
 	});
 
-	it('are none where signing in as a group is not offered, with nothing asked', async () => {
+	it('are not used or listed where signing in as a group is not offered, but one made before still shows and comes off', async () => {
 		Reflect.deleteProperty(env, 'CLIENT_ASSERTION_KEY');
 		expect(await groupSession(GROUP, ALICE)).toBeNull();
-		expect(await hasGroupSession(GROUP, ALICE)).toBe(false);
 		expect(await linkedGroups(ALICE)).toEqual([]);
+		for (const asked of Object.values(mocks.delegated)) expect(asked).not.toHaveBeenCalled();
+
+		mocks.delegated.has.mockResolvedValue(true);
+		expect(await hasGroupSession(GROUP, ALICE)).toBe(true);
+		await unlinkGroup(GROUP, ALICE);
+		expect(mocks.delegated.revoke).toHaveBeenCalledExactlyOnceWith(GROUP);
+	});
+
+	it('are none with groups off, with nothing asked', async () => {
+		Reflect.deleteProperty(env, 'GROUP_HOST_URL');
+		expect(await hasGroupSession(GROUP, ALICE)).toBe(false);
 		for (const asked of Object.values(mocks.delegated)) expect(asked).not.toHaveBeenCalled();
 	});
 

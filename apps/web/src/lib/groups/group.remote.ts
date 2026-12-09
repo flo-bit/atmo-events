@@ -35,7 +35,14 @@ function refusedOr(outage: string) {
 function postRefusedOr(groupDid: string, outage: string) {
 	return async (e: unknown): Promise<never> => {
 		const personDid = callerDid();
-		if (isRoleRefused(e) && personDid) await unlinkGroup(groupDid, personDid);
+		if (isRoleRefused(e) && personDid) {
+			// A link that could not be removed now still answers as refused for the role.
+			try {
+				await unlinkGroup(groupDid, personDid);
+			} catch (failed) {
+				console.warn(`[groups] ${groupDid}: a link refused for its role was not removed:`, failed);
+			}
+		}
 		return refusedOr(outage)(e);
 	};
 }

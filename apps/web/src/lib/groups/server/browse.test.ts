@@ -20,7 +20,8 @@ vi.mock('./group', () => ({
 	resolveGroup: mocks.resolveGroup,
 	groupHostOrigin: mocks.groupHostOrigin
 }));
-vi.mock('./host', () => ({
+vi.mock('./host', async (actual) => ({
+	hostLacksMethod: (await actual<typeof import('./host')>()).hostLacksMethod,
 	actorGroups: mocks.actorGroups,
 	personAt: (caller: unknown) => ({
 		listConfirmedGroups: (options: unknown) => mocks.listConfirmedGroups(caller, options)
@@ -30,6 +31,7 @@ vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 vi.mock('./confirmation', () => ({ requestedGroups: mocks.requestedGroups }));
 
 import { env } from 'cloudflare:workers';
+import { GroupsError } from '@atmo-dev/groups';
 import {
 	browseDeclared,
 	browseLinked,
@@ -445,6 +447,18 @@ describe('yourGroups', () => {
 		mocks.linkedGroups.mockResolvedValue(['did:plc:c', 'did:plc:d']);
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect((await listOf(person()))?.groups.map((g) => g.did)).toEqual(['did:plc:a', 'did:plc:c']);
+	});
+
+	it('takes a host without the list as none from it, quietly', async () => {
+		mocks.actorGroups.mockRejectedValue(
+			new GroupsError('unavailable', 'no such method', {
+				status: 501,
+				error: 'MethodNotImplemented'
+			})
+		);
+		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		expect((await listOf(person(undefined, [])))?.groups).toEqual([]);
+		expect(warned).not.toHaveBeenCalled();
 	});
 
 	it('works with no preferred host, from what the person has here', async () => {

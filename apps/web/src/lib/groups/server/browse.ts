@@ -18,7 +18,7 @@ import {
 	readGroupLabels,
 	resolveGroup
 } from './group';
-import { actorGroups, personAt, type ActorGroup, type ActorGroups } from './host';
+import { type ActorGroup, actorGroups, type ActorGroups, hostLacksMethod, personAt } from './host';
 import { allowedHostOrigin } from './host-api';
 import { linkedGroups } from './sign-in';
 import { errorKind } from './xrpc';
@@ -219,7 +219,10 @@ async function within<T>(reading: Promise<T>, deadline: number, what: string): P
 	try {
 		return await Promise.race([
 			reading.catch((e) => {
-				console.warn(`[groups] ${what} unread for Your groups: ${errorKind(e)}`);
+				// A host with no list has none to give, which is no failure.
+				if (!hostLacksMethod(e)) {
+					console.warn(`[groups] ${what} unread for Your groups: ${errorKind(e)}`);
+				}
 				return null;
 			}),
 			late
