@@ -38,6 +38,9 @@ importers:
       '@atmo-dev/contrail':
         specifier: 0.41.0
         version: 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
+      '@atmo-dev/groups':
+        specifier: 0.1.1
+        version: 0.1.1
       '@atmo-dev/kit':
         specifier: 0.35.1
         version: 0.35.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
@@ -393,6 +396,10 @@ packages:
         optional: true
       wrangler:
         optional: true
+
+  '@atmo-dev/groups@0.1.1':
+    resolution: {integrity: sha512-9oYSpW8LqEXevDMlnfvWzT3cr3x+vqOwmRZFjZBM7x3D15xCsjInqUApe3WmOxqTiIGhoSFxyu37mSKGjFHymQ==}
+    engines: {node: '>=24'}
 
   '@atmo-dev/kit@0.35.1':
     resolution: {integrity: sha512-LmwzTR9amVXFW25ijt9awG85F4Xu6Z30D7hktMf3HAe93HNGPiVn12tblbL5XideKUbfpi8n98PXZ5IAdW6b0w==}
@@ -3628,6 +3635,14 @@ snapshots:
       - bufferutil
       - typescript
       - utf-8-validate
+
+  '@atmo-dev/groups@0.1.1':
+    dependencies:
+      '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)
+      '@atcute/cid': 2.5.0
+      '@atproto/crypto': 0.5.9
+      '@atproto/lex-data': 0.1.11
+      '@atproto/space': 0.1.0
 
   '@atmo-dev/kit@0.35.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)':
     dependencies:
