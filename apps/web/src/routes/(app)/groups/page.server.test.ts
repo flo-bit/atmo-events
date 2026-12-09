@@ -131,7 +131,7 @@ describe('the groups list', () => {
 			"The group host couldn't be reached, so nothing changed. Try again shortly."
 		);
 		expect((await load(request('?link=expired'))).notice).toBe(
-			'That took too long, or came back to a different browser than the one you started in, so nothing changed. Try again.'
+			'That approval didn’t go through, so nothing changed. Try again from here.'
 		);
 		expect((await load(request('?link=no-approver'))).notice).toBe(
 			"That group host didn't say who approved, so atmo can't use the approval. Nothing changed."

@@ -20,8 +20,7 @@ const LINK_NOTICES = {
 	failed:
 		"Posting for that group wasn't approved at the group host. Only someone with a role in the group can approve it.",
 	unreachable: "The group host couldn't be reached, so nothing changed. Try again shortly.",
-	expired:
-		'That took too long, or came back to a different browser than the one you started in, so nothing changed. Try again.',
+	expired: 'That approval didn’t go through, so nothing changed. Try again from here.',
 	'other-account': 'That approval was made by a different account, so nothing changed. Try again.',
 	'no-approver':
 		"That group host didn't say who approved, so atmo can't use the approval. Nothing changed.",
