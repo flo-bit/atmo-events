@@ -11,7 +11,11 @@ import {
 	type Groups,
 	type IdentityResolver
 } from '@atmo-dev/groups';
-import { createDidDocumentResolver, createHandleResolver } from '@svelte-atproto/oauth/network';
+import {
+	createDidDocumentResolver,
+	createHandleResolver,
+	type AtprotoNetwork
+} from '@svelte-atproto/oauth/network';
 import { atprotoNetwork } from '#lib/atproto/network.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { groupHostUrl } from './enabled';
@@ -53,6 +57,32 @@ function publicDidWeb(did: string): boolean {
 	}
 }
 
+/** The time-limited network, sending nothing to an address not at a public name (an IP address,
+ *  localhost, a name without a dot), except on an isolated network, which names its own origins.
+ *  For the identity lookups an anonymous visitor can start by naming a group: a did:web's
+ *  document and a handle's `.well-known` answer are at whatever name the actor gives. */
+export function publicNamesNetwork(): AtprotoNetwork {
+	const network = timeLimitedNetwork();
+	if (network.isolated) return network;
+	const { fetch: send } = network;
+	return {
+		...network,
+		fetch: (input, init) => {
+			const address = input instanceof Request ? input.url : String(input);
+			let refusal: string | null;
+			try {
+				refusal = originRefusal(new URL(`https://${new URL(address).hostname}`));
+			} catch {
+				refusal = 'not an address';
+			}
+			if (refusal !== null) {
+				return Promise.reject(new Error(`${address} is not looked up: ${refusal}`));
+			}
+			return send(input, init);
+		}
+	};
+}
+
 /** DIDs and handles looked up as the rest of the site looks them up: on this deployment's network,
  *  each request within its time limit. A server can name any DID as its own, so a did:web is
  *  looked up only at a public name, except on an isolated network, which names its own origins. */
@@ -73,7 +103,7 @@ function identity(): IdentityResolver {
 			return document as unknown as DidDocument;
 		},
 		resolveHandle: async (handle) => {
-			handles ??= createHandleResolver({ network: timeLimitedNetwork() });
+			handles ??= createHandleResolver({ network: publicNamesNetwork() });
 			return handles.resolve(handle as Handle);
 		}
 	};

@@ -9,7 +9,7 @@ import type { ResourceUri } from '@atcute/lexicons/syntax';
 import type { OAuthSession } from '@atcute/oauth-node-client';
 import { isGroupsError, isRefusal, type GroupMeta as HostedMeta } from '@atmo-dev/groups';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
-import { fetchOtherServer, timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
+import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 import { ensureInit, getServerClient } from '#lib/contrail/index.js';
 import {
@@ -20,7 +20,7 @@ import {
 	type GroupJoinPolicy
 } from '../ids';
 import { groupHostUrl } from './enabled';
-import { groups } from './groups';
+import { groups, publicNamesNetwork } from './groups';
 import { allowedHostOrigin } from './host-api';
 import {
 	cachedProfiles,
@@ -47,8 +47,10 @@ export interface ResolvedGroup {
 
 let resolver: ReturnType<typeof createActorResolver> | undefined;
 
+/** Any visitor can name an actor here, so its lookups go only to public names
+ *  (`publicNamesNetwork`): a group is never at a did:web or a handle at a private address. */
 export async function resolveGroup(actor: string): Promise<ResolvedGroup | null> {
-	resolver ??= createActorResolver({ network: timeLimitedNetwork() });
+	resolver ??= createActorResolver({ network: publicNamesNetwork() });
 	try {
 		const { did, handle, pds } = await resolver.resolve(actor as ActorIdentifier);
 		return { did, handle: handle === 'handle.invalid' ? null : handle, pds };
