@@ -74,7 +74,8 @@ export const putGroupEvent = command(
 		const result = await xrpc(writer.handle, 'com.atproto.repo.putRecord', {
 			body: { repo: groupDid, collection: GROUP_EVENT_COLLECTION, rkey, record }
 		}).catch(postRefusedOr(groupDid, 'Saving the event failed'));
-		const uri = String(result.uri);
+		// From what was asked, not from the host's answer: the index refreshes only this record.
+		const uri = `at://${groupDid}/${GROUP_EVENT_COLLECTION}/${rkey}`;
 		await notifyIndex(uri);
 		return { uri, cid: String(result.cid) };
 	}

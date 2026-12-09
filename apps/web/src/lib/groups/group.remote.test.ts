@@ -60,9 +60,14 @@ describe('group writes', () => {
 		expect(mocks.handle).not.toHaveBeenCalled();
 	});
 
-	it("write an event to the group's own repo and tell the index", async () => {
+	it("write an event to the group's own repo and tell the index of that record alone", async () => {
+		// The host's answer names another record: neither the index nor the page goes by it.
+		mocks.handle.mockImplementation(async () =>
+			Response.json({ uri: 'at://did:plc:other/app.bsky.feed.post/x', cid: 'c' })
+		);
+		const uri = `at://${GROUP}/community.lexicon.calendar.event/r`;
 		expect(await putGroupEvent({ groupDid: GROUP, rkey: 'r', record: { name: 'Meet' } })).toEqual({
-			uri: 'at://u',
+			uri,
 			cid: 'c'
 		});
 		const [pathname, init] = mocks.handle.mock.calls[0];
@@ -73,7 +78,7 @@ describe('group writes', () => {
 			rkey: 'r',
 			record: { name: 'Meet' }
 		});
-		expect(mocks.notifyIndex).toHaveBeenCalledWith('at://u');
+		expect(mocks.notifyIndex).toHaveBeenCalledWith(uri);
 	});
 
 	it('delete an event from the group repo and tell the index', async () => {
