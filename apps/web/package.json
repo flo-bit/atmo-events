@@ -84,7 +84,7 @@
 		"@atcute/jetstream": "^3.0.0",
 		"@atcute/password-session": "^2.0.0",
 		"@atmo-dev/contrail": "0.41.0",
-		"@atmo-dev/kit": "0.17.0",
+		"@atmo-dev/kit": "0.35.1",
 		"@atproto/crypto": "0.5.9",
 		"@atproto/lex-data": "0.1.11",
 		"@atproto/space": "0.1.0",
