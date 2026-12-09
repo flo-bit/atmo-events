@@ -10,6 +10,8 @@ describe('Contrail configuration', () => {
 		expect(resolved.feeds).toBeUndefined();
 		expect('follow' in resolved.collections).toBe(false);
 		expect('sinks' in resolved).toBe(false);
+		// The change outbox is gone from contrail, which now refuses to start with the setting.
+		expect('changes' in config).toBe(false);
 	});
 	it('keeps discoverability in the public listing pipeline', async () => {
 		const pipeline = config.collections.event.pipelineQueries!.listDiscoverable;
