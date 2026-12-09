@@ -114,7 +114,7 @@ describe('event OG route', () => {
 		expect(res.status).toBe(200);
 		expect(res.headers.get('content-type')).toBe('image/png');
 		expect(res.headers.get('cache-control')).toBe('no-store');
-		expect(res.headers.get('etag')).toMatch(/^W\/"v5-/);
+		expect(res.headers.get('etag')).toMatch(/^W\/"v6-/);
 		// Unlike the old test, await the renderer's entire stream and inspect PNG.
 		const png = await res.arrayBuffer();
 		expect([...new Uint8Array(png).slice(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);

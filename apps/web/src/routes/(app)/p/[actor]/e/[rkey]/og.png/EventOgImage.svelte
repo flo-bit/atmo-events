@@ -39,7 +39,7 @@
 	<div class="relative flex min-w-0 flex-1 flex-col justify-center p-12">
 		<h1
 			class="text-5xl leading-tight font-bold text-neutral-50"
-			style="overflow: hidden; word-break: break-word; max-height: 3.6em;"
+			style="overflow: hidden; word-break: break-word; max-height: 3.75em;"
 		>
 			{name}
 		</h1>
