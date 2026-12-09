@@ -829,6 +829,15 @@ describe('requireGroupWriter', () => {
 		expect(await requireGroupWriter(GROUP, ALICE)).toMatchObject({ did: GROUP });
 		expect(mocks.groupSession).toHaveBeenCalledWith(GROUP, ALICE);
 	});
+
+	it('is a 503 to try again, not a 404, when the link could not be read', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.groupSession.mockRejectedValue(new Error('D1 unavailable'));
+		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+			status: 503,
+			body: { message: GROUP_UNCHECKED }
+		});
+	});
 });
 
 describe('requireStoredLink', () => {

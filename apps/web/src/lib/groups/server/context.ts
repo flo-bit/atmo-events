@@ -634,7 +634,15 @@ export async function requireGroupWriter(
 ): Promise<GroupWriter> {
 	requireGroupsEnabled();
 	if (!callerDid) error(404, GROUP_NOT_FOUND);
-	const session = await groupSession(groupDid, callerDid).catch(() => null);
+	// The library answers null for a link that can't be used, and throws only when it couldn't tell
+	// (storage, network, a busy lock): that is "try again", not "no such group".
+	let session: OAuthSession | null;
+	try {
+		session = await groupSession(groupDid, callerDid);
+	} catch (e) {
+		console.error(`[groups] ${callerDid}'s link to ${groupDid} could not be read:`, e);
+		error(503, GROUP_UNCHECKED);
+	}
 	if (!session) error(404, GROUP_NOT_FOUND);
 	const group = await resolveGroup(groupDid);
 	if (!group || (await linkStillAtHost(session, group)) === false) error(404, GROUP_NOT_FOUND);
