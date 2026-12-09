@@ -8,10 +8,11 @@ import {
 } from '#lib/groups/server/sign-in.js';
 
 // Where the group's host returns after a person approves this site as the group. It sets
-// no cookie: the browser stays signed in as that person.
+// no cookie: the browser stays signed in as that person. The sign-in library serves this client's
+// metadata beside it; where to go after each outcome is said here.
 export async function GET({ url, locals }) {
 	if (!groupSignInAvailable()) error(404, 'Not found');
-	const result = await finishGroupLink(url.searchParams, locals.did);
+	const result = await finishGroupLink(url.searchParams);
 	if (!result.ok) {
 		console.error(`[groups] a group link was refused: ${result.reason}`);
 		if (result.approvedAs) redirect(303, '/groups?link=other-group');

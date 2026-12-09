@@ -8,8 +8,8 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
 
-/** The scope a person's client metadata declares, with these settings. */
-async function declared(settings: { groupHost?: string; groups?: string }) {
+/** What the sign-in library is set up with, with these settings. */
+async function configured(settings: { groupHost?: string; groups?: string }) {
 	// A fresh module each time: the auth is made once per isolate.
 	vi.resetModules();
 	mocks.create.mockClear();
@@ -23,8 +23,12 @@ async function declared(settings: { groupHost?: string; groups?: string }) {
 	});
 	const { getAuth } = await import('#lib/atproto/server/oauth.js');
 	getAuth();
-	return (mocks.create.mock.calls[0][0] as AtprotoAuthConfig).scope;
+	return mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
 }
+
+/** The scope a person's client metadata declares, with these settings. */
+const declared = async (settings: { groupHost?: string; groups?: string }) =>
+	(await configured(settings)).scope;
 
 afterEach(async () => {
 	const { env } = await import('cloudflare:workers');
@@ -59,5 +63,18 @@ describe("a person's sign-in permissions, with groups", () => {
 			LEGACY_BETA_SCOPE,
 			...groups
 		]);
+	});
+});
+
+describe('the client a person signs in as a group with', () => {
+	it('is set up beside the main one with groups on, at its own addresses, and not at all with groups off', async () => {
+		for (const on of [{ groupHost: 'https://host.example' }, { groups: 'true' }]) {
+			expect((await configured(on)).delegated).toMatchObject({
+				metadataPath: '/oauth/group/client-metadata.json',
+				redirectPath: '/oauth/group/callback',
+				accept: expect.any(Function)
+			});
+		}
+		expect((await configured({})).delegated).toBeUndefined();
 	});
 });

@@ -202,7 +202,8 @@ describe('the callback', () => {
 		await expect(GET(callback(ALICE))).rejects.toMatchObject({
 			location: `/groups/${GROUP}?link=linked`
 		});
-		expect(mocks.finishGroupLink.mock.calls[0][1]).toBe(ALICE);
+		// Who is signed in is the sign-in library's to read, from the request.
+		expect(mocks.finishGroupLink.mock.calls[0]).toHaveLength(1);
 	});
 
 	it('opens the form for a new event as the group, once approved for posting', async () => {
