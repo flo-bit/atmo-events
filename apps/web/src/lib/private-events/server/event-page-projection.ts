@@ -9,13 +9,13 @@ import {
 	eventSpace,
 	eventUri,
 	RSVP_COLLECTION,
-	RSVP_STATUSES,
 	type EventAddress,
 	type RsvpStatus
 } from '../ids';
 import type { CallerSession } from './caller';
 import {
 	flatEvent,
+	rsvpStatus,
 	withoutSelfLoading,
 	type Guest,
 	type Person,
@@ -42,12 +42,6 @@ export const STALE_MS = 60_000;
 const RSVP_PAGE = 200;
 const MAX_RSVP_PAGES = 10;
 
-function rsvpStatus(address: EventAddress, value: Record<string, unknown>): RsvpStatus | null {
-	const subject = value.subject as { uri?: unknown } | undefined;
-	if (subject?.uri !== eventUri(address)) return null;
-	return RSVP_STATUSES.find((s) => value.status === `${RSVP_COLLECTION}#${s}`) ?? null;
-}
-
 function asPerson(did: string, known: SpacePerson | undefined): Person {
 	const avatar = known?.avatar
 		? { $type: 'blob', ref: { $link: known.avatar.cid }, mimeType: known.avatar.mimeType }
@@ -57,6 +51,34 @@ function asPerson(did: string, known: SpacePerson | undefined): Person {
 		...(known?.handle ? { handle: known.handle } : {}),
 		...(known?.displayName || avatar ? { value: { displayName: known?.displayName, avatar } } : {})
 	};
+}
+
+/** The most people the package names in one call; it refuses more. */
+const NAMES_PER_CALL = 200;
+/** How many such calls run at once: each fetches what it doesn't hold, a few at a time, under its
+ *  own time limit. */
+const NAME_CALLS_AT_ONCE = 3;
+
+/** Everyone the page shows, named in calls of at most NAMES_PER_CALL. Someone left unnamed is
+ *  shown by their DID. */
+async function namePeople(
+	runtime: IntegratedSpacesRuntime,
+	dids: string[]
+): Promise<Map<string, Person>> {
+	const unique = [...new Set(dids)];
+	const calls: string[][] = [];
+	for (let i = 0; i < unique.length; i += NAMES_PER_CALL) {
+		calls.push(unique.slice(i, i + NAMES_PER_CALL));
+	}
+	const people = new Map<string, Person>();
+	const nameNext = async () => {
+		for (let call = calls.shift(); call; call = calls.shift()) {
+			const named = await runtime.namePeople(call);
+			for (const [did, p] of Object.entries(named)) people.set(did, asPerson(did, p));
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(NAME_CALLS_AT_ONCE, calls.length) }, nameNext));
+	return people;
 }
 
 /** The event's record, or null when the projection hasn't got it. */
@@ -157,10 +179,7 @@ export async function readPrivateEventPageFromProjection(
 	const members =
 		caller.did === host ? await runtime.listSpaceMembers({ session: caller, space }) : null;
 	const memberDids = members?.members.map((m) => m.did) ?? [];
-	const named = await runtime.namePeople([
-		...new Set([host, ...shown.map(({ did }) => did), ...memberDids])
-	]);
-	const people = new Map(Object.entries(named).map(([did, p]) => [did, asPerson(did, p)]));
+	const people = await namePeople(runtime, [host, ...shown.map(({ did }) => did), ...memberDids]);
 
 	const going: AttendeeInfo[] = [];
 	const interested: AttendeeInfo[] = [];

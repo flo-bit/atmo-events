@@ -25,7 +25,8 @@ import { parseSpaceUri } from '#lib/spaces/uri.js';
 import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace-data';
 import {
 	mainSchema as eventSchema,
-	mediaSchema
+	mediaSchema,
+	uriSchema
 } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
@@ -48,10 +49,16 @@ import { readPrivateEventPageFromProjection } from './event-page-projection';
 import {
 	eventFromProjection,
 	eventPictureFromProjection,
-	eventsInSpaces,
-	storedEventFromProjection
+	eventsInSpaces
 } from './projection-reads';
-import { forgetSpace, projectionOn, refreshMembers, revokeGuest, syncOwnWrite } from './projection';
+import {
+	forgetSpace,
+	projectionOn,
+	refreshMembers,
+	revokeGuest,
+	syncInBackground,
+	syncOwnWrite
+} from './projection';
 
 /** After a write that went through, brings the projection up to date, when it is on. A failure here
  *  is not the write's: the next page view catches up. */
@@ -181,19 +188,21 @@ function keepUnshown(record: Record<string, unknown>, stored: Record<string, unk
 	}
 }
 
-/** What the private projection takes: it checks each event against the lexicon and drops one it
- *  refuses whole, for every guest, where a page leaves out only what is refused (`flatEvent`). The
- *  record from the page was checked before this; what `keepUnshown` put back from the stored one
- *  may not pass, and is left out if so.
+/** What the private projection takes, when it is on: it checks each event against the lexicon and
+ *  drops one it refuses whole, for every guest, where a page leaves out only what is refused
+ *  (`flatEvent`). The record from the page was checked before this; of what `keepUnshown` put back
+ *  from the stored one, an image link the lexicon refuses is left out. The poster stays: the
+ *  lexicon doesn't name it, so takes any. With the projection off, nothing is left out.
  *
  *  Only atmo's own writes pass through here, so an event stored before the lexicon checked its
  *  pictures, or written by another app, can still be dropped. When @atmo-dev/contrail-spaces has its
- *  per-collection `prepare` hook, this moves there (projection.ts) and mends those too, as
- *  `flatEvent` does for a page. */
+ *  per-collection `prepareRecord` hook, this moves there (projection.ts) and mends those too, by
+ *  leaving out what the lexicon refuses: the hook may only remove, never change a value. */
 function forTheProjection(record: Record<string, unknown>): void {
-	if (v.safeParse(eventSchema, record).ok) return;
-	delete record.poster;
-	if (Array.isArray(record.uris)) record.uris = record.uris.filter((link) => !isEventImage(link));
+	if (!projectionOn() || !Array.isArray(record.uris)) return;
+	record.uris = record.uris.filter(
+		(link) => !isEventImage(link) || v.safeParse(uriSchema, link).ok
+	);
 }
 
 /** Each item an image blob atmo would serve, as the editor sends one it uploaded. */
@@ -214,16 +223,17 @@ export async function savePrivateEvent(
 		throw new PrivateEventRefused('not-an-event');
 	}
 	const address = singleEvent(caller.did, input.rkey);
+	const reader = credentialSpaceReader(caller);
 	try {
 		const space = await ensurePrivateSpace(caller, address.spaceKey);
-		const stored = projectionOn()
-			? await storedEventFromProjection(caller, address)
-			: await credentialSpaceReader(caller).get({
-					space,
-					repo: caller.did,
-					collection: EVENT_COLLECTION,
-					rkey: address.rkey
-				});
+		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
+		// must be what is stored now.
+		const stored = await reader.get({
+			space,
+			repo: caller.did,
+			collection: EVENT_COLLECTION,
+			rkey: address.rkey
+		});
 		keepUnshown(record, stored?.value);
 		forTheProjection(record);
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
@@ -350,15 +360,11 @@ async function readEvent(
 	}
 }
 
-/** The event as a page takes it, from the projection when it is on, else live; null when it isn't
- *  there for the caller. */
-function eventFor(caller: CallerSession, address: EventAddress): Promise<FlatEventRecord | null> {
-	return projectionOn()
-		? eventFromProjection(caller, address)
-		: readEvent(credentialSpaceReader(caller), address);
-}
-
-function rsvpStatus(address: EventAddress, value: Record<string, unknown>): RsvpStatus | null {
+/** What an answer's record says, when it answers this event; null otherwise. */
+export function rsvpStatus(
+	address: EventAddress,
+	value: Record<string, unknown>
+): RsvpStatus | null {
 	const subject = value.subject as { uri?: unknown } | undefined;
 	if (subject?.uri !== eventUri(address)) return null;
 	return RSVP_STATUSES.find((s) => value.status === `${RSVP_COLLECTION}#${s}`) ?? null;
@@ -552,21 +558,26 @@ async function readLivePage(
 	};
 }
 
-/** The event alone, read with the caller's own access; null when it isn't there for them. */
+/** The event alone, read with the caller's own access, from the projection when it is on, else
+ *  live; null when it isn't there for them. */
 export async function readPrivateEvent(
 	caller: CallerSession,
 	address: EventAddress
 ): Promise<FlatEventRecord | null> {
-	return eventFor(caller, address);
+	return projectionOn()
+		? eventFromProjection(caller, address)
+		: readEvent(credentialSpaceReader(caller), address);
 }
 
-/** The caller's own event as stored, for its edit page; null when absent. */
+/** The caller's own event as stored, for its edit page; null when absent. From the PDS even with
+ *  the projection on: an edit saves what the page was filled with, so a copy that is behind would
+ *  put back what was changed since. */
 export async function readPrivateEventForEdit(
 	caller: CallerSession,
 	rkey: string
 ): Promise<FlatEventRecord | null> {
 	requireHost(caller);
-	return eventFor(caller, singleEvent(caller.did, rkey));
+	return readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
 }
 
 function requireAccess(caller: CallerSession, host: string): void {
@@ -610,19 +621,24 @@ function ownRsvp(caller: CallerSession, address: EventAddress) {
 /** Written with a put, into the person's own repo in the space, never their public repo. The server
  *  picks the space, the key (the event's) and the subject (read with their own access, which also
  *  proves they are let in). `cid` is the event's as the page showed it, so no one answers a version
- *  they never saw. */
+ *  they never saw. The event is read from the PDS even with the projection on, whose copy can be
+ *  behind it. */
 export async function putPrivateRsvp(
 	caller: CallerSession,
 	address: EventAddress,
 	input: { status: RsvpStatus; cid: string | null }
 ): Promise<void> {
 	requireAccess(caller, address.host);
-	const event = await eventFor(caller, address).catch((e) => {
+	const event = await readEvent(credentialSpaceReader(caller), address).catch((e) => {
 		console.error(`[private-events] event unread for an answer: ${errorKind(e)}`);
 		throw new PrivateEventRefused('unchecked');
 	});
 	if (!event?.cid) throw new PrivateEventRefused('no-event');
-	if (input.cid !== event.cid) throw new PrivateEventRefused('changed');
+	if (input.cid !== event.cid) {
+		// The page showed the projection's copy, which is behind: so that a reload shows this version.
+		if (projectionOn()) syncInBackground(caller, eventSpace(address), address.host);
+		throw new PrivateEventRefused('changed');
+	}
 	const record = {
 		$type: RSVP_COLLECTION,
 		status: `${RSVP_COLLECTION}#${input.status}`,

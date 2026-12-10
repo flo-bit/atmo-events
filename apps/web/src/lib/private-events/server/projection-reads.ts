@@ -8,32 +8,24 @@ import { parseSpaceUri } from '#lib/spaces/uri.js';
 import { eventSpace, PRIVATE_CALENDAR_TYPE, singleEvent, type EventAddress } from '../ids';
 import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
-import { eventRow, type Row } from './event-page-projection';
+import { eventRow } from './event-page-projection';
 import { flatEvent } from './events';
 import { inSpace, NotLetIn, projection } from './projection';
-
-/** The host's record as stored; null when it isn't there for the caller. */
-export async function storedEventFromProjection(
-	caller: CallerSession,
-	address: EventAddress
-): Promise<Row | null> {
-	try {
-		return await inSpace(caller, eventSpace(address), (runtime) =>
-			eventRow(runtime, caller, address)
-		);
-	} catch (e) {
-		if (e instanceof NotLetIn) return null;
-		throw e;
-	}
-}
 
 /** As a page takes it; null when it isn't there for the caller, or isn't an event. */
 export async function eventFromProjection(
 	caller: CallerSession,
 	address: EventAddress
 ): Promise<FlatEventRecord | null> {
-	const row = await storedEventFromProjection(caller, address);
-	return row ? flatEvent(address.host, row) : null;
+	try {
+		const row = await inSpace(caller, eventSpace(address), (runtime) =>
+			eventRow(runtime, caller, address)
+		);
+		return row ? flatEvent(address.host, row) : null;
+	} catch (e) {
+		if (e instanceof NotLetIn) return null;
+		throw e;
+	}
 }
 
 /** One picture the event cites, read by the projection from the host's server with the space's
@@ -76,6 +68,28 @@ export async function eventPictureFromProjection(
 const LIST_LIMIT = 100;
 const MAX_PAGES = 10;
 
+/** How many of the list's spaces are read at once. A space whose grant lapsed, or that they were
+ *  added to and never opened, is read only after a round of requests to PDSes for access. */
+const READS_AT_ONCE = 6;
+
+/** `work` for each item, at most `atOnce` at a time; the results in the items' order. */
+async function inTurns<T, R>(
+	items: T[],
+	atOnce: number,
+	work: (item: T) => Promise<R>
+): Promise<R[]> {
+	const results: R[] = [];
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			results[i] = await work(items[i]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(atOnce, items.length) }, worker));
+	return results;
+}
+
 /** The spaces the projection knows this person in: those they read, those whose grant lapsed, and
  *  those a host's guest list names them in though they never opened them here. Candidates only:
  *  each is read through `inSpace`, which asks the space's PDS again when their grant has lapsed. */
@@ -101,7 +115,7 @@ async function projectedSpaces(
 }
 
 /** Each listed space's event, read as a page would; `unread` counts those that failed. Someone not
- *  let in, and a space without an event, are left out. */
+ *  let in, a space without an event, and a group's calendar are left out. */
 export async function eventsInSpaces(
 	caller: CallerSession,
 	listed: { spaces: string[]; cutOff: boolean }
@@ -109,20 +123,22 @@ export async function eventsInSpaces(
 	const fromProjection = await projectedSpaces(caller);
 	const spaces = [...new Set([...listed.spaces, ...fromProjection.spaces])];
 	let unread = 0;
-	const found = await Promise.all(
-		spaces.map(async (uri) => {
-			// Not a private calendar's address: skip it.
-			const parsed = parseSpaceUri(uri);
-			if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
-			const address = singleEvent(parsed.authority, parsed.key);
-			const event = await eventFromProjection(caller, address).catch((e) => {
-				console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
-				unread++;
-				return null;
-			});
-			return event ? { address, event } : null;
-		})
-	);
+	const found = await inTurns(spaces, READS_AT_ONCE, async (uri) => {
+		// Not a private calendar's address: skip it.
+		const parsed = parseSpaceUri(uri);
+		if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
+		// A group's calendar has the same type: `inSpace` refuses it by its published policy before
+		// letting anyone in, so it is left out as one they may not read. If that policy can't be read,
+		// nothing is read and the space counts as unread. Its members-only events are read live, by the
+		// groups code.
+		const address = singleEvent(parsed.authority, parsed.key);
+		const event = await eventFromProjection(caller, address).catch((e) => {
+			console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
+			unread++;
+			return null;
+		});
+		return event ? { address, event } : null;
+	});
 	return {
 		found: found.filter((f) => f !== null),
 		incomplete: listed.cutOff || fromProjection.cutOff || unread > 0

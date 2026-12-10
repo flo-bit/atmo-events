@@ -14,12 +14,15 @@ import {
 	SpaceProtocolError
 } from '@atmo-dev/contrail-spaces';
 import { getDelegationToken } from '@atmo-dev/contrail-spaces/consumer';
+import { GROUP_POLICY_TYPE } from '@atmo-dev/groups/ids';
 import {
 	createSpacesWorker,
 	SpacesRuntimeError,
 	type IntegratedSpacesRuntime
 } from '@atmo-dev/contrail-spaces/worker';
 import { ensureInit } from '#lib/contrail/index.js';
+import { ttlCache } from '#lib/groups/server/limits.js';
+import { errorKind } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
 import eventLexicon from '../../../../lexicons/pulled/community/lexicon/calendar/event.json';
 import rsvpLexicon from '../../../../lexicons/pulled/community/lexicon/calendar/rsvp.json';
@@ -177,14 +180,21 @@ const noCredential = (cause: unknown) =>
 
 const identities = new SpaceIdentityResolver(protocol);
 
-/** The package checks a memberspace's published policy for publicRead and publicWrite only. atmo
- *  also refuses one that shows its people to everyone (`policyRefusal` in ./events.ts): another
- *  app made it under the same type, and it is not a single event's. Read with the caller's own
- *  credential, since only the owner may call getSpace. Remove once the package checks
- *  publishMembers itself. */
-async function publishesMembers(caller: CallerSession, space: string): Promise<boolean> {
+/** Spaces whose published policy is a group's, kept in this isolate for a few minutes so a group's
+ *  calendar listed on someone's PDS costs its three requests once, not on every Your events load.
+ *  Kept by space alone: the policy is the authority's own record, checked against its key, and the
+ *  same for every reader. Only "a group's" is kept; another kind or a failed read asks again. */
+const groupCalendars = ttlCache<true>(5 * 60_000, 256);
+
+/** Whether the space's published policy says it is not a single private event's, though it has the
+ *  same type. A group's calendar: its members-only events are read live by the groups code, and it
+ *  is never let into or synced here. A memberspace that shows its people to everyone (the package
+ *  checks publicRead and publicWrite only; `policyRefusal` in ./events.ts): another app made it.
+ *  Read with the caller's own credential, since only the owner may call getSpace. */
+async function notASingleEvent(caller: CallerSession, space: string): Promise<boolean> {
 	const authority = parseSpaceUri(space)?.authority;
 	if (!authority) return true;
+	if (groupCalendars.get(space)) return true;
 	const authorityPds = await identities.resolvePds(authority);
 	const transport = await authorizeSpaceSync({
 		authorityPds,
@@ -193,7 +203,12 @@ async function publishesMembers(caller: CallerSession, space: string): Promise<b
 	});
 	const kemDidKey = await identities.resolveKemKey(authority);
 	const policy = await getPublishedSpacePolicy(transport, authorityPds, space, { kemDidKey });
-	return (policy as { publishMembers?: unknown } | null)?.publishMembers === true;
+	const found = policy as { $type?: unknown; publishMembers?: unknown } | null;
+	if (found?.$type === GROUP_POLICY_TYPE) {
+		groupCalendars.set(space, true);
+		return true;
+	}
+	return found?.publishMembers === true;
 }
 
 /** Asks the space's PDS whether this person may read it, with their own delegation, and starts or
@@ -208,7 +223,7 @@ async function confirmAccess(caller: CallerSession, space: string) {
 			...(rediscover ? { rediscover } : {})
 		});
 	try {
-		if (await publishesMembers(caller, space)) throw new NotLetIn();
+		if (await notASingleEvent(caller, space)) throw new NotLetIn();
 		try {
 			return await ask(false);
 		} catch (cause) {
@@ -248,6 +263,13 @@ export async function syncOwnWrite(caller: CallerSession, space: string): Promis
 	await inSpace(caller, space, (runtime) =>
 		runtime.syncSpace({ userDid: caller.did, space, repo: caller.did, wait: true })
 	);
+}
+
+/** Reads `repo` in the space again in the background, not awaited; a failure is only logged. */
+export function syncInBackground(caller: CallerSession, space: string, repo: string): void {
+	projection()
+		.syncSpace({ userDid: caller.did, space, repo })
+		.catch((e) => console.info(`[private-events] background sync not started: ${errorKind(e)}`));
 }
 
 /** After the host changed who is on the list: the stored member list is read again. */
