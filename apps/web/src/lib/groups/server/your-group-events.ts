@@ -1,0 +1,138 @@
+// A member's own members-only events for Your events: those they have answered going or interested,
+// in the calendar space of each group their own PDS lists among the calendar spaces they have
+// written in. Each is read with their own access at the group's host, so the host still decides;
+// one they were taken out of, or that is gone, is left out. Each group is read on its own, and one
+// that fails or is slow is left out alone. Nothing here is kept, and nothing reaches the index.
+import type { FlatEventRecord } from '#lib/contrail.js';
+import type { CallerSession } from '#lib/private-events/server/caller.js';
+import type { RsvpStatus } from '#lib/private-events/ids.js';
+import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
+import { SELF_KEY } from '../ids';
+import { readMembersOnlyEvent, readOwnAnswers } from './calendar-read';
+import { resolveGroup } from './group';
+import { allowedHostOrigin } from './host-api';
+import { personAt } from './host';
+import { groupHostName } from './known-group';
+import { errorKind } from './xrpc';
+
+const ANSWERS: RsvpStatus[] = ['going', 'interested'];
+
+export interface MyGroupEvent {
+	event: FlatEventRecord;
+	/** Its page under the group. */
+	href: string;
+	/** The group, by its public name, else its handle, else its DID. */
+	group: { name: string };
+}
+
+/** The group and key of a calendar space, in either address form a PDS may list it in. */
+function calendarOf(uri: string): { groupDid: string; key: string } | null {
+	const match =
+		/^at:space\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(uri) ??
+		/^at:\/\/([^/]+)\/space\/([^/]+)\/([^/]+)$/.exec(uri);
+	if (!match || match[2] !== CALENDAR_SPACE_TYPE) return null;
+	return { groupDid: match[1], key: match[3] };
+}
+
+export interface MyGroupEvents {
+	events: MyGroupEvent[];
+	/** A group's calendar held more of their answers than are read, so one they are going to may be
+	 *  missing. Not set for a group that could not be read, which is left out alone. */
+	cutOff: boolean;
+}
+
+const NONE: MyGroupEvents = { events: [], cutOff: false };
+
+/** Theirs in one group's calendar, `self`, as the event's own page reads it. */
+async function inGroup(
+	caller: CallerSession,
+	groupDid: string,
+	key: string
+): Promise<MyGroupEvents> {
+	if (key !== SELF_KEY) return NONE;
+	const space = calendarSpaceUri(groupDid);
+	const group = await resolveGroup(groupDid);
+	// At a host this site does not ask, there is no event for anyone here, as on its page.
+	const origin = group ? allowedHostOrigin(group.pds) : null;
+	if (!group || !origin) return NONE;
+	// One for the group, so its reads share one credential. A member taken out is refused it
+	// here, and this throws.
+	const reader = personAt(caller).reader({ did: groupDid, origin });
+	// Each event they answered, by their newest answer to it, whichever app wrote it.
+	const own = await readOwnAnswers(reader, groupDid, caller.did, space);
+	const keys = [...own.byEvent]
+		.filter(([, answers]) => {
+			const status = answers[0]?.status;
+			return status != null && ANSWERS.includes(status);
+		})
+		.map(([event]) => event);
+	if (keys.length === 0) return { events: [], cutOff: own.cutOff };
+	const [events, publicName] = await Promise.all([
+		Promise.all(
+			keys.map((rkey) =>
+				readMembersOnlyEvent(reader, groupDid, rkey, space).catch((e) => {
+					console.info(`[groups] a members-only event unread for Your events: ${errorKind(e)}`);
+					return null;
+				})
+			)
+		),
+		groupHostName(groupDid)
+	]);
+	// Named as the rest of the site names a group: the handle came with its host, just looked up.
+	const name = publicName ?? group.handle ?? groupDid;
+	return {
+		events: events
+			.filter((event): event is FlatEventRecord => event !== null)
+			.map((event) => ({
+				event,
+				href: `/groups/${encodeURIComponent(groupDid)}/events/${encodeURIComponent(event.rkey)}`,
+				group: { name }
+			})),
+		cutOff: own.cutOff
+	};
+}
+
+/** The members-only events they are going to or interested in, from the listed `spaces` that are
+ *  groups' calendars. A group not read by `deadline` (ms since the epoch; Infinity waits for each)
+ *  is left out, as is one whose read fails; `keepGoing` is handed each read still running then.
+ *  `cutOff` when a group read held more of their answers than are read. Never throws. */
+export async function myGroupEvents(
+	caller: CallerSession,
+	spaces: string[],
+	deadline: number,
+	keepGoing: (reading: Promise<unknown>) => void = () => {}
+): Promise<MyGroupEvents> {
+	const groups = new Map<string, { groupDid: string; key: string }>();
+	for (const uri of spaces) {
+		const calendar = calendarOf(uri);
+		if (calendar && calendar.groupDid !== caller.did)
+			groups.set(`${calendar.groupDid} ${calendar.key}`, calendar);
+	}
+	if (groups.size === 0) return NONE;
+	const found = await Promise.all(
+		[...groups.values()].map(async ({ groupDid, key }) => {
+			const reading = inGroup(caller, groupDid, key).catch((e): MyGroupEvents => {
+				console.info(`[groups] a group's calendar unread for Your events: ${errorKind(e)}`);
+				return NONE;
+			});
+			if (!Number.isFinite(deadline)) return reading;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const late = new Promise<'late'>((resolve) => {
+				timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()));
+			});
+			try {
+				const events = await Promise.race([reading, late]);
+				if (events !== 'late') return events;
+				keepGoing(reading);
+				console.info("[groups] a group's calendar too slow for Your events");
+				return NONE;
+			} finally {
+				clearTimeout(timer);
+			}
+		})
+	);
+	return {
+		events: found.flatMap((group) => group.events),
+		cutOff: found.some((group) => group.cutOff)
+	};
+}

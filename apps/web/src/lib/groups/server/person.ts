@@ -3,7 +3,13 @@
 // credential for it only to someone the space's policy lets read it. So a public group's meta
 // space is read by anyone whose PDS has spaces, and a private one, and the members space, by its
 // members alone. Each read goes to the group's host at the origin given, as already checked.
-import { isGroupsError, isRefusal, type GroupAt as HostedGroup } from '@atmo-dev/groups';
+import {
+	isGroupsError,
+	isRefusal,
+	parseMembership,
+	type GroupAt as HostedGroup
+} from '@atmo-dev/groups';
+import { MEMBERSHIP_COLLECTION, membershipRkey, membersSpaceUri } from '@atmo-dev/groups/ids';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { GroupJoinPolicy } from '../ids';
 import { shownMeta, type GroupMeta } from './group';
@@ -46,4 +52,24 @@ export const isAmbiguousDenial = (e: unknown): boolean => isRefusal(e, 'space-no
  *  permission (`isPermissionRefusal`) or of the app. */
 export function isMemberAsPerson(caller: CallerSession, group: PinnedGroup): Promise<boolean> {
 	return personAt(caller).isMember(group);
+}
+
+/** The person's own roles, from their membership in the group's members space, read with their
+ *  own access at the group's host as pinned, as `isMemberAsPerson` reads it; null when they hold
+ *  none. Throws when it could not be read, a refusal included. The package reads whether there is
+ *  a membership, not its roles, so this reads the record itself. */
+export async function readRolesAsPerson(
+	caller: CallerSession,
+	group: PinnedGroup
+): Promise<string[] | null> {
+	const found = await personAt(caller)
+		.reader(group)
+		.get({
+			space: membersSpaceUri(group.did),
+			repo: group.did,
+			collection: MEMBERSHIP_COLLECTION,
+			rkey: membershipRkey(caller.did)
+		});
+	const membership = found && parseMembership(found.rkey, found.value);
+	return membership && membership.roles.length > 0 ? membership.roles : null;
 }

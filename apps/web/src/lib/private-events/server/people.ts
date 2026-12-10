@@ -26,13 +26,18 @@ const PROFILES_WAIT_MS = 3_000;
 
 /** What a public page shows of each person, from one lookup in atmo's index for all of them.
  *  Someone moderation hides, or with no profile, is left out, and so is everyone when the index
- *  can't be read or doesn't answer in time, so the page names them by handle as before. */
-export async function publicProfiles(dids: string[]): Promise<Map<string, PublicProfile>> {
+ *  can't be read or doesn't answer in time, so the page names them by handle as before.
+ *  `indexedOnly`: from what the index already holds, fetching and writing nothing, for people
+ *  found where the index must not learn of them. */
+export async function publicProfiles(
+	dids: string[],
+	{ indexedOnly = false }: { indexedOnly?: boolean } = {}
+): Promise<Map<string, PublicProfile>> {
 	const found = new Map<string, PublicProfile>();
 	if (dids.length === 0) return found;
 	// Kept going past the wait: a Worker cuts off what a response leaves running, and the index
 	// shares a lookup in flight with later requests, which would then wait on one that never ends.
-	const lookup = profilesOf(env.DB, dids);
+	const lookup = profilesOf(env.DB, dids, { indexedOnly });
 	waitUntil(lookup.catch(() => {}));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<null>((resolve) => {

@@ -10,6 +10,8 @@ import {
 	type FlatEventRecord
 } from '#lib/contrail.js';
 import { actorToDid } from '#lib/actor.js';
+import { mayBeGroupCalendar } from '#lib/groups/server/listed-calendar.js';
+import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import {
@@ -352,11 +354,15 @@ export interface Person {
 	value?: { displayName?: string; avatar?: unknown };
 }
 
-/** Everyone a page shows, from one lookup of public profiles for all of them. */
-export async function namePeople(dids: string[]): Promise<Map<string, Person>> {
+/** Everyone a page shows, from one lookup of public profiles for all of them. `indexedOnly`: from
+ *  what atmo's index already holds, which learns nothing of who was asked about. */
+export async function namePeople(
+	dids: string[],
+	options: { indexedOnly?: boolean } = {}
+): Promise<Map<string, Person>> {
 	const unique = [...new Set(dids)];
 	const [profiles, handles] = await Promise.all([
-		publicProfiles(unique),
+		publicProfiles(unique, options),
 		Promise.all(unique.map((did) => verifiedHandle(did)))
 	]);
 	return new Map(
@@ -651,6 +657,9 @@ async function listedSpaces(
 export interface MyPrivateEvent {
 	event: FlatEventRecord;
 	href: string;
+	/** For a group's members-only event: the group, by its public name, else its handle,
+	 *  else its DID. */
+	group?: { name: string };
 }
 
 interface MyPrivateEvents {
@@ -659,34 +668,54 @@ interface MyPrivateEvents {
 	incomplete: boolean;
 }
 
+/** What to read beside their private events: the members-only events of their groups. A group not
+ *  read by `groupsBy` is left out; `keepGoing` gets its read. */
+export interface Wanted {
+	groups: boolean;
+	groupsBy?: number;
+	keepGoing?: (reading: Promise<unknown>) => void;
+}
+
 /** Events they host or have answered, by their own PDS. It keeps spaces they were taken off or never
- *  let into, and misses ones they haven't written in, so each is read before it is listed. */
-export async function myPrivateEvents(caller: CallerSession): Promise<MyPrivateEvents> {
+ *  let into, and misses ones they haven't written in, so each is read before it is listed. With
+ *  `groups`, also the members-only events they are going to or interested in, from the calendar
+ *  spaces of groups it lists; `incomplete` says nothing of a group that could not be read, which is
+ *  left out alone, only of one that held more of their answers than are read. */
+export async function myPrivateEvents(
+	caller: CallerSession,
+	wanted: Wanted = { groups: false }
+): Promise<MyPrivateEvents> {
 	// Without a guest's grant, the PDS answers only for their own spaces.
 	const { spaces, cutOff } = await listedSpaces(caller, !holdsGuestGrant(caller.scope));
 
 	const reader = credentialSpaceReader(caller);
 	let unread = 0;
-	const events = await Promise.all(
-		spaces.map(async (uri): Promise<MyPrivateEvent | null> => {
-			// Not a private calendar's address: skip it.
-			const parsed = parseSpaceUri(uri);
-			if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
-			const address = singleEvent(parsed.authority, parsed.key);
-			const event = await readEvent(reader, address).catch((e) => {
-				console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
-				unread++;
-				return null;
-			});
-			if (!event) return null;
-			const hostHandle = await verifiedHandle(parsed.authority);
-			return { event, href: privateEventPath(hostHandle ?? parsed.authority, parsed.key) };
-		})
-	);
+	const [events, inGroups] = await Promise.all([
+		Promise.all(
+			spaces.map(async (uri): Promise<MyPrivateEvent | null> => {
+				// Not a private calendar's address: skip it.
+				const parsed = parseSpaceUri(uri);
+				if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
+				const address = singleEvent(parsed.authority, parsed.key);
+				const event = await readEvent(reader, address).catch((e) => {
+					console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
+					if (!mayBeGroupCalendar(caller.did, parsed)) unread++;
+					return null;
+				});
+				if (!event) return null;
+				const hostHandle = await verifiedHandle(parsed.authority);
+				return { event, href: privateEventPath(hostHandle ?? parsed.authority, parsed.key) };
+			})
+		),
+		wanted.groups && holdsGuestGrant(caller.scope)
+			? myGroupEvents(caller, spaces, wanted.groupsBy ?? Infinity, wanted.keepGoing)
+			: { events: [], cutOff: false }
+	]);
 	return {
-		events: events
-			.filter((event): event is MyPrivateEvent => event !== null)
-			.sort((a, b) => Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt)),
-		incomplete: cutOff || unread > 0
+		events: [
+			...events.filter((event): event is MyPrivateEvent => event !== null),
+			...inGroups.events
+		].sort((a, b) => Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt)),
+		incomplete: cutOff || unread > 0 || inGroups.cutOff
 	};
 }

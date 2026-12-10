@@ -50,6 +50,7 @@ describe("a person's sign-in permissions, with groups", () => {
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 			'space:org.atgrp.members?authority=*&action=read_self'
 		];
+		// Private events declare the guest scope already, which groups ask for too: it is declared once.
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([
 			...scopes,
 			...HOST_SCOPES,

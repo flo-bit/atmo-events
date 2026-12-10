@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitUntil } from 'cloudflare:workers';
 import { clearSpaceLookups } from '#lib/spaces/server/space-credential.js';
 import { HOST_SCOPE } from '../scopes';
-import { addGuest, PrivateEventRefused } from './events';
+import { addGuest, namePeople, PrivateEventRefused } from './events';
 import { publicProfiles, verifiedHandle } from './people';
 
 const profilesOf = vi.fn();
@@ -181,6 +181,19 @@ describe('publicProfiles', () => {
 		expect(done).toBe(false);
 		finish();
 		await vi.waitFor(() => expect(done).toBe(true));
+	});
+
+	it('asks the index only for what it holds when told to, through namePeople too', async () => {
+		profilesOf.mockResolvedValue({});
+		await publicProfiles([ALICE]);
+		expect(profilesOf).toHaveBeenLastCalledWith(expect.anything(), [ALICE], { indexedOnly: false });
+		await publicProfiles([ALICE], { indexedOnly: true });
+		expect(profilesOf).toHaveBeenLastCalledWith(expect.anything(), [ALICE], { indexedOnly: true });
+		people('did:plc:nobody');
+		await namePeople([ALICE, BOB], { indexedOnly: true });
+		expect(profilesOf).toHaveBeenLastCalledWith(expect.anything(), [ALICE, BOB], {
+			indexedOnly: true
+		});
 	});
 
 	it('does not ask the index about no one', async () => {

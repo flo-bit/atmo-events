@@ -22,6 +22,7 @@ import {
 	optionalPermissions,
 	rejectedForScope,
 	rememberAttempt,
+	requiredScopesFor,
 	takeAttempt,
 	withoutAuthError,
 	type LoginAttempt
@@ -78,7 +79,9 @@ async function start(
 		...(handle === undefined ? {} : { handle }),
 		meetings: context.meetings === true,
 		groups: context.groups === true,
-		optional: optionalPermissions(scope),
+		// What the page itself needs is not optional, though a permission it shares a scope with is:
+		// a group's sign-in asks for private events' guest scope, which members-only events take.
+		optional: optionalPermissions(scope.filter((s) => !requiredScopesFor(context).includes(s))),
 		// The address bar's page, as the OAuth library takes it by default, but not as it is: it may
 		// still carry an earlier attempt's error. A group's "Sign in to join" names its own.
 		returnTo: returnTo ?? withoutAuthError(new URL(location.href)),

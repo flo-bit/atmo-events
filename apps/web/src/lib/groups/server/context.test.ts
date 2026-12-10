@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env, waitUntil } from 'cloudflare:workers';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
 import { GroupsError } from '@atmo-dev/groups';
+import { MEMBERS_ONLY_SCOPES } from '../scopes';
 import { memoryKV, type MemoryKV } from './__fixtures__/kv';
 import { clearRoleDropNote } from './role-note';
 
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	groupSignInAvailable: vi.fn(),
 	hasGroupSession: vi.fn(),
 	unlinkGroup: vi.fn(),
+	postRefused: vi.fn(),
 	readMetaAsPerson: vi.fn(),
 	isMemberAsPerson: vi.fn(),
 	actorGroups: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock('./sign-in', () => ({
 	groupHandle: () => vi.fn(),
 	groupSignInAvailable: mocks.groupSignInAvailable,
 	hasGroupSession: mocks.hasGroupSession,
+	postRefused: mocks.postRefused,
 	unlinkGroup: mocks.unlinkGroup
 }));
 vi.mock('./person', async (actual) => ({
@@ -78,6 +81,7 @@ import {
 	LINKED_READ_LIMIT_MS,
 	PUBLIC_READ_LIMIT_MS,
 	requireGroupWriter,
+	requireLinkedAbilities,
 	requireStoredLink
 } from './context';
 import { PROFILE_FRESH_MS } from './declared';
@@ -123,7 +127,8 @@ const ADMIN_SCOPE = [
 	'atproto',
 	`space:org.atgrp.meta?authority=${GROUP}&skey=self&action=read`,
 	'repo?collection=community.lexicon.calendar.event',
-	'blob?accept=image/*'
+	'blob?accept=image/*',
+	...MEMBERS_ONLY_SCOPES.map((scope) => scope.replace('authority=self', `authority=${GROUP}`))
 ].join(' ');
 const MEMBER_SCOPE = `atproto space:org.atgrp.meta?authority=${GROUP}&skey=self&action=read`;
 const linkedSession = (scope = ADMIN_SCOPE, aud = 'https://host.example') => ({
@@ -398,6 +403,53 @@ describe('groupView for someone who linked the group', () => {
 		});
 		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['posts members-only events only', 1],
+		['may only turn members-only events on', 0]
+	])('keeps a link that %s, which posts no public events', async (_, scope) => {
+		const granted = MEMBERS_ONLY_SCOPES[scope].replace('authority=self', `authority=${GROUP}`);
+		mocks.groupSession.mockResolvedValue(linkedSession(`${MEMBER_SCOPE} ${granted}`));
+		mocks.readGroupMeta.mockResolvedValue(meta);
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.isDeclared.mockResolvedValue(true);
+		const view = await groupView(GROUP, ALICE);
+		expect(view).toMatchObject({ hasLink: true, linked: { can: { post: false } } });
+		expect(view.roleRefused).toBeFalsy();
+		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
+	});
+
+	it('stops offering public posting once the host refused a post for the role, and keeps the rest', async () => {
+		mocks.groupSession.mockResolvedValue(linkedSession(ADMIN_SCOPE));
+		mocks.readGroupMeta.mockResolvedValue(meta);
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.postRefused.mockResolvedValue(true);
+		const view = await groupView(GROUP, ALICE);
+		expect(view).toMatchObject({
+			hasLink: true,
+			linked: { can: { post: false, membersOnly: true, turnOnMembersOnly: true } }
+		});
+		expect(view.roleRefused).toBeFalsy();
+		expect(mocks.postRefused).toHaveBeenCalledWith(GROUP, ALICE);
+		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
+	});
+
+	it('drops a link whose public post was refused for the role when it may do nothing else', async () => {
+		const publicOnly = ADMIN_SCOPE.split(' ')
+			.filter((scope) => !scope.includes('calendar.collection') && !scope.includes('atgrp.members'))
+			.join(' ');
+		mocks.groupSession.mockResolvedValue(linkedSession(publicOnly));
+		mocks.readGroupMeta.mockResolvedValue(meta);
+		mocks.repoHasDeclaration.mockResolvedValue(true);
+		mocks.isDeclared.mockResolvedValue(true);
+		mocks.postRefused.mockResolvedValue(true);
+		expect(await groupView(GROUP, ALICE)).toMatchObject({
+			linked: null,
+			hasLink: false,
+			roleRefused: true
+		});
+		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
 	it('asks to link again when the session cannot say what it was granted', async () => {
@@ -735,6 +787,7 @@ describe('a link to a group at another group host', () => {
 
 	it('is written through while the group is still there', async () => {
 		expect((await requireGroupWriter(GROUP, ALICE)).did).toBe(GROUP);
+		expect((await requireLinkedAbilities(GROUP, ALICE)).can.post).toBe(true);
 	});
 
 	it('is neither read nor written through at a blocked host, which nothing is offered for', async () => {
@@ -847,6 +900,58 @@ describe('requireGroupWriter', () => {
 		session.getTokenInfo.mockRejectedValue(new Error('D1 unavailable'));
 		mocks.groupSession.mockResolvedValue(session);
 		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+			status: 503,
+			body: { message: GROUP_UNCHECKED }
+		});
+	});
+
+	it("reads the group's spaces at the host the link was approved at", async () => {
+		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: 'https://b.example' });
+		mocks.groupSession.mockResolvedValue(linkedSession(ADMIN_SCOPE, 'https://b.example/'));
+		expect(await requireGroupWriter(GROUP, ALICE)).toMatchObject({ origin: 'https://b.example' });
+	});
+});
+
+describe('requireLinkedAbilities', () => {
+	it('says what the scope the host granted the link lets it do', async () => {
+		mocks.groupSession.mockResolvedValue(linkedSession());
+		const admin = await requireLinkedAbilities(GROUP, ALICE);
+		expect(admin.writer).toMatchObject({ did: GROUP });
+		expect(admin.can).toMatchObject({ turnOnMembersOnly: true, membersOnly: true });
+		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
+		expect((await requireLinkedAbilities(GROUP, ALICE)).can).toMatchObject({
+			turnOnMembersOnly: false,
+			membersOnly: false,
+			post: false
+		});
+	});
+
+	it('holds nothing when the scope cannot be read, and is the same 404 without a link', async () => {
+		mocks.groupSession.mockResolvedValue({
+			did: GROUP,
+			// The first read, for the session's host, finds it there, so the second decides.
+			getTokenInfo: vi
+				.fn()
+				.mockResolvedValueOnce(await linkedSession().getTokenInfo())
+				.mockRejectedValueOnce(new Error('unreadable'))
+		});
+		expect((await requireLinkedAbilities(GROUP, ALICE)).can).toMatchObject({
+			turnOnMembersOnly: false,
+			membersOnly: false
+		});
+		mocks.groupSession.mockResolvedValue(null);
+		await expect(requireLinkedAbilities(GROUP, ALICE)).rejects.toMatchObject({
+			status: 404,
+			body: { message: GROUP_NOT_FOUND }
+		});
+	});
+
+	it('is a 503 when the host the link was approved at cannot be read', async () => {
+		mocks.groupSession.mockResolvedValue({
+			did: GROUP,
+			getTokenInfo: vi.fn().mockRejectedValue(new Error('unreadable'))
+		});
+		await expect(requireLinkedAbilities(GROUP, ALICE)).rejects.toMatchObject({
 			status: 503,
 			body: { message: GROUP_UNCHECKED }
 		});

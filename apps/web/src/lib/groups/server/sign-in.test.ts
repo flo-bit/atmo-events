@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { memoryKV } from './__fixtures__/kv';
+import { memoryKV, type MemoryKV } from './__fixtures__/kv';
+import { MEMBERS_ONLY_SCOPES } from '../scopes';
 
 const mocks = vi.hoisted(() => ({
 	/** Who is signed in on the request. */
@@ -35,6 +36,8 @@ import {
 	groupSignInAvailable,
 	hasGroupSession,
 	linkedGroups,
+	notePostRefused,
+	postRefused,
 	startGroupLink,
 	unlinkGroup
 } from './sign-in';
@@ -43,6 +46,16 @@ const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
 const GROUP = 'did:plc:group';
 const params = (state = 's1') => new URLSearchParams({ state, code: 'c' });
+/** What a host grants a link that may post the group's public events. */
+const POSTS = [
+	'atproto',
+	'repo:community.lexicon.calendar.event?action=create&action=update&action=delete'
+];
+/** What it grants a link that may only turn the group's members-only events on. */
+const TURNS_ON = [
+	'atproto',
+	MEMBERS_ONLY_SCOPES[0].replace('authority=self', `authority=${GROUP}`)
+];
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -113,7 +126,7 @@ describe('finishGroupLink', () => {
 			ok: true,
 			owner: ALICE,
 			account: GROUP,
-			scope: [],
+			scope: POSTS,
 			state: { then: 'post' }
 		});
 		const query = params();
@@ -125,8 +138,29 @@ describe('finishGroupLink', () => {
 		});
 		expect(mocks.delegated.finish).toHaveBeenCalledExactlyOnceWith(query);
 
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
+		mocks.delegated.finish.mockResolvedValue({
+			ok: true,
+			owner: ALICE,
+			account: GROUP,
+			scope: POSTS
+		});
 		expect(await finishGroupLink(params())).toEqual({ ok: true, groupDid: GROUP, canPost: true });
+	});
+
+	it('says one that may only turn members-only events on cannot post yet', async () => {
+		mocks.delegated.finish.mockResolvedValue({
+			ok: true,
+			owner: ALICE,
+			account: GROUP,
+			scope: TURNS_ON,
+			state: { then: 'post' }
+		});
+		expect(await finishGroupLink(params())).toEqual({
+			ok: true,
+			groupDid: GROUP,
+			then: 'post',
+			canPost: false
+		});
 	});
 
 	it('takes no destination it does not know from the stored state', async () => {
@@ -134,14 +168,19 @@ describe('finishGroupLink', () => {
 			ok: true,
 			owner: ALICE,
 			account: GROUP,
-			scope: [],
+			scope: POSTS,
 			state: { then: 'https://evil.example' }
 		});
 		expect(await finishGroupLink(params())).not.toHaveProperty('then');
 	});
 
 	it('clears the note of an earlier drop for the role, for that person and group only, and forgets the list of groups at the host', async () => {
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
+		mocks.delegated.finish.mockResolvedValue({
+			ok: true,
+			owner: ALICE,
+			account: GROUP,
+			scope: POSTS
+		});
 		await finishGroupLink(params());
 		expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		expect(mocks.forgetHeldAtGroupHost).toHaveBeenCalledTimes(1);
@@ -151,7 +190,12 @@ describe('finishGroupLink', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		mocks.clearRoleDropNote.mockRejectedValue(new Error('KV unavailable'));
 		mocks.forgetHeldAtGroupHost.mockRejectedValue(new Error('KV unavailable'));
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
+		mocks.delegated.finish.mockResolvedValue({
+			ok: true,
+			owner: ALICE,
+			account: GROUP,
+			scope: POSTS
+		});
 		expect(await finishGroupLink(params())).toMatchObject({ ok: true, canPost: true });
 	});
 
@@ -315,6 +359,31 @@ describe("a person's links", () => {
 		expect(await linkedGroups(ALICE)).toEqual([GROUP]);
 		await unlinkGroup(GROUP, ALICE);
 		expect(mocks.delegated.revoke).toHaveBeenCalledExactlyOnceWith(GROUP);
+	});
+
+	it('remember a public post the host refused for the role, until the group is approved again or unlinked', async () => {
+		expect(await postRefused(GROUP, ALICE)).toBe(false);
+		await notePostRefused(GROUP, ALICE);
+		expect(await postRefused(GROUP, ALICE)).toBe(true);
+		expect(await postRefused(GROUP, BOB)).toBe(false);
+		expect(await postRefused('did:plc:other', ALICE)).toBe(false);
+		// It ends as an unused link's session would, and nothing renews it.
+		expect((env.OAUTH_STATES as MemoryKV).ttlOf(`group:post-refused:${ALICE}/${GROUP}`)).toBe(
+			90 * 86_400
+		);
+
+		mocks.delegated.finish.mockResolvedValue({
+			ok: true,
+			owner: ALICE,
+			account: GROUP,
+			scope: POSTS
+		});
+		await finishGroupLink(params());
+		expect(await postRefused(GROUP, ALICE)).toBe(false);
+
+		await notePostRefused(GROUP, ALICE);
+		await unlinkGroup(GROUP, ALICE);
+		expect(await postRefused(GROUP, ALICE)).toBe(false);
 	});
 
 	it('are none for a group never linked', async () => {

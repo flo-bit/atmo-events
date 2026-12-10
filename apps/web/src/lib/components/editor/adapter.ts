@@ -83,3 +83,10 @@ export function createInAppAdapter(opts: { viewer: EditorViewer }): EditorAdapte
 		}
 	};
 }
+
+/** `adapter` with the editor's visibility switch shown, for a page that picks the adapter by the
+ *  switch's choice: the editor reads `features` as they change and saves through whichever
+ *  adapter is current, so what was typed stays when the choice does. */
+export function withVisibilitySwitch(adapter: EditorAdapter): EditorAdapter {
+	return { ...adapter, features: { ...adapter.features, visibility: true } };
+}

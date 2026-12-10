@@ -53,6 +53,7 @@ import {
 	groupSession,
 	groupSignInAvailable,
 	hasGroupSession,
+	postRefused,
 	unlinkGroup
 } from './sign-in';
 import { hasRoleDropNote, noteRoleDrop } from './role-note';
@@ -63,6 +64,9 @@ export const GROUP_NOT_FOUND = 'Group not found';
 
 /** When the host could not say whether the person may see a group they are in. */
 export const GROUP_UNCHECKED = 'This group could not be checked right now. Try again shortly.';
+
+/** To someone who linked the group, whose role does not let the link post as it. */
+export const NO_POSTING = "Your role in this group doesn't let you post its events.";
 
 export interface GroupView {
 	did: string;
@@ -137,14 +141,18 @@ export interface LinkedGroup {
 export interface GroupWriter {
 	did: string;
 	handle: XrpcHandle;
+	/** The origin of the host the link was approved at, which is still the group's host: where the
+	 *  group's spaces are read through the link, never one its DID document names since. */
+	origin: string;
 }
 
 /** The longest a page waits on the reads through a link, every call in them together: each call
  *  has its own limit, and a host that is down would otherwise cost the sum of them. */
 export const LINKED_READ_LIMIT_MS = 10_000;
 
-/** `no-role`: the link can't post, as approved or for the person's role now. `hidden`: the group's
- *  host refused the read for a reason that is not the person's role, so the link is kept. */
+/** `no-role`: the link can't post, public or members-only events, nor turn members-only events
+ *  on, as approved or for the person's role now. `hidden`: the group's host refused the read for a
+ *  reason that is not the person's role, so the link is kept. */
 type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'hidden' | 'unreachable';
 
 /** `unreachable` when the group's host did not answer in time, or failed: the page then shows
@@ -179,14 +187,19 @@ async function readLinked(
 		// a document changed since the link cannot send the link's reads elsewhere.
 		const origin = await linkHost(session);
 		if (!origin) throw new Error('the link was approved at a host this site does not ask');
-		const [meta, listed, token] = await Promise.all([
+		const [meta, listed, token, refused] = await Promise.all([
 			readLinkedMeta(handle, groupDid, origin),
 			repoHasDeclaration(handle, groupDid),
 			// As granted at the approval; a refresh would not change it.
-			session.getTokenInfo(false)
+			session.getTokenInfo(false),
+			postRefused(groupDid, personDid)
 		]);
-		const can = groupAbilities(token.scope);
-		if (!can.post) {
+		const granted = groupAbilities(token.scope, groupDid);
+		// The host refused a public post for their role since: approving again would not bring it
+		// back, until an admin changes the role.
+		const can = refused ? { ...granted, post: false } : granted;
+		// Members-only events count: posting them, or turning them on, which a link may do first.
+		if (!can.post && !can.membersOnly && !can.turnOnMembersOnly) {
 			console.info(`[groups] ${groupDid}: ${personDid}'s link was approved without posting`);
 			return 'no-role';
 		}
@@ -632,6 +645,13 @@ export async function requireGroupWriter(
 	groupDid: string,
 	callerDid: string | null
 ): Promise<GroupWriter> {
+	return (await linkedWriter(groupDid, callerDid)).writer;
+}
+
+async function linkedWriter(
+	groupDid: string,
+	callerDid: string | null
+): Promise<{ writer: GroupWriter; session: OAuthSession }> {
 	requireGroupsEnabled();
 	if (!callerDid) error(404, GROUP_NOT_FOUND);
 	// The library answers null for a link that can't be used, and throws only when it couldn't tell
@@ -645,12 +665,29 @@ export async function requireGroupWriter(
 	}
 	if (!session) error(404, GROUP_NOT_FOUND);
 	const group = await resolveGroup(groupDid);
-	if (!group) error(404, GROUP_NOT_FOUND);
+	const origin = group ? allowedHostOrigin(group.pds) : null;
+	if (!group || !origin) error(404, GROUP_NOT_FOUND);
 	const stillAtHost = await linkStillAtHost(session, group);
 	if (stillAtHost === false) error(404, GROUP_NOT_FOUND);
 	// A write goes out only once the host is known to be the one the link was approved at.
 	if (stillAtHost === null) error(503, GROUP_UNCHECKED);
-	return { did: groupDid, handle: groupHandle(session, callerDid) };
+	const writer = { did: groupDid, handle: groupHandle(session, callerDid), origin };
+	return { writer, session };
+}
+
+/** As `requireGroupWriter`, with what the scope the host granted the link lets it do, as the page
+ *  reads it to offer its controls: for a command that only some links may run, which the host
+ *  alone would not refuse. A scope that cannot be read holds nothing. */
+export async function requireLinkedAbilities(
+	groupDid: string,
+	callerDid: string | null
+): Promise<{ writer: GroupWriter; can: GroupAbilities }> {
+	const { writer, session } = await linkedWriter(groupDid, callerDid);
+	const scope = await session.getTokenInfo(false).then(
+		(token) => token.scope,
+		() => ''
+	);
+	return { writer, can: groupAbilities(scope, groupDid) };
 }
 
 /** For unlinking: the caller's stored link, working or not, or the same 404. It is not

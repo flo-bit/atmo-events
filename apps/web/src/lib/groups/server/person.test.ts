@@ -1,20 +1,34 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GroupsError, type GroupMeta } from '@atmo-dev/groups';
+import { MEMBERSHIP_COLLECTION, membershipRkey, membersSpaceUri } from '@atmo-dev/groups/ids';
 
 // The reads themselves are @atmo-dev/groups', which has its own tests of where they go and how
 // each record is checked. These hold this site's side: the group it reads at the origin already
 // checked, what a meta space becomes on a page, and how its failures are told apart.
 
-const mocks = vi.hoisted(() => ({ readMeta: vi.fn(), isMember: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	readMeta: vi.fn(),
+	isMember: vi.fn(),
+	reader: vi.fn(),
+	get: vi.fn()
+}));
 vi.mock('./host', () => ({
-	personAt: () => ({ readMeta: mocks.readMeta, isMember: mocks.isMember })
+	personAt: () => ({
+		readMeta: mocks.readMeta,
+		isMember: mocks.isMember,
+		reader: (group: unknown) => {
+			mocks.reader(group);
+			return { get: mocks.get };
+		}
+	})
 }));
 
 import {
 	isAmbiguousDenial,
 	isMemberAsPerson,
 	isPermissionRefusal,
-	readMetaAsPerson
+	readMetaAsPerson,
+	readRolesAsPerson
 } from './person';
 
 const GROUP = { did: 'did:plc:group', origin: 'https://host.example' };
@@ -87,6 +101,41 @@ describe('whether the person is a member', () => {
 		mocks.isMember.mockResolvedValue(true);
 		expect(await isMemberAsPerson(ALICE, GROUP)).toBe(true);
 		expect(mocks.isMember).toHaveBeenCalledWith(GROUP);
+	});
+});
+
+describe("the person's own roles", () => {
+	const membership = (value: unknown) => ({ rkey: membershipRkey(ALICE.did), value });
+
+	it('are read from their membership in the members space, at the origin already checked', async () => {
+		mocks.get.mockResolvedValue(
+			membership({ roles: ['member', 'admin'], createdAt: '2026-11-01T00:00:00.000Z' })
+		);
+		expect(await readRolesAsPerson(ALICE, GROUP)).toEqual(['member', 'admin']);
+		expect(mocks.reader).toHaveBeenCalledWith(GROUP);
+		expect(mocks.get).toHaveBeenCalledWith({
+			space: membersSpaceUri(GROUP.did),
+			repo: GROUP.did,
+			collection: MEMBERSHIP_COLLECTION,
+			rkey: membershipRkey(ALICE.did)
+		});
+	});
+
+	it('are none without a membership, or with one that names no roles', async () => {
+		mocks.get.mockResolvedValue(null);
+		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
+		mocks.get.mockResolvedValue(
+			membership({ roles: 'admin', createdAt: '2026-11-01T00:00:00.000Z' })
+		);
+		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
+		mocks.get.mockResolvedValue(membership({ roles: [], createdAt: '2026-11-01T00:00:00.000Z' }));
+		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
+	});
+
+	it('throw when they could not be read', async () => {
+		const denied = new GroupsError('refused', 'no', { reason: 'no-permission' });
+		mocks.get.mockRejectedValue(denied);
+		await expect(readRolesAsPerson(ALICE, GROUP)).rejects.toBe(denied);
 	});
 });
 

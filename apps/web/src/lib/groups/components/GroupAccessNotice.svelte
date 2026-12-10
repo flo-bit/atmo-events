@@ -4,7 +4,8 @@
 	import type { GroupAccess } from '../permissions-asked';
 
 	// The notice private events use (SpacesAccessNotice.svelte), in groups' words, for what a person's
-	// sign-in needs for groups: joining groups, and reading those they are in, with their own access.
+	// sign-in needs for groups: joining groups, and reading those they are in, members-only events
+	// too, with their own access.
 	let {
 		access,
 		did,

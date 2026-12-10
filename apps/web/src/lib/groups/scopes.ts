@@ -7,6 +7,7 @@
 // can import them.
 import {
 	CONFIRMED_GROUPS_SCOPE,
+	GROUP_MEMBERS_READ_SCOPE,
 	GROUP_META_READ_SCOPE,
 	holdsConfirmationGrant,
 	holdsConfirmedGroups,
@@ -14,12 +15,15 @@ import {
 	holdsParticipate as holdsJoinAndLeave,
 	holdsRepoWrites,
 	holdsRpc,
+	holdsSpace,
 	JOIN_REQUEST_SCOPE,
 	MY_GROUPS_SCOPE,
 	PARTICIPATE_SET_SCOPE
 } from '@atmo-dev/groups';
 import { GET_ACTOR_GROUPS, GET_JOIN_REQUEST } from '@atmo-dev/groups/ids';
-import { GROUP_EVENT_COLLECTION } from './ids.ts';
+import { GUEST_SCOPE, GUEST_SCOPES, holdsGuestGrant } from '../private-events/scopes.ts';
+import { CALENDAR_SPACE_TYPE } from './calendar.ts';
+import { GROUP_EVENT_COLLECTION, SELF_KEY } from './ids.ts';
 
 // The scope strings and the checks of a granted scope are @atmo-dev/groups'. Here: which of them
 // this site asks for, and the two questions its pages put to a granted scope.
@@ -62,12 +66,21 @@ export const PARTICIPATE_SCOPES: readonly string[] = [
 	CONFIRMED_GROUPS_SCOPE
 ];
 
-/** What joining a group asks for: the participate grants. */
-export const JOIN_SCOPES: readonly string[] = [...PARTICIPATE_SCOPES];
+/** A member reads the group's members-only events, and RSVPs to them in their own repo in its
+ *  calendar space, with private events' guest scope: the calendar space has their type. */
+export const MEMBERS_ONLY_PERSON_SCOPES: readonly string[] = GUEST_SCOPES;
+
+/** What joining a group asks for: the participate grants, and what seeing the group's members-only
+ *  events takes. */
+export const JOIN_SCOPES: readonly string[] = [
+	...PARTICIPATE_SCOPES,
+	...MEMBERS_ONLY_PERSON_SCOPES
+];
 
 /** Declared in the person's client metadata while groups are on; each asked for only when they
- *  first act in a group, never at sign-in. */
-export const GROUP_PERSON_SCOPES: readonly string[] = [...PARTICIPATE_SCOPES];
+ *  first act in a group, never at sign-in. Private events declare the guest scope too: the OAuth
+ *  config declares it once. */
+export const GROUP_PERSON_SCOPES: readonly string[] = [...PARTICIPATE_SCOPES, GUEST_SCOPE];
 
 /** Whether the person's sign-in holds all a group page asks of it: the spec's set as a PDS hands it
  *  back expanded, or the same grants one by one, with "your groups" and their own request read
@@ -80,6 +93,13 @@ export function holdsParticipate(scope: string): boolean {
 		holdsRpc(scope, ACTOR_GROUPS_NSID) &&
 		holdsRpc(scope, JOIN_REQUEST_NSID)
 	);
+}
+
+/** Whether the person's sign-in holds all that joining asks for (`JOIN_SCOPES`), what
+ *  `holdsParticipate` leaves out too: a sign-in granted before some of it was asked is sent to their
+ *  server for all of it when they next press Join, and joins with whatever it then holds. */
+export function holdsJoin(scope: string): boolean {
+	return holdsParticipate(scope) && holdsGuestGrant(scope) && holdsConfirmedGroups(scope);
 }
 
 // A group session's read of the group's meta space is `GROUP_META_READ_SCOPE`, its own scope so
@@ -98,14 +118,84 @@ export const GROUP_CALENDAR_SET_SCOPE = 'include:community.lexicon.calendar.auth
 /** Whether `scope` lets a session make, change and delete records of `collection` in its repo. */
 export const grantsRepoWrites = holdsRepoWrites;
 
+// ---- members-only events, as the group ----
+
+/** A read of the group's members space, for the group's roles there: which of them post its public
+ *  events, so the calendar made here lets them post its members-only ones too, and which one every
+ *  member holds. Read only. A read of a space is of all of it, so the host's approval page shows it
+ *  as what it is: a read of the members space, the roster too. Keyed `self`, as every
+ *  members-space scope here is. The host keeps it for a member whose roles read the members space,
+ *  which every member's do. */
+export const GROUP_ROLES_READ_SCOPE = GROUP_MEMBERS_READ_SCOPE;
+
+/** The group's calendar spaces, named with no key: a client's metadata names its scopes once for
+ *  every group, and every scope for the type names the same one, as the host's approval page
+ *  needs. atmo uses the calendar `self`; the host still refuses a write anywhere the policy does
+ *  not allow it. */
+const CALENDAR_ANY_KEY = `space:${CALENDAR_SPACE_TYPE}?authority=self`;
+
+/** Making the group's calendar space, and its events there, read, written and deleted as the group;
+ *  and reading the group's roles, before making one. Making it names `read`,
+ *  since a space scope naming no action grants every write to every collection its type declares.
+ *  Its own type only, not every space (`space:*`). The host keeps the second only while one of the
+ *  group's calendar spaces is there at the approval whose own policy lets the approving person's
+ *  roles post events, so a link approved before there was one is approved once more after; each
+ *  write is still checked against the policy of the space it goes to. */
+export const MEMBERS_ONLY_SCOPES: readonly string[] = [
+	`${CALENDAR_ANY_KEY}&action=read&manage=create`,
+	`${CALENDAR_ANY_KEY}&collection=${GROUP_EVENT_COLLECTION}&action=read&action=create&action=update&action=delete`,
+	GROUP_ROLES_READ_SCOPE
+];
+
+type CalendarQuery = Omit<Parameters<typeof holdsSpace>[1], 'space' | 'self'>;
+
+/** Whether `scope` holds what `query` asks of the group's calendar `self`, the one atmo acts on:
+ *  a keyless grant, or one the host named to `self`. A grant named to another key is none of this,
+ *  since every control it would enable acts on `self`. */
+function holdsCalendar(scope: string, groupDid: string, ...queries: CalendarQuery[]): boolean {
+	return queries.every((query) =>
+		holdsSpace(scope, {
+			...query,
+			space: { authority: groupDid, type: CALENDAR_SPACE_TYPE, key: SELF_KEY },
+			self: groupDid
+		})
+	);
+}
+
+export interface MembersOnlyAbilities {
+	/** Make the group's calendar space, which turns members-only events on. */
+	turnOnMembersOnly: boolean;
+	/** Read, post, edit and delete the group's members-only events. */
+	membersOnly: boolean;
+}
+
+export function grantsMembersOnly(scope: string, groupDid: string): MembersOnlyAbilities {
+	const event = (action: 'create' | 'update' | 'delete') => ({
+		action,
+		collection: GROUP_EVENT_COLLECTION
+	});
+	return {
+		turnOnMembersOnly: holdsCalendar(scope, groupDid, { manage: 'create' }),
+		membersOnly: holdsCalendar(
+			scope,
+			groupDid,
+			{ action: 'read' },
+			event('create'),
+			event('update'),
+			event('delete')
+		)
+	};
+}
+
 /** What the page offers someone who linked the group. */
-export interface GroupAbilities {
+export interface GroupAbilities extends MembersOnlyAbilities {
 	/** Post, edit and delete the group's public events. */
 	post: boolean;
 }
 
-export function groupAbilities(scope: string): GroupAbilities {
+export function groupAbilities(scope: string, groupDid: string): GroupAbilities {
 	return {
-		post: grantsRepoWrites(scope, GROUP_EVENT_COLLECTION)
+		post: grantsRepoWrites(scope, GROUP_EVENT_COLLECTION),
+		...grantsMembersOnly(scope, groupDid)
 	};
 }

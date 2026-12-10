@@ -12,6 +12,7 @@ import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
 import { groupsKV } from './kv';
 import type { LinkRejection } from './link-client';
+import { groupAbilities } from '../scopes';
 import { clearRoleDropNote } from './role-note';
 import type { XrpcHandle } from './xrpc';
 
@@ -68,14 +69,15 @@ export type GroupLinkResult =
 			ok: true;
 			groupDid: string;
 			/** Where the link was started to go, with whether the approval lets atmo post events as
-			 *  the group, as the form for a new one asks. */
+			 *  the group, public or members-only, as the form for a new one asks. */
 			then?: LinkDestination;
 			canPost?: boolean;
-			/** The approval doesn't let atmo post events as the group, so it was revoked and never
-			 *  stored, and the person has no link to the group. */
+			/** The approval lets atmo neither post events as the group nor turn members-only events
+			 *  on, so it was revoked and never stored, and the person has no link to the group. */
 			dropped?: boolean;
-			/** The approval doesn't let atmo post events as the group, so it was revoked, and the
-			 *  link the person already had to the group is kept as it was. */
+			/** The approval lets atmo neither post events as the group nor turn members-only events
+			 *  on, so it was revoked, and the link the person already had to the group is kept as it
+			 *  was. */
 			kept?: boolean;
 	  }
 	| {
@@ -95,16 +97,19 @@ export type GroupLinkResult =
 			reason: string;
 	  };
 
-/** Approved afresh, so an earlier drop for the person's role is no longer news: this approval's
- *  own result says whether it can post. And a group just made at the host is in its list at once.
- *  Neither undoes the approval when it fails: a note left behind only makes a later page say it
- *  again. */
+/** Approved afresh, so an earlier drop for the person's role is no longer news, nor a public post
+ *  refused for it: this approval's own result says whether it can post. And a group just made at
+ *  the host is in its list at once. None undoes the approval when it fails: a note left behind
+ *  only makes a later page say it again, or keeps public posting off until the next approval. */
 async function approvedAfresh(groupDid: string, personDid: string): Promise<void> {
 	await forgetHeldAtGroupHost().catch((e) => {
 		console.warn(`[groups] the list of groups held at the host could not be forgotten:`, e);
 	});
 	await clearRoleDropNote(groupDid, personDid).catch((e) => {
 		console.warn(`[groups] ${groupDid}: the note of a dropped link could not be cleared:`, e);
+	});
+	await clearPostRefused(groupDid, personDid).catch((e) => {
+		console.warn(`[groups] ${groupDid}: the note of a refused post could not be cleared:`, e);
 	});
 }
 
@@ -118,7 +123,10 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 	const then = destination ? { then: destination } : {};
 	if (result.ok) {
 		await approvedAfresh(result.account, result.owner);
-		return { ok: true, groupDid: result.account, ...then, canPost: true };
+		// Kept, so it may post events, public or members-only, or turn members-only events on
+		// (./link-client.ts): the form for a new event is only for one that may post.
+		const can = groupAbilities(result.scope.join(' '), result.account);
+		return { ok: true, groupDid: result.account, ...then, canPost: can.post || can.membersOnly };
 	}
 
 	const groupDid = result.account ?? null;
@@ -225,4 +233,34 @@ export async function linkedGroups(personDid: string): Promise<string[]> {
 export async function unlinkGroup(groupDid: string, personDid: string): Promise<void> {
 	onlyTheirOwn(personDid);
 	await delegated().revoke(groupDid as Did);
+	await clearPostRefused(groupDid, personDid).catch((e) => {
+		console.warn(`[groups] ${groupDid}: the note of a refused post could not be cleared:`, e);
+	});
+}
+
+// A link whose public post the host refused for the person's role, which the token does not show:
+// its granted scope stays what it was at approval. Kept in `groupsKV()` beside the person's other
+// notes. It lasts as long as an unused link's session, and is not renewed: once it ends, posting
+// is offered again, and a refusal notes it again.
+const POST_REFUSED_PREFIX = 'group:post-refused:';
+const POST_REFUSED_TTL_SECONDS = 90 * 86_400;
+
+// A DID holds no `/`.
+const postRefusedKey = (personDid: string, groupDid: string) =>
+	`${POST_REFUSED_PREFIX}${personDid}/${groupDid}`;
+
+/** The host refused a public post through the person's link for their role: the link stops
+ *  offering public posting until it is approved again. */
+export async function notePostRefused(groupDid: string, personDid: string): Promise<void> {
+	await groupsKV().put(postRefusedKey(personDid, groupDid), '1', {
+		expirationTtl: POST_REFUSED_TTL_SECONDS
+	});
+}
+
+export async function postRefused(groupDid: string, personDid: string): Promise<boolean> {
+	return (await groupsKV().get(postRefusedKey(personDid, groupDid), 'text')) !== null;
+}
+
+async function clearPostRefused(groupDid: string, personDid: string): Promise<void> {
+	await groupsKV().delete(postRefusedKey(personDid, groupDid));
 }

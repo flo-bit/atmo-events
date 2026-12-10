@@ -31,7 +31,7 @@ const PICNIC = event('at://did:plc:host/community.lexicon.calendar.event/3lpicni
 
 /** The page once their private events have arrived. */
 async function markup(
-	privateLinks: Record<string, { href: string }>,
+	privateLinks: Record<string, { href: string; group?: { name: string } }>,
 	{ incomplete = false, mine = [DINNER, PICNIC] } = {}
 ) {
 	document.body.innerHTML = '';
@@ -44,7 +44,7 @@ async function markup(
 				myUpcoming: mine.filter((e) => !privateLinks[e.uri]),
 				myPast: [],
 				privateEvents: Promise.resolve({
-					events: privateOnes.map((event) => ({ event, href: privateLinks[event.uri].href })),
+					events: privateOnes.map((event) => ({ event, ...privateLinks[event.uri] })),
 					incomplete
 				})
 			} as never
@@ -177,5 +177,52 @@ describe('Your events on the home page', () => {
 		expect(sources).toContain('/p/did%3Aplc%3Ahost/private/3ldinner/picture/bafkreidinner');
 		expect(sources.filter((src) => src.includes('bafkreidinner'))).toHaveLength(1);
 		expect(sources.find((src) => src.includes('bafkreipicnic'))).toMatch(/^https:\/\/cdn\./);
+	});
+
+	it('marks a members-only event of their group as one, with the group’s name, and no picture', async () => {
+		const supper = {
+			...DINNER,
+			media: [
+				{
+					role: 'thumbnail',
+					content: {
+						$type: 'blob' as const,
+						ref: { $link: 'bafkreisup' },
+						mimeType: 'image/png',
+						size: 1
+					}
+				}
+			]
+		};
+		const href = '/groups/did%3Aplc%3Agroup/events/3ldinner';
+		const body = await markup(
+			{ [DINNER.uri]: { href, group: { name: 'Knitters' } } },
+			{ mine: [supper as FlatEventRecord] }
+		);
+		expect(body).toContain('data-testid="your-members-only-event"');
+		expect(body).not.toContain('your-private-event');
+		expect(body).toContain(`href="${href}"`);
+		expect(shown(body)).toContain('Members-only event · Knitters');
+		expect(body).not.toContain('/private/3ldinner/picture/');
+	});
+
+	it('puts a members-only event’s lock line under the title, and the card’s link points at it', async () => {
+		await markup(
+			{
+				[DINNER.uri]: {
+					href: '/groups/did%3Aplc%3Agroup/events/3ldinner',
+					group: { name: 'Knitters' }
+				}
+			},
+			{ mine: [DINNER] }
+		);
+		const card = document.querySelector('[data-testid="your-members-only-event"]')!;
+		const link = card.querySelector('a')!;
+		const note = document.getElementById(privateNoteId(DINNER.uri))!;
+		expect(link.getAttribute('aria-describedby')).toBe(note.id);
+		expect(link.contains(note)).toBe(true);
+		const title = link.querySelector('h3')!;
+		expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(card.lastElementChild).toBe(link);
 	});
 });
