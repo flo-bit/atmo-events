@@ -2,6 +2,11 @@
 // with the required permissions only. A server that knows about private events but cannot resolve
 // their declaration refuses the whole request, and nobody could sign in there otherwise.
 //
+// A group's "Sign in to join" counts the group permissions as required. If the server rejects
+// those too, the last try leaves them out: the person is signed in, and the group's page they
+// come back to says their server did not give atmo the group permissions (./ask-access.ts marks
+// the return for that). So at most two retries, never a third.
+//
 // The rejection arrives in one of two ways: at once, as `code` on the error from starting the
 // sign-in, or after a trip to the server, as `?error=auth_failed&error_code=invalid_scope` on the
 // page the person comes back to. The attempt is kept in this tab's sessionStorage in between: who,
@@ -17,12 +22,15 @@ export interface LoginAttempt {
 	/** Absent for a sign-up. */
 	handle?: string;
 	meetings: boolean;
+	groups?: boolean;
 	/** Labels of the optional permissions asked for; empty when there were none. */
 	optional: string[];
 	/** The page it comes back to, without an earlier attempt's error (`withoutAuthError`). */
 	returnTo: string;
 	/** The one retry is spent. */
 	retried: boolean;
+	/** The last retry, without the group permissions, is spent. */
+	withoutGroups?: boolean;
 	at: number;
 }
 
@@ -71,6 +79,8 @@ export function takeAttempt(now = Date.now(), storage = tabStorage()): LoginAtte
 			!value ||
 			(value.handle !== undefined && typeof value.handle !== 'string') ||
 			typeof value.meetings !== 'boolean' ||
+			(value.groups !== undefined && typeof value.groups !== 'boolean') ||
+			(value.withoutGroups !== undefined && typeof value.withoutGroups !== 'boolean') ||
 			typeof value.returnTo !== 'string' ||
 			!Array.isArray(value.optional) ||
 			value.optional.some((label) => typeof label !== 'string') ||
@@ -91,14 +101,32 @@ export function rejectedForScope(error: unknown): boolean {
 	return (error as { code?: unknown } | null)?.code === 'invalid_scope';
 }
 
-/** Whether an attempt may be tried again with less: only once, and only if it asked for more. */
-export function mayRetry(attempt: LoginAttempt): boolean {
-	return !attempt.retried && attempt.optional.length > 0;
-}
-
-/** What the retry asks for: the required permissions, and the page's own (meetings). */
+/** What the retry asks for: the required permissions and the page's own. */
 export function requiredScopesFor(context: LoginContext): string[] {
 	return getLoginScopes([], context);
+}
+
+/** The next try with less, and the attempt to remember for it; null when none is left. First
+ *  without the optional permissions, if any were asked for. Then, for a group's sign-in, without
+ *  the group permissions too. */
+export function nextRetry(
+	attempt: LoginAttempt
+): { attempt: LoginAttempt; scope: string[] } | null {
+	if (!attempt.retried && attempt.optional.length > 0) {
+		return { attempt: { ...attempt, retried: true }, scope: requiredScopesFor(attempt) };
+	}
+	if (attempt.groups && !attempt.withoutGroups) {
+		return {
+			attempt: { ...attempt, retried: true, withoutGroups: true },
+			scope: requiredScopesFor({ ...attempt, groups: false })
+		};
+	}
+	return null;
+}
+
+/** Whether an attempt may be tried again with less. */
+export function mayRetry(attempt: LoginAttempt): boolean {
+	return nextRetry(attempt) !== null;
 }
 
 /** A page's address without a failed attempt's error: where a sign-in started there comes back

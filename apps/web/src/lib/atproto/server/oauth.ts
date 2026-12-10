@@ -7,6 +7,9 @@ import { ALLOW_SIGNUP, DEV_PORT, LOGOUT_PATH, REDIRECT_PATH, scopes, signUpPDS }
 import { oauthNetwork } from '../../spaces/server/other-servers';
 import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
+import { groupsEnabled } from '../../groups/server/enabled';
+import { groupLinkClient } from '../../groups/server/link-client';
 
 let auth: AtprotoAuth | undefined;
 
@@ -17,7 +20,13 @@ export function getAuth(): AtprotoAuth {
 		cookieSecret: env.COOKIE_SECRET,
 		clientAssertionKey: env.CLIENT_ASSERTION_KEY,
 		// The beta scope is declared only so people who once asked for it can still ask for more.
-		scope: [...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE],
+		scope: [
+			...scopes,
+			...HOST_SCOPES,
+			LEGACY_BETA_SCOPE,
+			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.
+			...(groupsEnabled() ? GROUP_PERSON_SCOPES : [])
+		],
 		signupPDS: ALLOW_SIGNUP
 			? (PUBLIC_SIGNUP_PDS_URL ?? signUpPDS[dev ? 'development' : 'production'])
 			: undefined,
@@ -34,6 +43,10 @@ export function getAuth(): AtprotoAuth {
 		// Everything that needs a session goes through this library: api.restoreSession(did) for
 		// an account other than the one making the request.
 		sessions: cloudflareD1Sessions('OAUTH_DB'),
+		// Signing in as a group, while groups are on: a second client with its own client_id. Its
+		// sessions are kept in the same table, each under the person who approved it, and no cookie
+		// restores one.
+		delegated: groupLinkClient(),
 		// Callback state stays in KV: a stale read fails one sign-in and cannot damage a grant.
 		// A missing local binding falls back to memory.
 		states: () => (env.OAUTH_STATES ? cloudflareKV(env.OAUTH_STATES, { ttl: 600 }) : undefined)

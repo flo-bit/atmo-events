@@ -1,0 +1,16 @@
+{
+  "id": "org.atgrp.declaration",
+  "defs": {
+    "main": {
+      "key": "literal:self",
+      "type": "record",
+      "record": {
+        "type": "object",
+        "properties": {}
+      },
+      "description": "Declares an account as a group. Published in the group's public repo for discovery."
+    }
+  },
+  "$type": "com.atproto.lexicon.schema",
+  "lexicon": 1
+}

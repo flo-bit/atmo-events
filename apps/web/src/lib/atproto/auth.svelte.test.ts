@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	login: vi.fn(async () => {}),
+	login: vi.fn<
+		(handle: string, options: { returnTo?: string } & Record<string, unknown>) => Promise<void>
+	>(async () => {}),
 	signup: vi.fn(async () => {}),
 	logout: vi.fn(async () => {}),
 	requestPermissions: vi.fn(async () => {}),
-	page: { data: {} as Record<string, unknown> }
+	page: { data: {} as Record<string, unknown> },
+	resolveHandle: vi.fn<(options: { handle: string }) => Promise<string>>(
+		async () => 'did:plc:alice'
+	)
 }));
 vi.mock('@svelte-atproto/oauth/client', () => mocks);
+vi.mock('@svelte-atproto/oauth/helper', () => ({ resolveHandle: mocks.resolveHandle }));
 vi.mock('$app/state', () => ({ page: mocks.page }));
 import {
 	login,
@@ -24,6 +30,8 @@ import { PREFERRED_CLIENT_COLLECTION, PREFERRED_CLIENT_SCOPE } from '@atmo-dev/k
 import { blueskyPostingScope, requiredScopes } from './settings';
 import { HOST_SCOPES } from '../private-events/scopes';
 import { preferredClientCache } from './preferred-client.svelte';
+import { JOIN_SCOPES } from '../groups/scopes';
+import { groupAccess } from '../groups/permissions-asked';
 
 const tab = new Map<string, string>();
 vi.stubGlobal('sessionStorage', {
@@ -202,6 +210,22 @@ describe('OAuth client integration', () => {
 			returnTo: '/events'
 		});
 	});
+	it("includes the group permissions in a sign-in started from a group's Sign in to join", async () => {
+		await login('alice.test', { groups: true, scopes: [blueskyPostingScope] });
+		expect(mocks.login).toHaveBeenCalledExactlyOnceWith(
+			'alice.test',
+			expect.objectContaining({
+				scope: [...requiredScopes, blueskyPostingScope, ...JOIN_SCOPES],
+				saveReturnTo: true
+			})
+		);
+		await signup({ groups: true });
+		expect(mocks.signup).toHaveBeenCalledExactlyOnceWith({
+			scope: [...requiredScopes, ...HOST_SCOPES, blueskyPostingScope, ...JOIN_SCOPES],
+			saveReturnTo: true,
+			returnTo: '/events'
+		});
+	});
 	it('progressively requests only permission to create meeting records', async () => {
 		await authorizeMeetings();
 		expect(mocks.requestPermissions).toHaveBeenCalledExactlyOnceWith(CONNECTION_SCOPE, {
@@ -287,5 +311,137 @@ describe('OAuth client integration', () => {
 		await logout();
 		expect(mocks.logout).toHaveBeenCalledExactlyOnceWith({ logoutPath: LOGOUT_PATH });
 		expect(LOGOUT_PATH).toBe('/oauth/logout');
+	});
+});
+
+describe("the sign-in a group's Sign in to join starts", () => {
+	const ALICE = 'did:plc:alice';
+	const GROUP_PAGE = 'https://atmo.rsvp/groups/did:plc:group?tab=events';
+	const UNMARKED = '/groups/did:plc:group?tab=events';
+	beforeEach(() => {
+		vi.stubGlobal('location', new URL(GROUP_PAGE));
+	});
+	/** What the group's page makes of where the sign-in comes back to, for the account it let in:
+	 *  `refused` is the notice that their server did not give atmo the group permissions. */
+	function backAs(did: string) {
+		return groupAccess(new URL(returnTo() ?? GROUP_PAGE, GROUP_PAGE), did);
+	}
+	const returnTo = (call = 0) => mocks.login.mock.calls[call]?.[1].returnTo;
+
+	it('keeps the group permissions when the server rejects optional scopes on return', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		const rejected = new URL(returnTo() ?? GROUP_PAGE, GROUP_PAGE);
+		rejected.searchParams.set('error', 'auth_failed');
+		rejected.searchParams.set('error_code', 'invalid_scope');
+
+		expect(await resumeLogin(rejected, false)).toBeNull();
+		expect(mocks.login).toHaveBeenNthCalledWith(2, ALICE, {
+			scope: [...requiredScopes, ...JOIN_SCOPES],
+			saveReturnTo: true,
+			returnTo: returnTo()
+		});
+	});
+
+	/** Where a try comes back to, as the server sends it back after rejecting it for its scopes. */
+	const rejectedAt = (call: number) => {
+		const url = new URL(returnTo(call) ?? GROUP_PAGE, GROUP_PAGE);
+		url.searchParams.set('error', 'auth_failed');
+		url.searchParams.set('error_code', 'invalid_scope');
+		return url;
+	};
+	const scopes = () => mocks.login.mock.calls.map((call) => call[1].scope);
+
+	it('signs in without the group permissions when the server rejects them too, at once', async () => {
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		await login(ALICE, { groups: true });
+		expect(scopes()).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		// Back on the group's page, which says their server did not give atmo the group permissions.
+		expect(returnTo(1)).toBe(returnTo(0));
+		expect(backAs(ALICE)).toBe('refused');
+		expect(await resumeLogin(new URL(returnTo(1)!, GROUP_PAGE), true)).toBeNull();
+	});
+
+	it('drops the optional permissions first, then the group ones, and never tries a fourth time', async () => {
+		mocks.login.mockRejectedValue(invalidScope());
+		await expect(login(ALICE, { groups: true, scopes: [blueskyPostingScope] })).rejects.toThrow(
+			'Unable to start authorization'
+		);
+		expect(scopes()).toEqual([
+			[...requiredScopes, blueskyPostingScope, ...JOIN_SCOPES],
+			[...requiredScopes, ...JOIN_SCOPES],
+			requiredScopes
+		]);
+		expect(tab.size).toBe(0);
+	});
+
+	it('does the same from the page it comes back to, when rejected at their server', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(await resumeLogin(rejectedAt(1), false)).toBeNull();
+		expect(scopes().slice(1)).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		expect(returnTo(2)).toBe(returnTo(0));
+		// Rejected a third time: nothing more is started.
+		expect(await resumeLogin(rejectedAt(2), false)).toEqual(failed);
+		expect(mocks.login).toHaveBeenCalledTimes(3);
+	});
+
+	it('goes on to the last try when a retry from the page is rejected at once too', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		mocks.login.mockRejectedValueOnce(invalidScope());
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(scopes().slice(1)).toEqual([[...requiredScopes, ...JOIN_SCOPES], requiredScopes]);
+		expect(returnTo(2)).toBe(returnTo(0));
+	});
+
+	it('is retried when it was started on the page while it still showed an earlier failure', async () => {
+		vi.stubGlobal('location', new URL(`${GROUP_PAGE}&error=auth_failed&error_code=access_denied`));
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		expect(returnTo()).not.toContain('error');
+		expect(await resumeLogin(rejectedAt(0), false)).toBeNull();
+		expect(mocks.login).toHaveBeenCalledTimes(2);
+	});
+
+	it('says only what optional permission is missing once signed in without the group ones', async () => {
+		await login(ALICE, { groups: true, scopes: [blueskyPostingScope] });
+		await resumeLogin(rejectedAt(0), false);
+		await resumeLogin(rejectedAt(1), false);
+		expect(await resumeLogin(new URL(returnTo(2)!, GROUP_PAGE), true)).toEqual({
+			text: 'Bluesky posts could not be requested.',
+			alert: false
+		});
+	});
+
+	it('comes back marked as the group trip does, so a server that dropped them is told so at once', async () => {
+		await login('alice.test', { groups: true });
+		expect(backAs(ALICE)).toBe('refused');
+		expect(mocks.resolveHandle).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ handle: 'alice.test' })
+		);
+		expect(returnTo()).toBe('/groups/did:plc:group?tab=events&asked=did%3Aplc%3Aalice');
+	});
+	it('takes the account picked in the log-in as it is, and a DID typed in', async () => {
+		await login('alice.test', { groups: true, did: ALICE });
+		await login('did:plc:alice', { groups: true });
+		expect(mocks.resolveHandle).not.toHaveBeenCalled();
+		expect([returnTo(0), returnTo(1)]).toEqual([
+			'/groups/did:plc:group?tab=events&asked=did%3Aplc%3Aalice',
+			'/groups/did:plc:group?tab=events&asked=did%3Aplc%3Aalice'
+		]);
+	});
+	it('tells only that account: another let in by it, or later on this tab, is offered the trip', async () => {
+		await login('alice.test', { groups: true });
+		expect(backAs('did:plc:bob')).toBe('ask');
+	});
+	it('comes back unmarked when the account cannot be found, and still logs in', async () => {
+		mocks.resolveHandle.mockRejectedValueOnce(new Error('no such handle'));
+		await login('nobody.test', { groups: true });
+		expect(mocks.login).toHaveBeenCalledOnce();
+		expect(returnTo()).toBe(UNMARKED);
+	});
+	it('leaves an ordinary log-in unmarked, so it shows no notice', async () => {
+		await login('alice.test');
+		expect(returnTo()).toBe(UNMARKED);
+		expect(backAs(ALICE)).toBe('ask');
+		expect(mocks.resolveHandle).not.toHaveBeenCalled();
 	});
 });

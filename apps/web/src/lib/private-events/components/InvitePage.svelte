@@ -13,7 +13,7 @@
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
 	import type { InviteProblem, InviteView } from '../server/invites';
-	import PrivateEventAccessNotice from './PrivateEventAccessNotice.svelte';
+	import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
 	// What an invite link shows: the event, without its guest list, and a way to answer, which is
 	// what puts someone on that list.

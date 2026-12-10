@@ -5,6 +5,7 @@ export default defineLexiconConfig({
 		files: [
 			'lexicons/custom/**/*.json',
 			'lexicons/pulled/community/**/*.json',
+			'lexicons/pulled/org/**/*.json',
 			'lexicons/generated/**/*.json'
 		],
 		outdir: 'src/lexicon-types/',
@@ -24,7 +25,8 @@ export default defineLexiconConfig({
 					'community.lexicon.location.address',
 					'community.lexicon.location.fsq',
 					'community.lexicon.location.geo',
-					'community.lexicon.location.hthree'
+					'community.lexicon.location.hthree',
+					'org.atgrp.declaration'
 				]
 			}
 		]

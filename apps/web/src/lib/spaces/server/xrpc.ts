@@ -69,18 +69,37 @@ export class XrpcTooLong extends Error {
 	}
 }
 
+/** The most read of an answer from a server that is not the caller's own, such as a group host:
+ *  any answer it gives is small, and one past this would only hold the page up. */
+export const ANSWER_LIMIT_BYTES = 1_000_000;
+
+export class AnswerTooLarge extends Error {
+	constructor(readonly limit: number) {
+		super(`the answer is too large: over ${limit} bytes`);
+		this.name = 'AnswerTooLarge';
+	}
+}
+
 /** For a caller that acts on the answer itself. A body that is not JSON reads as empty. With
  *  `maxBytes`, no more than that is read, and a longer body reads as null rather than as empty,
- *  which would pass for an answer. */
+ *  which would pass for an answer. With `limit`, a longer body throws `AnswerTooLarge` instead. */
 export async function readXrpc(res: Response): Promise<XrpcAnswer>;
 export async function readXrpc(res: Response, maxBytes: number): Promise<XrpcAnswer | null>;
-export async function readXrpc(res: Response, maxBytes?: number): Promise<XrpcAnswer | null> {
+export async function readXrpc(res: Response, options: { limit?: number }): Promise<XrpcAnswer>;
+export async function readXrpc(
+	res: Response,
+	bound?: number | { limit?: number }
+): Promise<XrpcAnswer | null> {
+	const maxBytes = typeof bound === 'object' ? bound.limit : bound;
 	let data: Record<string, unknown> | null;
 	if (maxBytes === undefined) {
 		data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 	} else {
 		const bytes = await readUpTo(res, maxBytes);
-		if (!bytes) return null;
+		if (!bytes) {
+			if (typeof bound === 'object') throw new AnswerTooLarge(maxBytes);
+			return null;
+		}
 		try {
 			data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null;
 		} catch {
