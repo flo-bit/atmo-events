@@ -83,6 +83,7 @@ function theCalendarHolds(readers: string[], privacy = 'private') {
 			? {
 					event: { ...EVENT, rkey, did: GROUP, uri: 'u', cid: 'c' },
 					viewerStatus: 'going',
+					viewerKey: '3lgarden',
 					privacy,
 					attendees: GOING,
 					answersPartial: false
@@ -112,6 +113,8 @@ describe("a members-only event's page", () => {
 			view: 'event',
 			pageTitle: 'Supper',
 			viewerRsvpStatus: 'going',
+			// Their answer's own key, which atmo.garden may have chosen: a save keeps it.
+			viewerRsvpRkey: '3lgarden',
 			calendarPrivacy: 'private',
 			attendees: GOING,
 			canRsvp: true,

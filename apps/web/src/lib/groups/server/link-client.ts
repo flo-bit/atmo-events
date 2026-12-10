@@ -37,8 +37,7 @@ const LOGO_PATH = manifest.icons.find(
  *  the parts they grant; the meta read whole, its own scope so that it survives for a member whose
  *  roles grant no writes; image uploads only beside a write it keeps; and each of members-only
  *  events' scopes whole, each its own. Every scope for one space names the same key, since the
- *  host's approval page cannot show one space as two rows. Turning members-only events on reads
- *  the group's index of its spaces, in the members space. */
+ *  host's approval page cannot show one space as two rows. */
 export const GROUP_SESSION_SCOPES = [
 	'atproto',
 	GROUP_META_READ_SCOPE,

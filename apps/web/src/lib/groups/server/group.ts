@@ -2,8 +2,7 @@
 // host, findable by its declaration in the index, and described by its meta space, read here
 // through a link, with a person's own access, or, for a public group, as anyone. A copy of its
 // profile is cached for visitors, in a table of its own.
-import { groupsKV } from './kv';
-import { env, waitUntil } from 'cloudflare:workers';
+import { env } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
 import type { OAuthSession } from '@atcute/oauth-node-client';
@@ -35,7 +34,7 @@ import {
 	type GroupServer,
 	type UpcomingPage
 } from './declared';
-import { ttlCache, within } from './limits';
+import { ttlCache } from './limits';
 import { isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
 
 export interface ResolvedGroup {
@@ -114,22 +113,16 @@ async function groupsDatabase(): Promise<D1Database> {
 // any other server nothing short of asking it would tell, and a server is whatever accounts name
 // it: their groups are shown as naming that server, which is all the list can know of them.
 
-const HELD_KEY = 'groups:held-at-host';
-const HELD_TTL_SECONDS = 600;
-/** Accounts read at most, by listRepos pages of 1000; groups past them are not counted as there.
- *  GROUP_HOST_ACCOUNTS_READ sets it, rounded up to a whole page, up to HELD_ACCOUNTS_MAX. */
-const HELD_ACCOUNTS = 10_000;
-/** Each page is one subrequest, so 20 pages leave 30 of the 50 a Worker on the free plan may make
- *  in one request. At this many, of the longest DIDs taken, the cached list stays well under KV's
- *  25 MB for one value, and the database takes it in a few parts (see declared). */
-const HELD_ACCOUNTS_MAX = 20_000;
+/** listRepos pages of 1000 read at most; groups past them are not counted as there. Each page is
+ *  one subrequest of the 50 a Worker on the free plan may make in one request. */
+const HELD_PAGES = 10;
 /** What is taken as a DID: the syntax, and no longer than this, so the list's size is known. */
 const HELD_DID = /^did:[a-z]+:[a-zA-Z0-9._:%-]*[a-zA-Z0-9._-]$/;
 const HELD_DID_MAX = 512;
-/** For the whole read, every page in it: a host that hangs costs the list this wait, no more. */
-const HELD_TIME_LIMIT_MS = 8_000;
-/** KV's shortest expiry, and the least GROUP_HOST_RETRY_SECONDS can set. */
-const HELD_FAILURE_TTL_SECONDS = 60;
+/** Read again every five minutes by each Worker isolate for itself, as atmo.garden reads its
+ *  host's groups; reads at the same time in one isolate share one, and one that failed is not
+ *  kept. */
+const held = ttlCache<Promise<string[]>>(5 * 60_000, 4);
 
 /** An optional count setting: a whole number above zero, or else `fallback`. */
 function countSetting(value: string | undefined, fallback: number): number {
@@ -138,55 +131,34 @@ function countSetting(value: string | undefined, fallback: number): number {
 	return /^\d+$/.test(raw) && Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-let heldReading: Promise<string[] | null> | null = null;
-/** Counts the times the answer was forgotten here, so a read that began before is not cached. */
-let heldForgotten = 0;
-
-/** The DIDs this site's group host says it holds, at most HELD_ACCOUNTS of them, cached for
- *  ten minutes. Null when there is no host or it did not answer in time: then no account counts
- *  as one of its groups. A host that did not answer is remembered for a minute, or as long as
- *  GROUP_HOST_RETRY_SECONDS says, and reads at the same time share one, so a host that is down
- *  costs one wait, not one per page. */
+/** The DIDs this site's group host says it holds. Null when there is no host or it did not
+ *  answer: then no account counts as one of its groups. */
 export async function heldAtGroupHost(): Promise<string[] | null> {
 	const origin = groupHostOrigin();
 	if (!origin) return null;
-	const cached = await groupsKV()
-		?.get<{ origin: string; dids?: string[] }>(HELD_KEY, 'json')
-		.catch(() => null);
-	if (cached?.origin === origin) return cached.dids ?? null;
-	if (!heldReading) {
-		heldReading = readHeld(origin).finally(() => {
-			heldReading = null;
-		});
-		// Other requests may wait on this read: kept going past the one that began it, which a Worker
-		// would otherwise cut off once it answers, failing the read for every one of them.
-		waitUntil(heldReading);
+	let reading = held.get(origin);
+	if (!reading) {
+		const read = listHeld(origin);
+		read.catch(() => held.get(origin) === read && held.delete(origin));
+		held.set(origin, read);
+		reading = read;
 	}
-	return heldReading;
+	return reading.catch((e) => {
+		console.warn('[groups] the group host did not say which groups it holds:', e);
+		return null;
+	});
 }
 
-/** After this site links a group, so the list counts it at once rather than once the cached
- *  answer expires. A read already under way is not cached, since it may have begun before
- *  the group was there. */
-export async function forgetHeldAtGroupHost(): Promise<void> {
-	heldForgotten++;
-	heldReading = null;
+/** After this site links a group, so this isolate's lists count it at once. */
+export function forgetHeldAtGroupHost(): void {
+	held.clear();
 	listed.clear();
-	await groupsKV()
-		?.delete(HELD_KEY)
-		.catch((e) => {
-			console.warn('[groups] what the group host holds could not be forgotten:', e);
-		});
 }
 
-/** Stops before the next page once `signal` aborts. */
-async function listHeld(origin: string, signal: AbortSignal): Promise<string[]> {
+async function listHeld(origin: string): Promise<string[]> {
 	const dids: string[] = [];
 	let cursor: string | null = null;
-	const accounts = countSetting(env.GROUP_HOST_ACCOUNTS_READ, HELD_ACCOUNTS);
-	const pages = Math.ceil(Math.min(accounts, HELD_ACCOUNTS_MAX) / 1000);
-	for (let page = 0; page < pages; page++) {
-		signal.throwIfAborted();
+	for (let page = 0; page < HELD_PAGES; page++) {
 		const url = new URL('/xrpc/com.atproto.sync.listRepos', origin);
 		url.searchParams.set('limit', '1000');
 		if (cursor) url.searchParams.set('cursor', cursor);
@@ -206,39 +178,6 @@ async function listHeld(origin: string, signal: AbortSignal): Promise<string[]> 
 		cursor = next;
 	}
 	return dids;
-}
-
-async function readHeld(origin: string): Promise<string[] | null> {
-	const kv = groupsKV();
-	const forgotten = heldForgotten;
-	const current = () => forgotten === heldForgotten;
-	const stop = new AbortController();
-	try {
-		const dids = await within(listHeld(origin, stop.signal), HELD_TIME_LIMIT_MS, () => {
-			const reason = new Error('listRepos had no answer in time');
-			stop.abort(reason);
-			throw reason;
-		});
-		if (current()) {
-			await kv
-				?.put(HELD_KEY, JSON.stringify({ origin, dids }), { expirationTtl: HELD_TTL_SECONDS })
-				.catch((e) => console.warn('[groups] what the group host holds was not cached:', e));
-		}
-		return dids;
-	} catch (e) {
-		console.warn('[groups] the group host did not say which groups it holds:', e);
-		if (current()) {
-			await kv
-				?.put(HELD_KEY, JSON.stringify({ origin }), {
-					expirationTtl: Math.max(
-						HELD_FAILURE_TTL_SECONDS,
-						countSetting(env.GROUP_HOST_RETRY_SECONDS, HELD_FAILURE_TTL_SECONDS)
-					)
-				})
-				.catch(() => {});
-		}
-		return null;
-	}
 }
 
 /** This site's group host and the accounts it holds, for the list: none held when it did not say. */

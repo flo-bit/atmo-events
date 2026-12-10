@@ -2,7 +2,7 @@
 // never into its public repo, so they never reach the index or a public URL. They go in the group's
 // calendar `self`, which atmo.garden shows too: turning them on uses it when the group has it, or
 // else makes it, under the policy in ./calendar-policy.ts, which also says when atmo may use it,
-// and which of the group's roles may post there. The group's own records there are read
+// and which roles post there. The group's own records there are read
 // and written with its session, as the package
 // reads and writes an account's own records in spaces: no credential, and no MAC, since the host
 // answering is the one that keeps them.
@@ -12,7 +12,6 @@ import {
 	isRefusal,
 	parsePublishedPolicy,
 	type GroupAt,
-	type GroupRole,
 	type GroupsError,
 	type SpaceRecord
 } from '@atmo-dev/groups';
@@ -22,13 +21,13 @@ import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
-import { calendarPolicy, policyFitByDefaults, postingRolesOf } from './calendar-policy';
+import { CALENDAR_POLICY, policyFit } from './calendar-policy';
 import { readCalendarPrivacy, readPublishedPolicy, type CalendarPrivacy } from './calendar-read';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
 import { pinnedGroup } from './member-rsvp';
-import { defaultRolesAsPerson, isPermissionRefusal, readRolesAsPerson } from './person';
-import { errorKind, isLinkBroken, isRecordNotFound, isRoleRefused, xrpc } from './xrpc';
+import { readRolesAsPerson } from './person';
+import { errorKind, isLinkBroken, isRoleRefused } from './xrpc';
 
 const REFUSALS = {
 	'not-an-event': 'That is not a valid event, so nothing was saved.',
@@ -45,14 +44,7 @@ const REFUSALS = {
 		'This group already has a calendar for its members, but its settings let no role post events to it from atmo. An admin can allow it at the group host.',
 	'calendar-space-public':
 		"This group's calendar can be read by more than its members, so atmo won't use it for members-only events. Nothing was turned on.",
-	moved: 'This event is public, and a public event stays public. Nothing was saved.',
-	'members-only':
-		'This event is members-only, and a members-only event stays members-only. Nothing was saved.',
-	'key-unchecked':
-		"The group's calendar couldn't be checked for this event, so it was not saved. Try again shortly.",
-	'reserved-key': 'A members-only event cannot be saved under that key. Nothing was saved.',
-	'roles-unchecked':
-		"The group's roles couldn't be read, so members-only events weren't turned on. Try again shortly."
+	'reserved-key': 'A members-only event cannot be saved under that key. Nothing was saved.'
 } as const;
 
 export type GroupEventRefusal = keyof typeof REFUSALS;
@@ -122,49 +114,7 @@ async function checkSpace(writer: GroupWriter, space: string): Promise<CheckedSp
 		console.error(`[groups] the calendar space could not be checked: ${errorKind(e)}`);
 		return unread('unchecked', space);
 	}
-	return {
-		...(await policyFitByDefaults(writer.did, space, policy, () => defaultRoles(writer))),
-		space
-	};
-}
-
-/** The group's roles, read as the group from its members space; none when the link may not read
- *  them, or they could not be read. */
-async function groupRoles(writer: GroupWriter): Promise<GroupRole[]> {
-	try {
-		return await groupClient(writer).listRoles();
-	} catch (e) {
-		console.info(`[groups] the group's roles unread for its calendar: ${errorKind(e)}`);
-		return [];
-	}
-}
-
-/** The group's roles, for the policy of a calendar made here, which atmo never changes after: none
- *  only when the link may not read them or the host keeps it out, so the calendar is made for
- *  admins alone; a broken link throws as any write would; any other failure throws
- *  `roles-unchecked`, and nothing is made, so an outage never leaves the group's posting roles out
- *  for good. */
-async function rolesForPolicy(writer: GroupWriter): Promise<GroupRole[]> {
-	try {
-		return await groupClient(writer).listRoles();
-	} catch (e) {
-		if (isLinkBroken(e)) throw e;
-		if (
-			isPermissionRefusal(e) ||
-			isRefusal(e, 'no-permission') ||
-			isRefusal(e, 'space-not-found')
-		) {
-			console.info(`[groups] the group's roles not readable for its calendar: ${errorKind(e)}`);
-			return [];
-		}
-		console.error(`[groups] the group's roles unread for its calendar: ${errorKind(e)}`);
-		throw new GroupEventRefused('roles-unchecked');
-	}
-}
-
-/** The group's roles marked `default`. */
-async function defaultRoles(writer: GroupWriter): Promise<string[]> {
-	return (await groupRoles(writer)).filter((role) => role.default).map((role) => role.id);
+	return { ...policyFit(writer.did, space, policy), space };
 }
 
 const shown = ({ state, posters, space }: CheckedSpace): CalendarSpace => ({
@@ -202,9 +152,7 @@ export async function membersOnlyOnApproval(
 		})
 	]);
 	const policy = published && parsePublishedPolicy(published);
-	const fit = policy
-		? await policyFitByDefaults(group.did, space, policy, () => defaultRolesAsPerson(caller, group))
-		: null;
+	const fit = policy ? policyFit(group.did, space, policy) : null;
 	if (fit?.state !== 'ready' || !roles) return null;
 	return roles.some((role) => fit.posters.includes(role)) ? 'ready' : 'no-role';
 }
@@ -228,10 +176,9 @@ export async function calendarOnApproval(
 
 /** Turns members-only events on: with the group's calendar `self` when it has one, private, that
  *  its members read and some role may post events to as the group; or else with one made here,
- *  under that key. One its members read whose policy lets no role post is refused, and so is one
- *  anyone may read, or that members cannot read: each is left as it is. Never changes a policy,
- *  and never deletes a space: one made here lets `admin`, and each role then able to post the
- *  group's public events, post there; a role made later is not added. One already there is taken
+ *  under that key, with `CALENDAR_POLICY`, where admins post. One its members read whose policy
+ *  lets no role post is refused, and so is one anyone may read, or that members cannot read: each
+ *  is left as it is. Never changes a policy, and never deletes a space. One already there is taken
  *  as made, so turning them on again finishes what stopped partway; this is refused unless it is
  *  then ready. */
 export async function turnOnMembersOnly(writer: GroupWriter): Promise<CalendarSpace> {
@@ -247,12 +194,8 @@ export async function turnOnMembersOnly(writer: GroupWriter): Promise<CalendarSp
 			found.membersRead ? 'calendar-space-not-granted' : 'calendar-space-unusable'
 		);
 	}
-	// The roles that may post the group's public events may post its members-only ones too. Not
-	// readable by the link, the space is made for admins alone; not read for another reason, nothing
-	// is made.
-	const policy = calendarPolicy(postingRolesOf(await rolesForPolicy(writer)));
 	try {
-		await groupClient(writer).createSpace(CALENDAR_SPACE_TYPE, policy, { key: SELF_KEY });
+		await groupClient(writer).createSpace(CALENDAR_SPACE_TYPE, CALENDAR_POLICY, { key: SELF_KEY });
 	} catch (e) {
 		if (!isRefusal(e, 'already-exists')) throw e;
 	}
@@ -272,24 +215,11 @@ const SPACE_REFUSALS = {
 	unchecked: 'calendar-space-unchecked'
 } as const;
 
-/** Whether the group's public repo has an event under `rkey`: one there stays there, since a put
- *  into the space would only copy it. */
-async function isPublic(writer: GroupWriter, rkey: string): Promise<boolean> {
-	try {
-		await xrpc(writer.handle, 'com.atproto.repo.getRecord', {
-			query: { repo: writer.did, collection: GROUP_EVENT_COLLECTION, rkey }
-		});
-		return true;
-	} catch (e) {
-		if (isRecordNotFound(e)) return false;
-		if (isLinkBroken(e) || isRoleRefused(e)) throw e;
-		console.error(`[groups] a members-only event's key could not be checked: ${errorKind(e)}`);
-		throw new GroupEventRefused('calendar-space-unchecked');
-	}
-}
-
 /** Into the calendar space, never the public repo, and nothing to the index. A write into a space
- *  that was never made would succeed anyway, so each one checks the space first. */
+ *  that was never made would succeed anyway, so each one checks the space first. The key comes
+ *  from the page: a fresh TID for a new event, the event's own for an edit, so a public and a
+ *  members-only event never share one. A key sent by hand writes only what its sender could post
+ *  as the group anyway. */
 export async function putMembersOnlyEvent(
 	writer: GroupWriter,
 	input: { rkey: string; record: Record<string, unknown> }
@@ -309,29 +239,9 @@ export async function putMembersOnlyEvent(
 	}
 	const { state, space } = await readCalendarSpace(writer);
 	if (state !== 'ready') throw new GroupEventRefused(SPACE_REFUSALS[state]);
-	if (await isPublic(writer, input.rkey)) throw new GroupEventRefused('moved');
 
 	const { cid } = await groupRepo(writer).put(space, GROUP_EVENT_COLLECTION, input.rkey, record);
 	return { uri: membersOnlyEventUri(writer.did, input.rkey, space), cid };
-}
-
-/** Before a public save: refused when the calendar space already has a members-only event under
- *  `rkey`, which stays members-only, so no public copy is made under its key. A group with no
- *  calendar space has none to find. A link the host refuses the read for goes ahead, whatever the
- *  refusal: it could not have opened a members-only event to save it as public. Fails closed in an
- *  outage, which says to try again. */
-export async function refuseMembersOnlyKey(writer: GroupWriter, rkey: string): Promise<void> {
-	let found: SpaceRecord | null;
-	try {
-		found = await groupRepo(writer).get(calendarSpaceUri(writer.did), GROUP_EVENT_COLLECTION, rkey);
-	} catch (e) {
-		if (isSpaceNotFound(e) || isNotGranted(e)) return;
-		if (isLinkBroken(e)) throw e;
-		if (isGroupsError(e, 'refused')) return;
-		console.error(`[groups] a public event's key could not be checked: ${errorKind(e)}`);
-		throw new GroupEventRefused('key-unchecked');
-	}
-	if (found) throw new GroupEventRefused('members-only');
 }
 
 /** The host answers the same for an event already gone. Members' RSVPs to it stay in their own

@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { GroupsError } from '@atmo-dev/groups';
-import { memoryKV } from './server/__fixtures__/kv';
 
 const mocks = vi.hoisted(() => ({
 	getRequestEvent: vi.fn(),
@@ -10,22 +9,14 @@ const mocks = vi.hoisted(() => ({
 	cancelJoinRequest: vi.fn(),
 	leaveGroup: vi.fn(),
 	confirmMembership: vi.fn(),
-	confirmAdmitted: vi.fn(),
 	writeConfirmation: vi.fn(),
-	rememberJoinRequest: vi.fn(),
-	forgetJoinRequest: vi.fn(),
-	forgetCancelledRequest: vi.fn(),
 	isMember: vi.fn(),
 	resolveGroup: vi.fn()
 }));
 vi.mock('./server/group', () => ({ resolveGroup: mocks.resolveGroup }));
 vi.mock('./server/confirmation', () => ({
 	confirmMembership: mocks.confirmMembership,
-	confirmAdmitted: mocks.confirmAdmitted,
-	writeConfirmation: mocks.writeConfirmation,
-	rememberJoinRequest: mocks.rememberJoinRequest,
-	forgetJoinRequest: mocks.forgetJoinRequest,
-	forgetCancelledRequest: mocks.forgetCancelledRequest
+	writeConfirmation: mocks.writeConfirmation
 }));
 vi.mock('$app/server', () => ({
 	command: (_schema: unknown, handler: unknown) =>
@@ -69,7 +60,6 @@ beforeEach(() => {
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.getRequestEvent.mockReturnValue({ locals: { did: ALICE, session: {} } });
 	mocks.callerSession.mockResolvedValue(caller);
-	mocks.rememberJoinRequest.mockResolvedValue(undefined);
 	mocks.leaveGroup.mockResolvedValue({ confirmationDeleted: true });
 	mocks.resolveGroup.mockResolvedValue(AT_HOST);
 });
@@ -91,57 +81,19 @@ describe("a person's own membership", () => {
 		expect(mocks.requestJoin).toHaveBeenLastCalledWith(caller, HOSTED, { confirm: false });
 	});
 
-	it('cancels a request and leaves, as the person, forgetting any request made here', async () => {
+	it('cancels a request and leaves, as the person', async () => {
 		mocks.cancelJoinRequest.mockResolvedValue('cancelled');
 		expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome: 'cancelled' });
 		expect(mocks.cancelJoinRequest).toHaveBeenCalledWith(caller, HOSTED);
 		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true });
 		expect(mocks.leaveGroup).toHaveBeenCalledWith(caller, HOSTED);
-		expect(mocks.forgetCancelledRequest).toHaveBeenCalledWith(ALICE, GROUP);
-		expect(mocks.forgetJoinRequest).toHaveBeenCalledTimes(1);
-		expect(mocks.forgetJoinRequest).toHaveBeenCalledWith(ALICE, GROUP);
 	});
 
 	it('says a request no longer waiting was admitted, without saving it to their account', async () => {
 		mocks.cancelJoinRequest.mockResolvedValue('not-waiting');
 		mocks.isMember.mockResolvedValue(true);
 		expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome: 'admitted' });
-		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
 		expect(mocks.writeConfirmation).not.toHaveBeenCalled();
-		expect(mocks.forgetCancelledRequest).toHaveBeenCalledWith(ALICE, GROUP);
-	});
-
-	it('keeps a cancel whose note could not be forgotten, so the next load does not save the membership by it', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const kept =
-			await vi.importActual<typeof import('./server/confirmation')>('./server/confirmation');
-		const kv = memoryKV();
-		kv.delete = async () => {
-			throw new Error('KV unavailable');
-		};
-		Object.assign(env, { OAUTH_STATES: kv });
-		const cookies = new Map<string, string>();
-		mocks.getRequestEvent.mockReturnValue({
-			locals: { did: ALICE, session: {} },
-			cookies: {
-				get: (name: string) => cookies.get(name),
-				set: (name: string, value: string) => cookies.set(name, value),
-				delete: (name: string) => cookies.delete(name)
-			}
-		});
-		mocks.forgetJoinRequest.mockImplementation(kept.forgetJoinRequest);
-		mocks.forgetCancelledRequest.mockImplementation(kept.forgetCancelledRequest);
-		await kept.rememberJoinRequest(ALICE, GROUP);
-
-		mocks.cancelJoinRequest.mockResolvedValue('not-waiting');
-		mocks.isMember.mockResolvedValue(true);
-		expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome: 'admitted' });
-		// What the group page's load reads before it writes the confirmation (./server/context.ts).
-		expect(await kept.joinRequested(ALICE, GROUP)).toBe(false);
-
-		// Asking again here is a request again.
-		await kept.rememberJoinRequest(ALICE, GROUP);
-		expect(await kept.joinRequested(ALICE, GROUP)).toBe(true);
 	});
 
 	it.each([
@@ -155,8 +107,7 @@ describe("a person's own membership", () => {
 			if (member === null) mocks.isMember.mockRejectedValue(new Error('host down'));
 			else mocks.isMember.mockResolvedValue(member);
 			expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome });
-			expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
-			expect(mocks.forgetCancelledRequest).toHaveBeenCalledWith(ALICE, GROUP);
+			expect(mocks.writeConfirmation).not.toHaveBeenCalled();
 		}
 	);
 
@@ -164,13 +115,11 @@ describe("a person's own membership", () => {
 		mocks.requestJoin.mockResolvedValue({ status: 'admitted' });
 		await joinGroup({ groupDid: GROUP });
 		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, HOSTED);
-		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
 	});
 
-	it('notes a request that waits, for the first visit after they are admitted, and writes nothing yet', async () => {
+	it('writes nothing for a request that waits', async () => {
 		mocks.requestJoin.mockResolvedValue({ status: 'pending' });
 		await joinGroup({ groupDid: GROUP });
-		expect(mocks.rememberJoinRequest).toHaveBeenCalledWith(ALICE, GROUP);
 		expect(mocks.confirmMembership).not.toHaveBeenCalled();
 	});
 
@@ -180,7 +129,6 @@ describe("a person's own membership", () => {
 		);
 		await expect(joinGroup({ groupDid: GROUP })).rejects.toMatchObject({ status: 409 });
 		expect(mocks.confirmMembership).not.toHaveBeenCalled();
-		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
 	});
 
 	it('confirms a membership on request, only once the host counts them a member', async () => {
@@ -233,10 +181,7 @@ describe("a person's own membership", () => {
 				mocks.leaveGroup,
 				mocks.isMember,
 				mocks.writeConfirmation,
-				mocks.confirmMembership,
-				mocks.forgetJoinRequest,
-				mocks.forgetCancelledRequest,
-				mocks.rememberJoinRequest
+				mocks.confirmMembership
 			]) {
 				expect(touched).not.toHaveBeenCalled();
 			}
@@ -252,7 +197,6 @@ describe("a person's own membership", () => {
 			status: 404,
 			body: { message: expect.stringContaining('not at a group host') }
 		});
-		expect(mocks.rememberJoinRequest).not.toHaveBeenCalled();
 	});
 
 	it('says plainly that the host refused, for a refusal it has no words for', async () => {
@@ -264,7 +208,6 @@ describe("a person's own membership", () => {
 			status: 409,
 			body: { message: "The group's host refused, so nothing changed." }
 		});
-		expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
 	});
 
 	it('says a sign-in that cannot write the confirmation needs the permission', async () => {

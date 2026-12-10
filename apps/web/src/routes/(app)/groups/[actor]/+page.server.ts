@@ -281,11 +281,9 @@ export async function load({ params, locals, url, setHeaders }) {
 	const access =
 		(group.askAccess || forMembersOnly) && person ? groupAccess(url, person.did) : null;
 	const link = url.searchParams.get('link');
-	// A link just dropped for the person's role says why, as one that couldn't post when approved.
-	const notice = group.roleRefused
-		? NOT_POSTING_NOTICES['no-posting']
-		: (membersOnlyNotice(link, group.linked, calendar, group.name) ??
-			linkNotice(link, group.linked, Boolean(locals.did)));
+	const notice =
+		membersOnlyNotice(link, group.linked, calendar, group.name) ??
+		linkNotice(link, group.linked, Boolean(locals.did));
 	return {
 		pageTitle: group.name,
 		pageDescription: group.description ?? `Events from ${group.name}.`,

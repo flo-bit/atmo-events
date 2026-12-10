@@ -7,21 +7,13 @@ import {
 	isGroupsError,
 	isRefusal,
 	parseMembership,
-	parseRole,
-	ROLES_MAX,
 	type GroupAt as HostedGroup
 } from '@atmo-dev/groups';
-import {
-	MEMBERSHIP_COLLECTION,
-	membershipRkey,
-	membersSpaceUri,
-	ROLE_COLLECTION
-} from '@atmo-dev/groups/ids';
+import { MEMBERSHIP_COLLECTION, membershipRkey, membersSpaceUri } from '@atmo-dev/groups/ids';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { GroupJoinPolicy } from '../ids';
 import { shownMeta, type GroupMeta } from './group';
 import { groups } from './groups';
-import { errorKind } from './xrpc';
 
 export interface PersonalMeta extends GroupMeta {
 	/** From the group's config. The host treats a group with none as one that approves its
@@ -69,31 +61,4 @@ export async function readRolesAsPerson(
 		});
 	const membership = found && parseMembership(found.rkey, found.value);
 	return membership && membership.roles.length > 0 ? membership.roles : null;
-}
-
-/** The group's roles marked `default`, which everyone who joins holds, from its role records in its
- *  members space, read with the person's own access as `readRolesAsPerson` reads theirs; none when
- *  they could not be read. */
-export async function defaultRolesAsPerson(
-	caller: CallerSession,
-	group: HostedGroup
-): Promise<string[]> {
-	try {
-		const { records } = await groups()
-			.person(caller)
-			.reader(group)
-			.list({
-				space: membersSpaceUri(group.did),
-				repo: group.did,
-				collection: ROLE_COLLECTION,
-				max: ROLES_MAX
-			});
-		return records.flatMap(({ rkey, value }) => {
-			const role = parseRole(rkey, value);
-			return role?.default ? [role.id] : [];
-		});
-	} catch (e) {
-		console.info(`[groups] the group's roles unread as a member: ${errorKind(e)}`);
-		return [];
-	}
 }

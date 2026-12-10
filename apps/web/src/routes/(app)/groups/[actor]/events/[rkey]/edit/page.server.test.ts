@@ -30,7 +30,6 @@ const view = (state: object) => ({
 	name: 'Knitters',
 	linked: null,
 	hasLink: false,
-	roleRefused: false,
 	...state
 });
 
@@ -41,22 +40,14 @@ beforeEach(() => {
 
 describe('the form to edit a group event', () => {
 	it.each([
-		['kept because the host will not show the group', { hasLink: true, hidden: true }],
-		['kept while the host could not be reached', { hasLink: true, unreachable: true }],
-		['that stopped working', { hasLink: true, relink: true }]
+		['that could not be read just now', { hasLink: true }],
+		['that needs approving again', { hasLink: true, relink: true }],
+		['that cannot post', { hasLink: true, cannotPost: true }]
 	])('goes to the group page, not a 404, for a link %s', async (_why, state) => {
 		mocks.groupView.mockResolvedValue(view(state));
 		await expect(load(request())).rejects.toMatchObject({
 			status: 303,
 			location: `/groups/${GROUP}`
-		});
-	});
-
-	it("still says why, on the group's page, when the link was dropped for the role", async () => {
-		mocks.groupView.mockResolvedValue(view({ roleRefused: true }));
-		await expect(load(request())).rejects.toMatchObject({
-			status: 303,
-			location: `/groups/${GROUP}?link=no-posting`
 		});
 	});
 

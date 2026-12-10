@@ -67,7 +67,7 @@ describe('the group client', () => {
 	it("asks for the sign-in itself, the group read, the calendar set, image uploads and members-only events' scopes", () => {
 		expect(GROUP_SESSION_SCOPES[0]).toBe('atproto');
 		expect(GROUP_SESSION_SCOPE).toBe(GROUP_SESSION_SCOPES.join(' '));
-		expect(GROUP_SESSION_SCOPES).toHaveLength(7);
+		expect(GROUP_SESSION_SCOPES).toHaveLength(6);
 	});
 
 	// The host's approval page lists one row per space type, owner and key, keyed by type and owner

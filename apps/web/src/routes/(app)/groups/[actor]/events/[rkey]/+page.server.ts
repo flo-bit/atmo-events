@@ -75,7 +75,14 @@ export async function load({ params, locals, url, setHeaders }) {
 			const privacy = event ? await calendarPrivacyAsGroup(writer) : 'unknown';
 			// Members' answers are read with a member's own access, never as the group.
 			found = event
-				? { event, viewerStatus: null, privacy, attendees: NO_ATTENDEES, answersPartial: false }
+				? {
+						event,
+						viewerStatus: null,
+						viewerKey: null,
+						privacy,
+						attendees: NO_ATTENDEES,
+						answersPartial: false
+					}
 				: null;
 		}
 	} catch (e) {
@@ -93,7 +100,7 @@ export async function load({ params, locals, url, setHeaders }) {
 	}
 	if (!found) error(404, EVENT_NOT_FOUND);
 
-	const { event, viewerStatus, privacy, attendees, answersPartial } = found;
+	const { event, viewerStatus, viewerKey, privacy, attendees, answersPartial } = found;
 	return {
 		...base,
 		view: 'event' as const,
@@ -111,7 +118,8 @@ export async function load({ params, locals, url, setHeaders }) {
 		viewerRsvpStatus: viewerStatus,
 		/** Shown as members-only only while its calendar is, as read now. */
 		calendarPrivacy: privacy,
-		viewerRsvpRkey: viewerStatus ? params.rkey : null,
+		/** The key of their own answer, which atmo.garden may have chosen: a save keeps it. */
+		viewerRsvpRkey: viewerKey,
 		loggedIn: true,
 		/** Their own sign-in may RSVP; a link's admin without it is told how. */
 		canRsvp: holdsGuestGrant(person.scope),

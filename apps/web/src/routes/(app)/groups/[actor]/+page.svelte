@@ -14,11 +14,7 @@
 	import { askGroupAccess } from '#lib/groups/ask-access.js';
 	import { dropJoinIntent, keepJoinIntent, readJoinIntent } from '#lib/groups/join-intent.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-	import {
-		roleDropShown,
-		turnOnMembersOnlyEvents,
-		unlinkGroupSession
-	} from '#lib/groups/group.remote.js';
+	import { turnOnMembersOnlyEvents, unlinkGroupSession } from '#lib/groups/group.remote.js';
 	import { cancelJoin, confirmMember, joinGroup, leave } from '#lib/groups/members.remote.js';
 
 	let { data } = $props();
@@ -29,10 +25,9 @@
 	/** What became of their last press: a join that let them in, a leave, or a request that was no
 	 *  longer waiting when they cancelled it. */
 	let note: string | null = $state(null);
-	/** A request sent from this page, until the page is loaded again, which then shows it from this
-	 *  site's note of it, read back from the host where their sign-in may: asking again is answered
-	 *  with the same request. Kept for the group it was sent to, since moving to another group's page
-	 *  keeps this component. */
+	/** A request sent from this page, until the page is loaded again, which then reads it back from
+	 *  the host: asking again is answered with the same request. Kept for the group it was sent to,
+	 *  since moving to another group's page keeps this component. */
 	let requestedOf: string | null = $state(null);
 	let requested = $derived(requestedOf === group.did || group.requested);
 	let message = $state('');
@@ -253,12 +248,6 @@
 			() => goto(resolve('/(app)/groups'), { invalidateAll: true })
 		);
 	}
-
-	// The notice that their link was dropped for their role is on screen: the server keeps saying it
-	// until then, since loading this page's data, as hovering a link to it does, shows nothing.
-	$effect(() => {
-		if (group.roleRefused) roleDropShown({ groupDid: group.did }).catch(() => {});
-	});
 </script>
 
 <!-- The group's own page at its group host, where its members, roles and settings are managed:
@@ -354,12 +343,6 @@
 			{:else if group.personal || group.unchecked}
 				<!-- Unchecked: the group itself could not be read for them, so it says only that. -->
 				<section class="mt-4" aria-label="Membership">
-					{#if group.requestGone && group.member === false && !requested}
-						<p class="text-base-700 dark:text-base-300 mb-3 text-sm" role="status">
-							Your request to join is no longer waiting: the group's admins turned it down, or it
-							was withdrawn elsewhere.
-						</p>
-					{/if}
 					{#if group.personal && group.member === null && group.askAccess}
 						<p class="text-base-600 dark:text-base-400 text-sm" role="status">
 							Your server did not let atmo check whether you're a member of this group. Allow atmo
@@ -372,11 +355,7 @@
 					{:else if group.member}
 						<!-- Said once: a line below already says so after a join, or a cancel that found
 						     them let in. -->
-						{#if group.admitted}
-							<p class="text-base-700 dark:text-base-300 text-sm" role="status">
-								The group's admins let you in, so you're a member now.
-							</p>
-						{:else if !note}
+						{#if !note}
 							<p class="text-base-700 dark:text-base-300 text-sm" role="status">You're a member.</p>
 						{/if}
 						<!-- The membership note in their own account, which atmo could not save for them. -->
@@ -441,10 +420,6 @@
 			</p>
 		{:else if data.notice}<p role="status" class="text-base-600 dark:text-base-400 mb-6 text-sm">
 				{data.notice}
-			</p>{/if}
-		{#if group.unreachable}<p role="status" class="text-base-600 dark:text-base-400 mb-6 text-sm">
-				The group host couldn't be reached just now, so this page shows the group as anyone sees it.
-				Try again shortly.
 			</p>{/if}
 		{#if note}<p role="status" class="text-base-700 dark:text-base-300 mb-6 text-sm">
 				{note}
@@ -602,47 +577,33 @@
 		<!-- Posting as the group, offered only to its members, since only they can hold a role that
 		     posts, and again to someone just told their role doesn't: a quiet line at the foot of the
 		     page. atmo can't tell which roles post, so pressing it goes to the group host, and on to a
-		     new event if what is approved there lets atmo post. Not offered while the link is kept but
-		     the host can't be reached or won't show the group to this site: approving again would
-		     change nothing. -->
-		{#if !group.linked && group.canAct && data.signedIn && !group.unreachable && !group.hidden && (group.relink || offersPosting || group.hasLink)}
+		     new event if what is approved there lets atmo post. A link kept here that doesn't work
+		     says why, and can always come off. -->
+		{#if !group.linked && group.canAct && data.signedIn && (group.relink || group.cannotPost || group.hasLink || offersPosting)}
 			{@const host = group.hostSite?.name ?? 'the group host'}
 			<div
 				class="border-base-200 dark:border-base-800 text-base-600 dark:text-base-400 mb-10 flex flex-wrap items-center gap-x-2 gap-y-1 border-t pt-4 text-sm"
 			>
-				{#if group.moved}
-					<!-- Approved at the group's old host, which atmo never asks for it again. -->
-					<form method="POST" action="/oauth/group/link" class="contents">
-						<input type="hidden" name="group" value={group.did} />
-						<input type="hidden" name="then" value="post" />
-						<span>This group has moved to {host}, so posting for it stopped working.</span>
-						<Button type="submit" variant="link" size="sm">Approve again at {host}</Button>
-					</form>
-				{:else if group.relink}
+				{#if group.relink}
 					<form method="POST" action="/oauth/group/link" class="contents">
 						<input type="hidden" name="group" value={group.did} />
 						<input type="hidden" name="then" value="post" />
 						<span>Posting for this group stopped working at {host}.</span>
 						<Button type="submit" variant="link" size="sm">Approve again</Button>
 					</form>
-				{:else if offersPosting}
+					{@render approvalHint('w-full')}
+				{:else if group.cannotPost}
+					<span
+						>Your role in this group doesn't let you post its events. An admin can change that at {host}.</span
+					>
+				{:else if offersPosting && !group.hasLink}
 					<form method="POST" action="/oauth/group/link" class="contents">
 						<input type="hidden" name="group" value={group.did} />
 						<input type="hidden" name="then" value="post" />
 						<span>Do you post events for this group?</span>
 						<Button type="submit" variant="link" size="sm">Approve posting</Button>
 					</form>
-				{/if}
-				{#if group.moved || group.relink || offersPosting}
 					{@render approvalHint('w-full')}
-				{/if}
-				<!-- A link the host refuses, or one that broke, can still come off. -->
-				{#if group.hasLink}
-					<Button variant="link" size="sm" disabled={busy} onclick={askUnlink}
-						>Stop posting for this group</Button
-					>
-				{/if}
-				{#if offersPosting && !group.relink && !group.moved}
 					<details class="w-full">
 						<summary class="hover:text-base-800 dark:hover:text-base-200 cursor-pointer"
 							>Why you approve this at {host}</summary
@@ -654,10 +615,14 @@
 						</p>
 					</details>
 				{/if}
+				{#if group.hasLink}
+					<Button variant="link" size="sm" disabled={busy} onclick={askUnlink}
+						>Stop posting for this group</Button
+					>
+				{/if}
 			</div>
 		{:else if !group.linked && group.hasLink}
-			<!-- The host can't be reached, won't show the group to this site, or is one this site does
-			     not ask, so the link can't be approved again, only unlinked. -->
+			<!-- At a host this site does not act at, the link can only come off. -->
 			<div class="border-base-200 dark:border-base-800 mb-10 border-t pt-4">
 				<Button variant="link" size="sm" disabled={busy} onclick={askUnlink}
 					>Stop posting for this group</Button

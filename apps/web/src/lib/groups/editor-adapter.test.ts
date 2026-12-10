@@ -16,7 +16,7 @@ import { ROLE_REFUSED } from './refusals';
 
 const GROUP = 'did:plc:group';
 const viewer = groupViewer({ did: GROUP, handle: 'knit.example', name: 'Knitters' });
-const MOVED = 'This event is public, and a public event stays public. Nothing was saved.';
+const NO_IMAGE = 'A members-only event takes no image, so nothing was saved.';
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -34,11 +34,11 @@ describe('the group editor adapter', () => {
 			status: 403
 		});
 		// A members-only event the server would not save, in the server's words.
-		mocks.putGroupEvent.mockImplementation(async () => error(409, MOVED));
+		mocks.putGroupEvent.mockImplementation(async () => error(409, NO_IMAGE));
 		await expect(adapter.putRecord(record)).rejects.toMatchObject({ status: 409 });
 		const noRole =
 			'You can no longer post as Knitters. Ask an admin for a role that can post events.';
-		expect(refused.mock.calls).toEqual([[noRole], [noRole], [noRole], [MOVED]]);
+		expect(refused.mock.calls).toEqual([[noRole], [noRole], [noRole], [NO_IMAGE]]);
 	});
 
 	it('leaves any other failure to the editor', async () => {

@@ -3,8 +3,6 @@ import { env, waitUntil } from 'cloudflare:workers';
 import { TokenRefreshError } from '@atcute/oauth-node-client';
 import { GroupsError } from '@atmo-dev/groups';
 import { MEMBERS_ONLY_SCOPES } from '../scopes';
-import { memoryKV, type MemoryKV } from './__fixtures__/kv';
-import { clearRoleDropNote } from './role-note';
 
 const mocks = vi.hoisted(() => ({
 	resolveGroup: vi.fn(),
@@ -18,15 +16,10 @@ const mocks = vi.hoisted(() => ({
 	groupSession: vi.fn(),
 	groupSignInAvailable: vi.fn(),
 	hasGroupSession: vi.fn(),
-	unlinkGroup: vi.fn(),
-	postRefused: vi.fn(),
 	readMetaAsPerson: vi.fn(),
 	isMember: vi.fn(),
 	getGroups: vi.fn(),
-	confirmAdmitted: vi.fn(),
 	hasConfirmation: vi.fn(),
-	joinRequested: vi.fn(),
-	forgetJoinRequest: vi.fn(),
 	requestWaiting: vi.fn(),
 	groupHostCheck: vi.fn()
 }));
@@ -50,9 +43,7 @@ vi.mock('./sign-in', () => ({
 	groupSession: mocks.groupSession,
 	groupHandle: () => vi.fn(),
 	groupSignInAvailable: mocks.groupSignInAvailable,
-	hasGroupSession: mocks.hasGroupSession,
-	postRefused: mocks.postRefused,
-	unlinkGroup: mocks.unlinkGroup
+	hasGroupSession: mocks.hasGroupSession
 }));
 vi.mock('./person', async (actual) => ({
 	isPermissionRefusal: (await actual<typeof import('./person')>()).isPermissionRefusal,
@@ -76,11 +67,6 @@ vi.mock('./groups', async (actual) => {
 		})
 	};
 });
-vi.mock('./confirmation', () => ({
-	confirmAdmitted: mocks.confirmAdmitted,
-	joinRequested: mocks.joinRequested,
-	forgetJoinRequest: mocks.forgetJoinRequest
-}));
 
 import {
 	GROUP_NOT_FOUND,
@@ -147,17 +133,9 @@ const linkedSession = (scope = ADMIN_SCOPE, aud = 'https://host.example') => ({
 });
 const resolved = { did: GROUP, handle: 'knit.example', pds: 'https://host.example' };
 const meta = { profile: { name: 'Knitters', description: 'Yarn' }, public: true };
-const BOB = 'did:plc:bob';
-/** The group's page, or the groups list, says why; the note is what makes it say so again. */
-const NOTE = `group:role-dropped:${ALICE}/${GROUP}`;
-const TO_LIST = `/groups?link=no-posting&group=${encodeURIComponent(GROUP)}`;
-
-let sessions: MemoryKV;
-
 beforeEach(() => {
 	vi.resetAllMocks();
-	sessions = memoryKV();
-	Object.assign(env, { GROUP_HOST_URL: 'https://host.example', OAUTH_STATES: sessions });
+	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.resolveGroup.mockResolvedValue(resolved);
 	mocks.readCachedProfiles.mockResolvedValue(new Map());
@@ -200,7 +178,7 @@ describe('groupView for a visitor', () => {
 			linked: null,
 			relink: false,
 			hasLink: false,
-			moved: false,
+			cannotPost: false,
 			canAct: true
 		});
 	});
@@ -400,7 +378,7 @@ describe('groupView for someone who linked the group', () => {
 		expect(mocks.syncDeclarationIndex).toHaveBeenCalledWith(GROUP, false);
 	});
 
-	it("drops a link whose granted scope doesn't let it post, and shows the group without it", async () => {
+	it("keeps a link whose granted scope doesn't let it post, saying it cannot post", async () => {
 		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
 		mocks.readGroupMeta.mockResolvedValue(meta);
 		mocks.repoHasDeclaration.mockResolvedValue(true);
@@ -408,10 +386,9 @@ describe('groupView for someone who linked the group', () => {
 		expect(await groupView(GROUP, ALICE)).toMatchObject({
 			linked: null,
 			relink: false,
-			hasLink: false,
-			roleRefused: true
+			cannotPost: true,
+			hasLink: true
 		});
-		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
 	});
 
@@ -425,41 +402,11 @@ describe('groupView for someone who linked the group', () => {
 		mocks.repoHasDeclaration.mockResolvedValue(true);
 		mocks.isDeclared.mockResolvedValue(true);
 		const view = await groupView(GROUP, ALICE);
-		expect(view).toMatchObject({ hasLink: true, linked: { can: { post: false } } });
-		expect(view.roleRefused).toBeFalsy();
-		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
-	});
-
-	it('stops offering public posting once the host refused a post for the role, and keeps the rest', async () => {
-		mocks.groupSession.mockResolvedValue(linkedSession(ADMIN_SCOPE));
-		mocks.readGroupMeta.mockResolvedValue(meta);
-		mocks.repoHasDeclaration.mockResolvedValue(true);
-		mocks.postRefused.mockResolvedValue(true);
-		const view = await groupView(GROUP, ALICE);
 		expect(view).toMatchObject({
 			hasLink: true,
-			linked: { can: { post: false, membersOnly: true, turnOnMembersOnly: true } }
+			cannotPost: false,
+			linked: { can: { post: false } }
 		});
-		expect(view.roleRefused).toBeFalsy();
-		expect(mocks.postRefused).toHaveBeenCalledWith(GROUP, ALICE);
-		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
-	});
-
-	it('drops a link whose public post was refused for the role when it may do nothing else', async () => {
-		const publicOnly = ADMIN_SCOPE.split(' ')
-			.filter((scope) => !scope.includes('calendar.collection') && !scope.includes('atgrp.members'))
-			.join(' ');
-		mocks.groupSession.mockResolvedValue(linkedSession(publicOnly));
-		mocks.readGroupMeta.mockResolvedValue(meta);
-		mocks.repoHasDeclaration.mockResolvedValue(true);
-		mocks.isDeclared.mockResolvedValue(true);
-		mocks.postRefused.mockResolvedValue(true);
-		expect(await groupView(GROUP, ALICE)).toMatchObject({
-			linked: null,
-			hasLink: false,
-			roleRefused: true
-		});
-		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
 	it('asks to link again when the session cannot say what it was granted', async () => {
@@ -573,21 +520,17 @@ describe('groupView for someone who linked the group', () => {
 		['the space', denied('403 NotAuthorized')],
 		['the space', denied('403 AccountNotAuthorized')]
 	])(
-		'drops the link and shows the group without it when its roles no longer allow reading it (%s: %s)',
+		'keeps the link, saying it cannot post, when its roles no longer allow reading it (%s: %s)',
 		async (_from, refusal) => {
 			mocks.readGroupMeta.mockRejectedValue(refusal);
 			mocks.repoHasDeclaration.mockResolvedValue(true);
 			mocks.isDeclared.mockResolvedValue(true);
-			// Not an outage: the page says nothing of an unreachable host, and says why instead.
 			expect(await groupView(GROUP, ALICE)).toMatchObject({
 				linked: null,
 				relink: false,
-				hasLink: false,
-				roleRefused: true,
-				unreachable: false,
-				hidden: false
+				cannotPost: true,
+				hasLink: true
 			});
-			expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 			expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
 		}
 	);
@@ -606,42 +549,23 @@ describe('groupView for someone who linked the group', () => {
 			expect(await groupView(GROUP, ALICE)).toMatchObject({
 				linked: null,
 				relink: false,
-				hasLink: true,
-				roleRefused: false,
-				unreachable: false,
-				hidden: true
+				cannotPost: false,
+				hasLink: true
 			});
-			expect(mocks.unlinkGroup).not.toHaveBeenCalled();
 			expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
 		}
 	);
 
-	it('still shows the group, and says why, when the link refused for its role could not be removed', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		mocks.readGroupMeta.mockRejectedValue(denied('403 ScopeMissingError'));
-		mocks.repoHasDeclaration.mockResolvedValue(true);
-		mocks.isDeclared.mockResolvedValue(true);
-		mocks.unlinkGroup.mockRejectedValue(new Error('the session store did not answer'));
-		expect(await groupView(GROUP, ALICE)).toMatchObject({
-			linked: null,
-			hasLink: false,
-			roleRefused: true
-		});
-	});
-
-	it('sends to the groups list, which says why, a person whose link to an undeclared group was dropped', async () => {
+	it('shows a link refused for its role to an undeclared group bare, so it can still be unlinked', async () => {
 		mocks.readGroupMeta.mockRejectedValue(denied('403 ScopeMissingError'));
 		mocks.repoHasDeclaration.mockResolvedValue(false);
 		mocks.isDeclared.mockResolvedValue(false);
-		const toList = { status: 303, location: TO_LIST };
-		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject(toList);
-		// Nor a 503 when the index can't say: without the link the page may be a 404 to them.
-		mocks.isDeclared.mockRejectedValue(new Error('index down'));
-		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject(toList);
-		expect(mocks.unlinkGroup).toHaveBeenCalledTimes(2);
+		expect(await groupView(GROUP, ALICE)).toEqual(
+			expect.objectContaining({ ...bareView, cannotPost: true })
+		);
 	});
 
-	it("shows what a visitor sees, and says so, when the group's PDS is down", async () => {
+	it("shows what a visitor sees when the group's PDS is down", async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.readGroupMeta.mockRejectedValue(denied('502'));
 		mocks.repoHasDeclaration.mockResolvedValue(true);
@@ -653,9 +577,8 @@ describe('groupView for someone who linked the group', () => {
 			name: 'Knitters',
 			linked: null,
 			relink: false,
-			hasLink: true,
-			unreachable: true,
-			hidden: false
+			cannotPost: false,
+			hasLink: true
 		});
 		expect(mocks.isDeclared).toHaveBeenCalledWith(GROUP);
 		expect(mocks.storeCachedProfile).not.toHaveBeenCalled();
@@ -673,102 +596,10 @@ describe('groupView for someone who linked the group', () => {
 			await vi.advanceTimersByTimeAsync(LINKED_READ_LIMIT_MS - 1);
 			expect(mocks.isDeclared).not.toHaveBeenCalled();
 			await vi.advanceTimersByTimeAsync(1);
-			expect(await view).toMatchObject({ linked: null, hasLink: true, unreachable: true });
+			expect(await view).toMatchObject({ linked: null, hasLink: true, relink: false });
 		} finally {
 			vi.useRealTimers();
 		}
-	});
-});
-
-// A page's data is loaded when a link to it is hovered, and thrown away if it isn't clicked: the
-// drop must still be explained on the next page the person does see.
-describe('a link dropped for the role by a load nobody saw', () => {
-	beforeEach(() => {
-		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
-		mocks.readGroupMeta.mockResolvedValue(meta);
-		mocks.repoHasDeclaration.mockResolvedValue(true);
-		mocks.isDeclared.mockResolvedValue(true);
-	});
-
-	/** The drop, then the link is gone, as `unlinkGroup` leaves it. */
-	async function dropOnHover() {
-		await groupView(GROUP, ALICE);
-		mocks.groupSession.mockResolvedValue(null);
-	}
-
-	it('notes the drop for that person and that group, for 30 days', async () => {
-		await groupView(GROUP, ALICE);
-		expect(sessions.keys()).toEqual([NOTE]);
-		expect(sessions.ttlOf(NOTE)).toBe(30 * 86_400);
-	});
-
-	it('says why on the next load, and on every load until the page has shown it', async () => {
-		await dropOnHover();
-		for (let load = 0; load < 2; load++) {
-			expect(await groupView(GROUP, ALICE)).toMatchObject({
-				linked: null,
-				hasLink: false,
-				roleRefused: true
-			});
-		}
-		expect(sessions.keys()).toEqual([NOTE]);
-		// Dropped once, by the first load.
-		expect(mocks.unlinkGroup).toHaveBeenCalledTimes(1);
-		// Only to that person.
-		expect(await groupView(GROUP, BOB)).toMatchObject({ roleRefused: false });
-	});
-
-	it('counts a note that cannot be read as none, so the page still loads', async () => {
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		mocks.groupSession.mockResolvedValue(null);
-		vi.spyOn(sessions, 'get').mockRejectedValue(new Error('storage down'));
-		expect(await groupView(GROUP, ALICE)).toMatchObject({
-			linked: null,
-			hasLink: false,
-			roleRefused: false
-		});
-		expect(warn).toHaveBeenCalledWith(
-			expect.stringContaining('could not be read'),
-			expect.any(Error)
-		);
-	});
-
-	it('still says why on this load when the note cannot be stored', async () => {
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		vi.spyOn(sessions, 'put').mockRejectedValue(new Error('storage down'));
-		expect(await groupView(GROUP, ALICE)).toMatchObject({
-			linked: null,
-			hasLink: false,
-			roleRefused: true
-		});
-		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
-		expect(warn).toHaveBeenCalledWith(
-			expect.stringContaining('could not be stored'),
-			expect.any(Error)
-		);
-	});
-
-	it('says it no more once shown', async () => {
-		await dropOnHover();
-		expect(await groupView(GROUP, ALICE)).toMatchObject({ roleRefused: true });
-		await clearRoleDropNote(GROUP, ALICE);
-		expect(await groupView(GROUP, ALICE)).toMatchObject({ roleRefused: false });
-	});
-
-	it('sends to the groups list, naming the group, when the group is undeclared, until shown', async () => {
-		mocks.repoHasDeclaration.mockResolvedValue(false);
-		mocks.isDeclared.mockResolvedValue(false);
-		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({ status: 303 });
-		mocks.groupSession.mockResolvedValue(null);
-		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({
-			status: 303,
-			location: TO_LIST
-		});
-		await clearRoleDropNote(GROUP, ALICE);
-		await expect(groupView(GROUP, ALICE)).rejects.toMatchObject({
-			status: 404,
-			body: { message: GROUP_NOT_FOUND }
-		});
 	});
 });
 
@@ -787,7 +618,7 @@ describe('a link to a group at another group host', () => {
 		expect(await groupView(GROUP, ALICE)).toMatchObject({
 			name: 'Knitters',
 			linked: { meta: { public: true }, can: { post: true } },
-			moved: false,
+			relink: false,
 			canAct: true
 		});
 		const [, did, origin] = mocks.readGroupMeta.mock.calls[0];
@@ -805,8 +636,8 @@ describe('a link to a group at another group host', () => {
 		expect(await groupView(GROUP, ALICE)).toMatchObject({
 			linked: null,
 			hasLink: true,
-			// Not moved: the group is where it was, at a host this site does not ask.
-			moved: false,
+			// Not to approve again: the group is where it was, at a host this site does not ask.
+			relink: false,
 			canAct: false
 		});
 		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
@@ -829,14 +660,13 @@ describe('a link to a group no longer at the group host', () => {
 		mocks.repoHasDeclaration.mockResolvedValue(true);
 	});
 
-	it('is neither read nor written through once the group moved to another host, and shows it moved', async () => {
+	it('is neither read nor written through once the group moved to another host, and needs approving again', async () => {
 		mocks.resolveGroup.mockResolvedValue({ ...resolved, pds: 'https://elsewhere.example' });
 		mocks.groupSession.mockResolvedValue(linkedSession());
 		expect(await groupView(GROUP, ALICE)).toMatchObject({
 			linked: null,
-			relink: false,
+			relink: true,
 			hasLink: true,
-			moved: true,
 			canAct: true
 		});
 		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
@@ -848,7 +678,7 @@ describe('a link to a group no longer at the group host', () => {
 		expect(await groupView(GROUP, ALICE)).toMatchObject({
 			linked: null,
 			hasLink: true,
-			moved: true
+			relink: true
 		});
 		expect(mocks.readGroupMeta).not.toHaveBeenCalled();
 		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
@@ -985,7 +815,7 @@ describe('groupView for a person with their own group permissions', () => {
 		vi.mocked(waitUntil).mockClear();
 		mocks.readMetaAsPerson.mockResolvedValue(personal);
 		mocks.isMember.mockResolvedValue(false);
-		mocks.joinRequested.mockResolvedValue(false);
+		mocks.requestWaiting.mockResolvedValue(false);
 		mocks.hasConfirmation.mockResolvedValue(true);
 	});
 
@@ -1012,7 +842,7 @@ describe('groupView for a person with their own group permissions', () => {
 		});
 		expect(mocks.groupHostCheck).toHaveBeenCalledWith('https://host.example');
 		expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
-		expect(mocks.joinRequested).not.toHaveBeenCalled();
+		expect(mocks.requestWaiting).not.toHaveBeenCalled();
 	});
 
 	it('offers nothing at a host not yet checked, down or slow, yet reads it as a stopped host', async () => {
@@ -1037,129 +867,55 @@ describe('groupView for a person with their own group permissions', () => {
 		});
 		expect(mocks.isDeclared).not.toHaveBeenCalled();
 		expect(waitUntil).not.toHaveBeenCalled();
-		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
 	});
 
-	it("says when a member admitted some other way hasn't confirmed, and writes nothing for them", async () => {
+	it("says when a member hasn't confirmed, and writes nothing for them", async () => {
 		mocks.isDeclared.mockResolvedValue(true);
 		mocks.isMember.mockResolvedValue(true);
 		mocks.hasConfirmation.mockResolvedValue(false);
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 			member: true,
-			confirmed: false,
-			admitted: false
+			confirmed: false
 		});
-		expect(mocks.joinRequested).toHaveBeenCalledWith(ALICE, GROUP);
 		expect(waitUntil).not.toHaveBeenCalled();
-		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
 	});
 
-	it('writes the confirmation on the first visit after a request made here was admitted', async () => {
+	it('shows a request waiting at the host, read back there', async () => {
 		mocks.isDeclared.mockResolvedValue(true);
-		mocks.isMember.mockResolvedValue(true);
-		mocks.joinRequested.mockResolvedValue(true);
-		mocks.confirmAdmitted.mockResolvedValue(true);
-		const caller = person();
-		expect(await groupView(GROUP, ALICE, caller)).toMatchObject({
-			member: true,
-			confirmed: true,
-			admitted: true
-		});
-		expect(mocks.confirmAdmitted).toHaveBeenCalledWith(caller, {
-			did: GROUP,
-			origin: 'https://host.example'
-		});
-		expect(mocks.hasConfirmation).not.toHaveBeenCalled();
-	});
-
-	it('shows them as not yet confirmed, and not as let in, when that write did not land', async () => {
-		mocks.isDeclared.mockResolvedValue(true);
-		mocks.isMember.mockResolvedValue(true);
-		mocks.joinRequested.mockResolvedValue(true);
-		mocks.confirmAdmitted.mockResolvedValue(false);
-		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-			member: true,
-			confirmed: false,
-			admitted: false
-		});
-	});
-
-	it('shows a request made here as waiting after a reload, and writes nothing for it', async () => {
-		mocks.isDeclared.mockResolvedValue(true);
-		mocks.joinRequested.mockResolvedValue(true);
 		mocks.requestWaiting.mockResolvedValue(true);
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 			member: false,
 			confirmed: null,
 			requested: true
 		});
-		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
-	});
-
-	describe('a request made here, read back from the host', () => {
-		beforeEach(() => {
-			mocks.isDeclared.mockResolvedValue(true);
-			mocks.joinRequested.mockResolvedValue(true);
-			mocks.forgetJoinRequest.mockResolvedValue(undefined);
-		});
-
-		it('shows it as waiting while the host still has it', async () => {
-			mocks.requestWaiting.mockResolvedValue(true);
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				requested: true,
-				requestGone: false
-			});
-			expect(mocks.requestWaiting).toHaveBeenCalledWith(expect.anything(), {
-				did: GROUP,
-				origin: 'https://host.example'
-			});
-			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
-		});
-
-		it('forgets it, and says so, once the host no longer has it waiting', async () => {
-			mocks.requestWaiting.mockResolvedValue(false);
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				member: false,
-				requested: false,
-				requestGone: true
-			});
-			expect(mocks.forgetJoinRequest).toHaveBeenCalledWith(ALICE, GROUP);
-		});
-
-		it('keeps showing it as waiting when the host could not be asked', async () => {
-			vi.spyOn(console, 'warn').mockImplementation(() => {});
-			mocks.requestWaiting.mockRejectedValue(denied('502'));
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				requested: true,
-				requestGone: false
-			});
-			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
-		});
-
-		it('goes by the note alone, and says nothing of it, at a host without getJoinRequest', async () => {
-			const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-			mocks.requestWaiting.mockRejectedValue(lacksMethod());
-			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
-				requested: true,
-				requestGone: false
-			});
-			expect(mocks.forgetJoinRequest).not.toHaveBeenCalled();
-			expect(warned).not.toHaveBeenCalled();
+		expect(mocks.requestWaiting).toHaveBeenCalledWith(expect.anything(), {
+			did: GROUP,
+			origin: 'https://host.example'
 		});
 	});
 
-	it('writes no confirmation for a member whose sign-in cannot write it', async () => {
+	it('shows no request when the host cannot say, quietly at a host without getJoinRequest', async () => {
+		mocks.isDeclared.mockResolvedValue(true);
+		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.requestWaiting.mockRejectedValue(lacksMethod());
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({ requested: false });
+		expect(warned).not.toHaveBeenCalled();
+		mocks.requestWaiting.mockRejectedValue(denied('502'));
+		expect(await groupView(GROUP, ALICE, person())).toMatchObject({ requested: false });
+		expect(warned).toHaveBeenCalledOnce();
+	});
+
+	it('reads no confirmation for a member whose sign-in cannot write it', async () => {
 		mocks.isMember.mockResolvedValue(true);
 		const scope = PARTICIPATE.split(' ')
 			.filter((token) => !token.startsWith('space:org.atgrp.members'))
 			.join(' ');
-		mocks.joinRequested.mockResolvedValue(true);
 		expect(await groupView(GROUP, ALICE, person(scope))).toMatchObject({
 			member: true,
 			confirmed: null,
 			askAccess: true
 		});
-		expect(mocks.confirmAdmitted).not.toHaveBeenCalled();
+		expect(mocks.hasConfirmation).not.toHaveBeenCalled();
 	});
 
 	it.each([

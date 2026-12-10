@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { memoryKV, type MemoryKV } from './__fixtures__/kv';
+import { memoryKV } from './__fixtures__/kv';
 import { MEMBERS_ONLY_SCOPES } from '../scopes';
 
 const mocks = vi.hoisted(() => ({
@@ -14,8 +14,7 @@ const mocks = vi.hoisted(() => ({
 		list: vi.fn(),
 		revoke: vi.fn()
 	},
-	forgetHeldAtGroupHost: vi.fn(),
-	clearRoleDropNote: vi.fn()
+	forgetHeldAtGroupHost: vi.fn()
 }));
 
 vi.mock('$app/server', () => ({
@@ -27,7 +26,6 @@ vi.mock('#lib/atproto/server/oauth.js', () => ({
 	getAuth: () => ({ delegated: mocks.delegated })
 }));
 vi.mock('./group', () => ({ forgetHeldAtGroupHost: mocks.forgetHeldAtGroupHost }));
-vi.mock('./role-note', () => ({ clearRoleDropNote: mocks.clearRoleDropNote }));
 
 import {
 	finishGroupLink,
@@ -36,8 +34,6 @@ import {
 	groupSignInAvailable,
 	hasGroupSession,
 	linkedGroups,
-	notePostRefused,
-	postRefused,
 	startGroupLink,
 	unlinkGroup
 } from './sign-in';
@@ -69,8 +65,6 @@ const approved = (more: { scope?: string[]; state?: object } = {}) =>
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.signedIn.did = ALICE;
-	mocks.forgetHeldAtGroupHost.mockResolvedValue(undefined);
-	mocks.clearRoleDropNote.mockResolvedValue(undefined);
 	mocks.delegated.has.mockResolvedValue(false);
 	Object.assign(env, {
 		OAUTH_PUBLIC_URL: 'https://atmo.example',
@@ -160,19 +154,10 @@ describe('finishGroupLink', () => {
 		expect(await finishGroupLink(params())).not.toHaveProperty('then');
 	});
 
-	it('clears the note of an earlier drop for the role, for that person and group only, and forgets the list of groups at the host', async () => {
+	it('forgets the list of groups at the host, so a group just made there shows', async () => {
 		approved();
 		await finishGroupLink(params());
-		expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		expect(mocks.forgetHeldAtGroupHost).toHaveBeenCalledTimes(1);
-	});
-
-	it('still links the group when neither can be done', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		mocks.clearRoleDropNote.mockRejectedValue(new Error('KV unavailable'));
-		mocks.forgetHeldAtGroupHost.mockRejectedValue(new Error('KV unavailable'));
-		approved();
-		expect(await finishGroupLink(params())).toMatchObject({ ok: true, canPost: true });
 	});
 
 	it.each([
@@ -185,7 +170,7 @@ describe('finishGroupLink', () => {
 		const result = await finishGroupLink(params());
 		expect(result).toMatchObject({ ok: false, groupDid: GROUP, cause });
 		expect(result).not.toHaveProperty('then');
-		expect(mocks.clearRoleDropNote).not.toHaveBeenCalled();
+		expect(mocks.forgetHeldAtGroupHost).not.toHaveBeenCalled();
 	});
 
 	it('names no group for a state that named none', async () => {
@@ -228,7 +213,7 @@ describe('finishGroupLink', () => {
 		});
 	});
 
-	it('reports an approval the host says another member made as another account, and clears no note', async () => {
+	it('reports an approval the host says another member made as another account', async () => {
 		mocks.delegated.finish.mockResolvedValue({
 			ok: false,
 			reason: 'rejected',
@@ -243,7 +228,6 @@ describe('finishGroupLink', () => {
 			then: 'post',
 			cause: 'other-account'
 		});
-		expect(mocks.clearRoleDropNote).not.toHaveBeenCalled();
 		expect(mocks.delegated.has).not.toHaveBeenCalled();
 	});
 
@@ -276,7 +260,7 @@ describe('finishGroupLink', () => {
 			});
 		});
 
-		it('is no failure: it says the person has no link, with the note of an earlier drop cleared', async () => {
+		it('is no failure: it says the person has no link', async () => {
 			expect(await finishGroupLink(params())).toEqual({
 				ok: true,
 				groupDid: GROUP,
@@ -284,7 +268,6 @@ describe('finishGroupLink', () => {
 				canPost: false,
 				dropped: true
 			});
-			expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		});
 
 		it('says the link they already had is kept', async () => {
@@ -335,26 +318,6 @@ describe("a person's links", () => {
 		expect(await linkedGroups(ALICE)).toEqual([GROUP]);
 		await unlinkGroup(GROUP, ALICE);
 		expect(mocks.delegated.revoke).toHaveBeenCalledExactlyOnceWith(GROUP);
-	});
-
-	it('remember a public post the host refused for the role, until the group is approved again or unlinked', async () => {
-		expect(await postRefused(GROUP, ALICE)).toBe(false);
-		await notePostRefused(GROUP, ALICE);
-		expect(await postRefused(GROUP, ALICE)).toBe(true);
-		expect(await postRefused(GROUP, BOB)).toBe(false);
-		expect(await postRefused('did:plc:other', ALICE)).toBe(false);
-		// It ends as an unused link's session would, and nothing renews it.
-		expect((env.OAUTH_STATES as MemoryKV).ttlOf(`group:post-refused:${ALICE}/${GROUP}`)).toBe(
-			90 * 86_400
-		);
-
-		approved();
-		await finishGroupLink(params());
-		expect(await postRefused(GROUP, ALICE)).toBe(false);
-
-		await notePostRefused(GROUP, ALICE);
-		await unlinkGroup(GROUP, ALICE);
-		expect(await postRefused(GROUP, ALICE)).toBe(false);
 	});
 
 	it('are none for a group never linked', async () => {

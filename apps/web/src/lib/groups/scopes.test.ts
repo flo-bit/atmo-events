@@ -46,6 +46,16 @@ describe('what a group session may do, by the scope its host granted', () => {
 		});
 	});
 
+	it('lets a link approved while the members space was asked for too do all it did', () => {
+		const membersRead = `space:org.atgrp.members?authority=${GROUP}&skey=self&action=read`;
+		const before = ['atproto', META_READ, EVENT_WRITES, ...MEMBERS_ONLY, membersRead];
+		expect(groupAbilities(before.join(' '), GROUP)).toEqual({
+			post: true,
+			turnOnMembersOnly: true,
+			membersOnly: true
+		});
+	});
+
 	it('lets the session of a member whose role may post events, and no RSVPs, post', () => {
 		const scope = ['atproto', META_READ, EVENT_WRITES, 'blob?accept=image/*'];
 		expect(groupAbilities(scope.join(' '), GROUP)).toMatchObject({ post: true });

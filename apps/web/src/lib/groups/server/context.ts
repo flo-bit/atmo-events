@@ -3,7 +3,7 @@
 // read its meta space sees it with their own access; someone who linked it sees it as the
 // group does. Every refusal is the same 404.
 import { waitUntil } from 'cloudflare:workers';
-import { error, redirect } from '@sveltejs/kit';
+import { error } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
 import { isRefusal, type GroupAt } from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -40,22 +40,13 @@ import { requireGroupsEnabled } from './enabled';
 import { ACTOR_GROUPS_MAX, groups } from './groups';
 import { groupHostCheck } from './host-api';
 import { within } from './limits';
-import { confirmAdmitted, forgetJoinRequest, joinRequested } from './confirmation';
 import {
 	isAmbiguousDenial,
 	isPermissionRefusal,
 	readMetaAsPerson,
 	type PersonalMeta
 } from './person';
-import {
-	groupHandle,
-	groupSession,
-	groupSignInAvailable,
-	hasGroupSession,
-	postRefused,
-	unlinkGroup
-} from './sign-in';
-import { hasRoleDropNote, noteRoleDrop } from './role-note';
+import { groupHandle, groupSession, groupSignInAvailable, hasGroupSession } from './sign-in';
 import {
 	errorKind,
 	hostLacksMethod,
@@ -91,26 +82,18 @@ export interface GroupView {
 	 *  passed the check of a group host (`groupHostCheck`): joining it, reading it with the caller's
 	 *  own access, and posting for it through a link. */
 	canAct: boolean;
-	/** Present when the caller linked the group and the session still works. */
+	/** The caller's link works: present while the group's host takes it and it may post. */
 	linked: LinkedGroup | null;
-	/** The caller linked it, but the group's PDS no longer takes the session. */
+	/** The caller's link needs approving again: the session no longer restores or the host no
+	 *  longer takes it, or it was approved at a host that is no longer the group's. Approving again
+	 *  replaces it. */
 	relink: boolean;
-	/** The caller has a link stored here, working or not, so they can unlink it. */
+	/** The caller's link cannot post: the host refuses it for their role, or it was approved without
+	 *  posting. Kept, so it works again once an admin changes the role. */
+	cannotPost: boolean;
+	/** The caller has a link stored here, in any of those states or none that could be read just
+	 *  now, so they can unlink it. A link that could not be read shows what a visitor sees. */
 	hasLink: boolean;
-	/** The caller's link couldn't post for their role, lowered or taken away since they approved
-	 *  it, so it was dropped, as Unlink does: just now, or earlier without the page that says so
-	 *  having been shown since (see `role-note`). */
-	roleRefused: boolean;
-	/** The caller's link was approved at a host that is no longer the group's: the group moved. The
-	 *  link is never used; approving again at the group's host now replaces it. */
-	moved: boolean;
-	/** The caller's link could not reach the group's host just now, so the page shows what a
-	 *  visitor sees. */
-	unreachable: boolean;
-	/** The group's host answered the caller's link with a refusal that is not about their role, such
-	 *  as a group it no longer shows this site, so the page shows what a visitor sees. The link is
-	 *  kept, since the host may read it again, but approving again would not change the answer. */
-	hidden: boolean;
 	/** Present when the group host let the caller read the group with their own access. */
 	personal: PersonalMeta | null;
 	/** The caller's own read of the group could not be made just now: its host down, slow or
@@ -122,16 +105,8 @@ export interface GroupView {
 	/** For a member whose sign-in may write it: whether their own confirmation is there. Null for
 	 *  anyone else, and when it could not be read. */
 	confirmed: boolean | null;
-	/** A member let in on a request they made here, on the load that writes their confirmation for
-	 *  it: the page says they are a member now. */
-	admitted: boolean;
-	/** Not a member, with a request to join made here noted as not yet admitted: shown as waiting.
-	 *  The host is asked whether it still waits when their sign-in may ask it; otherwise the note,
-	 *  this site's own, says so alone. */
+	/** Not a member, with a request to join waiting at the host, as its own getJoinRequest says. */
 	requested: boolean;
-	/** A request made here that the host no longer has waiting, its note forgotten on this view:
-	 *  turned down, or withdrawn elsewhere, which the host does not tell apart. */
-	requestGone: boolean;
 	/** Signed in, at a group whose host this site acts at, without the group permissions their own sign-in
 	 *  needs to join it or see it as a member, or with them refused by their server or the host. */
 	askAccess: boolean;
@@ -156,13 +131,13 @@ export interface GroupWriter {
  *  has its own limit, and a host that is down would otherwise cost the sum of them. */
 export const LINKED_READ_LIMIT_MS = 10_000;
 
-/** `no-role`: the link can't post, public or members-only events, nor turn members-only events
- *  on, as approved or for the person's role now. `hidden`: the group's host refused the read for a
- *  reason that is not the person's role, so the link is kept. */
-type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'hidden' | 'unreachable';
+/** `refused`: the host no longer takes the session. `no-role`: the link can't post, public or
+ *  members-only events, nor turn members-only events on, as approved or for the person's role now.
+ *  `unread`: the host did not answer in time, failed, or refused the read for another reason, such
+ *  as a group it no longer shows this site: the page shows what a visitor sees, never an error, so
+ *  the person can still see its events and unlink it. */
+type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'unread';
 
-/** `unreachable` when the group's host did not answer in time, or failed: the page then shows
- *  what a visitor sees, never an error, so the person can still see its events and unlink it. */
 async function linkedRead(
 	session: OAuthSession,
 	groupDid: string,
@@ -170,7 +145,7 @@ async function linkedRead(
 ): Promise<LinkedRead> {
 	return within(readLinked(session, groupDid, personDid), LINKED_READ_LIMIT_MS, () => {
 		console.warn(`[groups] ${groupDid}: ${personDid}'s link had no answer in time`);
-		return 'unreachable' as const;
+		return 'unread' as const;
 	});
 }
 
@@ -185,17 +160,13 @@ async function readLinked(
 		// a document changed since the link cannot send the link's reads elsewhere.
 		const origin = await linkHost(session);
 		if (!origin) throw new Error('the link was approved at a host this site does not ask');
-		const [meta, listed, token, refused] = await Promise.all([
+		const [meta, listed, token] = await Promise.all([
 			readLinkedMeta(handle, groupDid, origin),
 			repoHasDeclaration(handle, groupDid),
 			// As granted at the approval; a refresh would not change it.
-			session.getTokenInfo(false),
-			postRefused(groupDid, personDid)
+			session.getTokenInfo(false)
 		]);
-		const granted = groupAbilities(token.scope, groupDid);
-		// The host refused a public post for their role since: approving again would not bring it
-		// back, until an admin changes the role.
-		const can = refused ? { ...granted, post: false } : granted;
+		const can = groupAbilities(token.scope, groupDid);
 		// Members-only events count: posting them, or turning them on, which a link may do first.
 		if (!can.post && !can.membersOnly && !can.turnOnMembersOnly) {
 			console.info(`[groups] ${groupDid}: ${personDid}'s link was approved without posting`);
@@ -210,14 +181,14 @@ async function readLinked(
 			console.info(`[groups] ${groupDid} refused ${personDid}'s link: ${errorKind(e)}`);
 			return 'no-role';
 		}
-		// The space is gone, or not shown to this site: the page shows what a visitor sees, and the
-		// link stays, since it may read again once the host does.
+		// The space is gone, or not shown to this site: the link stays, since it may read again once
+		// the host does.
 		if (isSpaceRefused(e)) {
 			console.info(`[groups] ${groupDid} did not let ${personDid}'s link read it: ${errorKind(e)}`);
-			return 'hidden';
+		} else {
+			console.error(`[groups] ${groupDid}: ${personDid}'s link could not read it: ${errorKind(e)}`);
 		}
-		console.error(`[groups] ${groupDid}: ${personDid}'s link could not read it: ${errorKind(e)}`);
-		return 'unreachable';
+		return 'unread';
 	}
 }
 
@@ -281,8 +252,6 @@ interface PersonalRead {
 	meta: PersonalMeta | null;
 	member: boolean | null;
 	confirmed: boolean | null;
-	/** Let in on a request made here, its confirmation written on this load. */
-	admitted: boolean;
 	/** Their PDS or the host refused the permission or the app, not the person: they are asked to
 	 *  allow atmo again. */
 	refused: boolean;
@@ -291,19 +260,8 @@ interface PersonalRead {
 	unsure: boolean;
 }
 
-/** A member's own confirmation. Written for a request they made here, by its note, on the first
- *  load of the page that finds them a member: perhaps the site loading the page ahead when they
- *  point at a link to it, and perhaps after that request was turned down, when they became a member
- *  another way while the note was kept (./confirmation.ts). That load waits for the write, and
- *  shows them as not yet confirmed when it failed; the note is kept, and the next load tries again.
- *  Otherwise only read, so the page can offer to confirm. */
-async function ownConfirmation(
-	caller: CallerSession,
-	group: GroupAt
-): Promise<boolean | null | 'admitted'> {
-	if (await joinRequested(caller.did, group.did)) {
-		return (await confirmAdmitted(caller, group)) ? 'admitted' : false;
-	}
+/** A member's own confirmation, read so the page can offer to save it. */
+async function ownConfirmation(caller: CallerSession, group: GroupAt): Promise<boolean | null> {
 	return groups()
 		.person(caller)
 		.hasConfirmation(group)
@@ -315,33 +273,25 @@ async function ownConfirmation(
 		});
 }
 
-/** A request to join made here, for someone who is not a member: `waiting` by the note, unless the
- *  host, asked when their sign-in may ask it, says it no longer has it, which makes it `gone` and
- *  the note forgotten. A host that does not answer leaves the note to say. The note's own expiry
- *  stays, for the sign-ins that may not ask. */
-async function requestState(
-	caller: CallerSession,
-	group: GroupAt
-): Promise<'none' | 'waiting' | 'gone'> {
-	if (!(await joinRequested(caller.did, group.did))) return 'none';
-	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
-	// The host's own `org.atgrp.internal.getJoinRequest`, which answers with none once its admins
-	// decided the request, either way, or it was withdrawn, and never says which.
-	const waiting = await groups()
+/** Whether someone who is not a member has a request waiting, by the host's own
+ *  `org.atgrp.internal.getJoinRequest`, which their sign-in holds whenever it may join. A host that
+ *  cannot say counts as none: asking again is answered with the request still waiting. */
+async function requestWaiting(caller: CallerSession, group: GroupAt): Promise<boolean> {
+	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return false;
+	return groups()
 		.person(caller)
 		.getJoinRequest(group)
-		.then((request) => request !== null)
-		.catch((e) => {
-			// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
-			if (hostLacksMethod(e)) return null;
-			console.warn(
-				`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
-			);
-			return null;
-		});
-	if (waiting !== false) return 'waiting';
-	await forgetJoinRequest(caller.did, group.did);
-	return 'gone';
+		.then(
+			(request) => request !== null,
+			(e) => {
+				if (!hostLacksMethod(e)) {
+					console.warn(
+						`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
+					);
+				}
+				return false;
+			}
+		);
 }
 
 /** The group read with the caller's own access, at its host's checked origin, whether they are a
@@ -362,7 +312,6 @@ async function personalRead(
 				meta: null,
 				member: null,
 				confirmed: null,
-				admitted: false,
 				refused: isPermissionRefusal(e),
 				unsure
 			};
@@ -374,22 +323,20 @@ async function personalRead(
 			meta: null,
 			member: null,
 			confirmed: null,
-			admitted: false,
 			refused: false,
 			unsure: true
 		};
 	}
 	const membership = await membershipOf(caller, group);
 	const member = membership === 'no-permission' ? null : membership;
-	const own =
+	const confirmed =
 		member && holdsConfirmationGrant(caller.scope, 'create', groupDid)
 			? await ownConfirmation(caller, group)
 			: null;
 	return {
 		meta,
 		member,
-		confirmed: own === 'admitted' ? true : own,
-		admitted: own === 'admitted',
+		confirmed,
 		refused: membership === 'no-permission',
 		unsure: false
 	};
@@ -445,10 +392,7 @@ export async function groupView(
 
 	let linked: GroupView['linked'] = null;
 	let relink = false;
-	let hasLink = false;
-	let roleRefused = false;
-	let unreachable = false;
-	let hidden = false;
+	let cannotPost = false;
 	let session: OAuthSession | null = null;
 	if (callerDid) {
 		try {
@@ -458,47 +402,21 @@ export async function groupView(
 			console.warn(`[groups] ${callerDid}'s session for ${group.did} did not restore:`, e);
 			relink = true;
 		}
-		hasLink = relink || session !== null;
-		// Dropped for their role by an earlier load whose page was never shown, as one loaded on
-		// hovering a link to it.
-		// A note that can't be read counts as none: it only ever adds a notice.
-		if (!hasLink) {
-			roleRefused = await hasRoleDropNote(group.did, callerDid).catch((e) => {
-				console.warn(`[groups] ${group.did}: the note of a dropped link could not be read:`, e);
-				return false;
-			});
-		}
 	}
+	const hasLink = relink || session !== null;
 	const hostCheck = (await checking) ?? 'not-a-host';
 	const hostOrigin = hostCheck === 'not-a-host' ? null : allowed;
 	// A link is read only while the host it was approved at is still the group's host, and through
-	// that host. One to a group that moved is shown as moved, to approve again at its new host; one
-	// at a host this site no longer asks can only come off.
+	// that host. One to a group that moved needs approving again at its new host; one at a host this
+	// site no longer asks can only come off.
 	const stillAtHost =
 		session && hostOrigin !== null ? await linkStillAtHost(session, group) : false;
-	const moved = stillAtHost === false && session !== null && hostOrigin !== null;
+	if (stillAtHost === false && session !== null && hostOrigin !== null) relink = true;
 	if (session && callerDid && stillAtHost !== false) {
 		const read = await linkedRead(session, group.did, callerDid);
 		if (read === 'refused') relink = true;
-		else if (read === 'unreachable') unreachable = true;
-		else if (read === 'hidden') hidden = true;
-		else if (read === 'no-role') {
-			// A link exists only while it can post: once an admin lets their role post, they approve
-			// afresh from the page's foot.
-			// A link that could not be removed now is dropped by the next load: this page says why
-			// either way.
-			try {
-				await unlinkGroup(group.did, callerDid);
-			} catch (e) {
-				console.warn(`[groups] ${group.did}: a link refused for its role was not removed:`, e);
-			}
-			// Without the note, only a later load goes unexplained: this one still says why.
-			await noteRoleDrop(group.did, callerDid).catch((e) => {
-				console.warn(`[groups] ${group.did}: the note of a dropped link could not be stored:`, e);
-			});
-			hasLink = false;
-			roleRefused = true;
-		} else {
+		else if (read === 'no-role') cannotPost = true;
+		else if (read !== 'unread') {
 			linked = read;
 			await storeCachedProfile(group, read.meta).catch((e) => {
 				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
@@ -515,7 +433,6 @@ export async function groupView(
 		meta: null,
 		member: null,
 		confirmed: null,
-		admitted: false,
 		refused: false,
 		unsure: false
 	};
@@ -531,8 +448,7 @@ export async function groupView(
 	// Without a working link or their own access the caller sees what any visitor does, so the
 	// declaration decides, even for someone whose link broke. Except that someone with a link
 	// stored here still gets the page, to unlink it: bare, with only what anyone could learn, its
-	// handle and public events, never a cached name. Someone whose link was just dropped goes to
-	// the list, which says why, when the page would be a 404 to them.
+	// handle and public events, never a cached name.
 	let bare = false;
 	if (!linked && !personal.meta) {
 		let declared: boolean;
@@ -540,20 +456,18 @@ export async function groupView(
 			declared = await isDeclared(group.did);
 		} catch (e) {
 			console.error(`[groups] ${group.did}: the declaration could not be read:`, e);
-			if (roleRefused) redirect(303, droppedToList(group.did));
 			error(503, 'Groups are unavailable right now');
 		}
-		if (!declared && roleRefused) redirect(303, droppedToList(group.did));
 		if (!declared && !hasLink) {
 			error(personal.unsure ? 503 : 404, personal.unsure ? GROUP_UNCHECKED : GROUP_NOT_FOUND);
 		}
 		bare = !declared;
 	}
 
-	const request =
+	const requested =
 		personal.member === false && caller !== null && hostOrigin !== null
-			? await requestState(caller, { did: group.did, origin: hostOrigin })
-			: ('none' as const);
+			? await requestWaiting(caller, { did: group.did, origin: hostOrigin })
+			: false;
 	const read = linked?.meta.profile ?? personal.meta?.profile;
 	const stored = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
 	let cached: GroupProfile | null = stored ?? null;
@@ -579,29 +493,18 @@ export async function groupView(
 		canAct: groupSignInAvailable() && hostCheck === 'host',
 		linked,
 		relink,
+		cannotPost,
 		hasLink,
-		roleRefused,
-		moved,
-		unreachable,
-		hidden,
 		personal: personal.meta,
 		unchecked: personal.unsure,
 		member: personal.member,
 		confirmed: personal.confirmed,
-		admitted: personal.admitted,
-		requested: request === 'waiting',
-		requestGone: request === 'gone',
+		requested,
 		askAccess:
 			hostOrigin !== null &&
 			caller !== null &&
 			(!holdsParticipate(caller.scope) || personal.refused)
 	};
-}
-
-/** The groups list, saying why the link to the group was dropped, and naming the group so the list
- *  can clear the note of it once shown. */
-function droppedToList(groupDid: string): string {
-	return `/groups?${new URLSearchParams({ link: 'no-posting', group: groupDid })}`;
 }
 
 /** The group's own address: its handle, which was checked both ways, as a web address. Whatever

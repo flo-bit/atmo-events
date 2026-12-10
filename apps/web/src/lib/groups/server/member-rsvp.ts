@@ -1,11 +1,11 @@
 // A member's view of a members-only event, and their RSVP to it: a community.lexicon.calendar.rsvp
 // written with their own session into their repo in the group's calendar space, as a guest answers
 // a private event, never into their public repo, which would publish the event's address and who
-// is going. The server picks the space, the key (the member's own answer's, as atmo.garden may have
-// given it one, else the event's) and the subject (the event's URI and CID, read with the member's
-// own access, which also proves the host lets them see it).
-import * as TID from '@atcute/tid';
-import { isGroupsError, isRefusal, type GroupAt } from '@atmo-dev/groups';
+// is going. The server picks the space, the key (the member's own answer's, as the page showed it
+// and atmo.garden may have given it, once read back as theirs to the event, else the event's) and
+// the subject (the event's URI and CID, read with the member's own access, which also proves the
+// host lets them see it).
+import { isGroupsError, isRefusal, type GroupAt, type SpaceReader } from '@atmo-dev/groups';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople } from '#lib/private-events/server/events.js';
@@ -14,6 +14,7 @@ import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
+	answerOf,
 	isKeptOut,
 	isUngranted,
 	readCalendarPrivacy,
@@ -78,6 +79,8 @@ export const NO_ATTENDEES: MembersOnlyAttendees = {
 export interface MembersOnlyEventPage {
 	event: FlatEventRecord;
 	viewerStatus: RsvpStatus | null;
+	/** The key of their own answer, which a save keeps. */
+	viewerKey: string | null;
 	/** Whether its calendar is still for members alone, as read now. */
 	privacy: CalendarPrivacy;
 	/** Who is going and interested, for members: each member's answer sits in their own repo. */
@@ -120,7 +123,7 @@ export async function readMembersOnlyEventPage(
 	const [own, privacy, answers] = await Promise.all([
 		// Their own, read once, for their RSVP and the roster alike: undefined when unread.
 		readOwnAnswers(reader, group.did, caller.did, space).then(
-			(found) => found.byEvent.get(rkey)?.[0]?.status ?? null,
+			(found) => found.byEvent.get(rkey)?.[0] ?? null,
 			(e) => {
 				if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
 				return undefined;
@@ -131,21 +134,44 @@ export async function readMembersOnlyEventPage(
 		// have them yet, as just after their first answer.
 		readEventAnswers(reader, group.did, rkey, space, { except: caller.did })
 	]);
-	if (own) answers.byMember.set(caller.did, own);
+	if (own) answers.byMember.set(caller.did, own.status);
 	return {
 		event,
-		viewerStatus: own ?? null,
+		viewerStatus: own?.status ?? null,
+		viewerKey: own?.key ?? null,
 		privacy,
 		attendees: await attendeesOf(answers.byMember),
 		answersPartial: answers.partial || own === undefined
 	};
 }
 
+/** The key their answer goes under: `answer`, the key of their own answer the page showed, once
+ *  read back as their answer to the event `rkey`, so they keep one answer, which both apps read as
+ *  theirs; else the event's, as atmo writes it. A page that showed none while another app had one
+ *  writes a second, and readers take the newest. */
+async function answerKey(
+	reader: SpaceReader,
+	groupDid: string,
+	memberDid: string,
+	space: string,
+	rkey: string,
+	answer: string | null | undefined
+): Promise<string> {
+	if (!answer || answer === rkey) return rkey;
+	const found = await reader.get({
+		space,
+		repo: memberDid,
+		collection: RSVP_COLLECTION,
+		rkey: answer
+	});
+	return found && answerOf(groupDid, space, found.value) === rkey ? answer : rkey;
+}
+
 /** `cid` is the event's as the page showed it, so no one answers a version they never saw. */
 export async function putMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
-	input: { rkey: string; status: RsvpStatus; cid: string | null }
+	input: { rkey: string; status: RsvpStatus; cid: string | null; answer?: string | null }
 ): Promise<void> {
 	if (!holdsGuestGrant(caller.scope)) throw new RsvpRefused('no-grant');
 	const group = await pinnedGroup(groupDid).catch((e) => {
@@ -164,28 +190,18 @@ export async function putMembersOnlyRsvp(
 	});
 	if (!event?.cid) throw new RsvpRefused('no-event');
 	if (input.cid !== event.cid) throw new RsvpRefused('changed');
-	// Their answer already there, which another app may have keyed its own way: changed in place, so
-	// they keep one answer, which both apps read as theirs. And the calendar's policy as published
-	// now: an answer goes in only while the calendar is for its members alone, since it says who is
-	// going to what to whoever may read it.
-	const [answers, privacy] = await Promise.all([
-		readOwnAnswers(reader, groupDid, caller.did, space).catch((e) => {
+	// And the calendar's policy as published now: an answer goes in only while the calendar is for
+	// its members alone, since it says who is going to what to whoever may read it.
+	const [key, privacy] = await Promise.all([
+		answerKey(reader, groupDid, caller.did, space, input.rkey, input.answer).catch((e) => {
 			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			console.error(`[groups] a member's answers unread for an RSVP: ${errorKind(e)}`);
+			console.error(`[groups] a member's answer unread for an RSVP: ${errorKind(e)}`);
 			throw new RsvpRefused('unchecked');
 		}),
 		readCalendarPrivacy(reader, groupDid, space)
 	]);
 	if (privacy === 'public') throw new RsvpRefused('not-private');
 	if (privacy !== 'private') throw new RsvpRefused('unchecked');
-	// Past the most read, their answer may be among those left, and a second one would be written.
-	if (answers.cutOff) throw new RsvpRefused('unchecked');
-	// Their newest answer's own key; else the event's, as atmo writes it, unless a record of theirs
-	// already sits there answering something else, as another app may have keyed one, which a put
-	// would write over: then a fresh key.
-	const key =
-		answers.byEvent.get(input.rkey)?.[0]?.key ??
-		(answers.keys.has(input.rkey) ? TID.now() : input.rkey);
 	try {
 		await createSpaceRepo(caller).put(space, RSVP_COLLECTION, key, {
 			$type: RSVP_COLLECTION,

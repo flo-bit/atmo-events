@@ -33,11 +33,8 @@ export async function load({ params, locals, setHeaders }) {
 	setHeaders({ 'cache-control': 'no-store' });
 	const group = await groupView(params.actor, locals.did);
 	if (!group.linked) {
-		// Their link was dropped just now, since their role no longer lets it post: the group's page
-		// says so. A link that can neither post nor turn members-only events on is never `linked`.
-		if (group.roleRefused) redirect(303, `${groupPath(group.did)}?link=no-posting`);
-		// Still linked, but not by a link that works now (the host can't be reached, won't show the
-		// group, or the link stopped working): the group's page offers what can still be done.
+		// Still linked, but not by a link that works now (it needs approving again, can't post, or
+		// couldn't be read): the group's page says so, and offers what can still be done.
 		if (group.hasLink) redirect(303, groupPath(group.did));
 		error(404, GROUP_NOT_FOUND);
 	}

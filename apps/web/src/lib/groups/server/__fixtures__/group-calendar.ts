@@ -22,7 +22,6 @@ export const CALENDAR = `at:space/${GROUP}/community.lexicon.calendar.collection
 const MEMBERS = `at:space/${GROUP}/org.atgrp.members/self`;
 const EVENT = 'community.lexicon.calendar.event';
 const RSVP = 'community.lexicon.calendar.rsvp';
-const ROLE = 'org.atgrp.role';
 const MEMBERSHIP = 'org.atgrp.membership';
 const POLICY = 'com.atproto.space.policy';
 
@@ -103,8 +102,6 @@ export function fakeCalendar() {
 		rsvps: new Map<string, Body>(),
 		/** The group's other records in the space, as another app may write them. */
 		others: new Map<string, { collection: string; value: Body }>(),
-		/** The group's roles, in its members space: `org.atgrp.role` records, by key. */
-		roles: new Map<string, Body>(),
 		/** Each member's roles, from their `org.atgrp.membership` record there, by DID. */
 		memberships: new Map<string, string[]>(),
 		/** The scope the host granted the group's session: by default the space scopes this site
@@ -112,9 +109,9 @@ export function fakeCalendar() {
 		 *  host reads the session no space its scope does not read, nor that space's policy, and
 		 *  makes no space it does not manage. */
 		groupScope: grantedAsGroup([GROUP_META_READ_SCOPE, ...MEMBERS_ONLY_SCOPES].join(' ')),
-		/** Who the host lets read the members space, where the roles are, as their roles read it:
-		 *  the group's session for the member who approved it, or a person's DID. */
-		membersSpaceReaders: new Set<string>(['group']),
+		/** Who the host lets read the members space, where the memberships are, as their roles read
+		 *  it, by DID. No group session is granted it. */
+		membersSpaceReaders: new Set<string>(),
 		/** Who the host lets read a calendar space: `group`, or a person's DID. */
 		readers: new Set<string>(),
 		/** Every call made as the group or a person, as `[who, nsid, body or query]`. */
@@ -126,22 +123,15 @@ export function fakeCalendar() {
 	/** Whether `uri` is the calendar space, while there is one. */
 	const spaceAt = (uri: unknown) => uri === CALENDAR && state.policy !== null;
 
-	/** The group's own records in `space`: the roles and the memberships in its members space; its
+	/** The group's own records in `space`: the memberships in its members space; its
 	 *  events and other records in the calendar space, and the policy the host publishes there. */
 	const groupRecords = (space: unknown): Listed[] | null => {
 		if (space === MEMBERS) {
-			return [
-				...[...state.roles].map(([rkey, value]) => ({
-					collection: ROLE,
-					rkey,
-					value: { $type: ROLE, ...value }
-				})),
-				...[...state.memberships].map(([did, roles]) => ({
-					collection: MEMBERSHIP,
-					rkey: did,
-					value: { $type: MEMBERSHIP, roles, createdAt: '2026-10-01T00:00:00.000Z' }
-				}))
-			];
+			return [...state.memberships].map(([did, roles]) => ({
+				collection: MEMBERSHIP,
+				rkey: did,
+				value: { $type: MEMBERSHIP, roles, createdAt: '2026-10-01T00:00:00.000Z' }
+			}));
 		}
 		if (!spaceAt(space)) return null;
 		return [
@@ -232,12 +222,6 @@ export function fakeCalendar() {
 				case 'com.atproto.space.deleteRecord':
 					if (spaceAt(body.space)) state.events.delete(rkey);
 					return Response.json({});
-				case 'com.atproto.repo.getRecord': {
-					const value = state.publicRepo.get(rkey);
-					return value
-						? Response.json({ uri: `at://${GROUP}/${EVENT}/${rkey}`, cid: 'c', value })
-						: fail(400, 'RecordNotFound');
-				}
 				case 'com.atproto.repo.putRecord':
 					state.publicRepo.set(rkey, body.record as Body);
 					return Response.json({ uri: `at://${GROUP}/${EVENT}/${rkey}`, cid: 'c' });

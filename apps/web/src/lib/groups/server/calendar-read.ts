@@ -242,9 +242,9 @@ export async function readMembersOnlyEvent(
  *  address (`at:space/…`), as atmo and atmo.garden both write it. Null for anything else.
  *
  *  The plain `at://group/community.lexicon.calendar.event/<key>` form is not taken: it is the address
- *  of the group's public event under that key, and keys are not kept apart for certain (a public
- *  save goes ahead when the group's sign-in cannot read the calendar), so an answer naming it may
- *  be an answer to the public event, never to be read as one to the members-only event. */
+ *  of the group's public event under that key, and keys are not kept apart for certain (the pages
+ *  choose them), so an answer naming it may be an answer to the public event, never to be read as
+ *  one to the members-only event. */
 export function answeredEvent(groupDid: string, space: string, subject: unknown): string | null {
 	const named = parseSpaceRecordUri((subject as { uri?: unknown } | null | undefined)?.uri);
 	const ours =
@@ -288,9 +288,6 @@ export interface OwnAnswers {
 	byEvent: Map<string, OwnAnswer[]>;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
-	/** Every key in their repo there, answer or not, valid or not: one taken by a record of another
-	 *  app's must not be written over. */
-	keys: Set<string>;
 }
 
 /** The member's own answers in the calendar, by the key of the group's event each names, newest
@@ -315,7 +312,7 @@ export async function readOwnAnswers(
 		}));
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEvent: new Map(), cutOff: false, keys: new Set() };
+			return { byEvent: new Map(), cutOff: false };
 		}
 		throw e;
 	}
@@ -327,7 +324,17 @@ export async function readOwnAnswers(
 		byEvent.set(event, [...(byEvent.get(event) ?? []), { key: rkey, ...valid }]);
 	}
 	for (const answers of byEvent.values()) answers.sort(newestFirst);
-	return { byEvent, cutOff, keys: new Set(records.map((record) => record.rkey)) };
+	return { byEvent, cutOff };
+}
+
+/** The key of the group's event that a record in a member's repo there answers, as
+ *  `readOwnAnswers` counts it; null when it is no valid answer to one. */
+export function answerOf(
+	groupDid: string,
+	space: string,
+	value: Record<string, unknown>
+): string | null {
+	return validAnswer(value) ? answeredEvent(groupDid, space, value.subject) : null;
 }
 
 /** The most members whose answers an event's page reads. */

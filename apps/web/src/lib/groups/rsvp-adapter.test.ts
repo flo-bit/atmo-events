@@ -63,6 +63,15 @@ describe("a member's RSVP to a members-only event", () => {
 		}
 	});
 
+	it("sends the key of the answer the page loaded, not the view's own", async () => {
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, '3lgarden');
+		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
+		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ rkey: RKEY, answer: '3lgarden' })
+		);
+		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lgarden$`));
+	});
+
 	it('writes nothing else, and reloads the page on a refusal', async () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		const collection = 'community.lexicon.calendar.event';

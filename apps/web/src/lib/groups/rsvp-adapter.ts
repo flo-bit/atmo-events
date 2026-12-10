@@ -20,12 +20,14 @@ function nothingElse(): never {
  *  writes goes to the server, which puts it in the member's repo in the group's calendar space. A
  *  refusal throws, so the view never shows an RSVP that was not saved, and fetches the page again:
  *  an event that changed since it loaded refuses the version this page holds until the page has the
- *  new one. The page's own key for it is ignored: the server keeps the member's answer under the key
- *  it already has, which atmo.garden may have chosen, else the event's. */
+ *  new one. `answer` is the key of the member's own answer as the page loaded it, which atmo.garden
+ *  may have chosen: the server keeps it once it reads it back as theirs, else uses the event's. The
+ *  view's own key is not sent. */
 export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,
-	viewer: EditorViewer
+	viewer: EditorViewer,
+	answer: string | null = null
 ): EditorAdapter {
 	return {
 		...createInAppAdapter({ viewer }),
@@ -48,12 +50,12 @@ export function createMembersOnlyRsvpAdapter(
 			const space =
 				(typeof subject?.uri === 'string' && eventCalendarSpace(groupDid, subject.uri)) ||
 				calendarSpaceUri(groupDid);
-			await rsvpToMembersOnlyEvent({ groupDid, rkey, status, cid }).catch(async (e) => {
+			await rsvpToMembersOnlyEvent({ groupDid, rkey, status, cid, answer }).catch(async (e) => {
 				if (isRefusal(e)) await invalidateAll();
 				throw e;
 			});
 			return {
-				uri: spaceRecordUri(space, viewer.did ?? '', collection, rkey)
+				uri: spaceRecordUri(space, viewer.did ?? '', collection, answer ?? rkey)
 			};
 		},
 		async deleteRecord({ collection }) {

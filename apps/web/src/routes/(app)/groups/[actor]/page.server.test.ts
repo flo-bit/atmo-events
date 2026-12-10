@@ -119,22 +119,6 @@ describe('a group page', () => {
 		);
 	});
 
-	it('says why, and what to do, to someone whose link was just dropped for their role', async () => {
-		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			name: 'Knitters',
-			linked: null,
-			hasLink: false,
-			roleRefused: true
-		});
-		const loaded = await load(request('', ALICE));
-		expect(loaded.notice).toBe(
-			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here."
-		);
-		expect(loaded.noPosting).toBe(true);
-	});
-
 	it('says nothing changed, to someone without a link back from asking to post', async () => {
 		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', linked: null });

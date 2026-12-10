@@ -6,7 +6,6 @@ import '../../../../app.css';
 
 vi.mock('#lib/groups/group.remote.js', () => ({
 	unlinkGroupSession: vi.fn(),
-	roleDropShown: vi.fn(),
 	turnOnMembersOnlyEvents: vi.fn()
 }));
 vi.mock('#lib/groups/members.remote.js', () => ({
@@ -55,7 +54,7 @@ function linkedPage(
 				can: { ...CAN, ...can }
 			},
 			relink: false,
-			moved: false,
+			cannotPost: false,
 			hasLink: true
 		},
 		ongoingEvents: [],

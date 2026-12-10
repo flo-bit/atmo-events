@@ -7,13 +7,7 @@ import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
 import { JOIN_MESSAGE_MAX } from './fields';
-import {
-	confirmMembership,
-	forgetCancelledRequest,
-	forgetJoinRequest,
-	rememberJoinRequest,
-	writeConfirmation
-} from './server/confirmation';
+import { confirmMembership, writeConfirmation } from './server/confirmation';
 import { GROUP_NOT_FOUND } from './server/context';
 import { requireGroupsEnabled } from './server/enabled';
 import { resolveGroup } from './server/group';
@@ -110,8 +104,8 @@ async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise
 }
 
 /** `joined` for a group open to all, with their confirmation written here, since joining is their
- *  act; `pending` for one whose admins decide, with the request noted here, so the first visit
- *  after they are admitted writes it. Asking again is answered with the request still waiting. */
+ *  act; `pending` for one whose admins decide: once admitted, the group's page offers to save it.
+ *  Asking again is answered with the request still waiting. */
 export const joinGroup = command(
 	v.object({
 		groupDid: didSchema,
@@ -127,11 +121,6 @@ export const joinGroup = command(
 		);
 		const outcome = status === 'admitted' ? ('joined' as const) : ('pending' as const);
 		if (outcome === 'joined') await confirmMembership(caller, group);
-		else {
-			await rememberJoinRequest(caller.did, groupDid).catch((e) => {
-				console.warn(`[groups] ${caller.did}'s request to ${groupDid} was not noted:`, e);
-			});
-		}
 		return { outcome };
 	}
 );
@@ -149,14 +138,12 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
 			console.warn(`[groups] ${groupDid}: ${caller.did}'s membership unread: ${errorKind(e)}`);
 			return null;
 		});
-		await forgetCancelledRequest(caller.did, groupDid);
 		if (member) return { ok: true, outcome: 'admitted' as const };
 		return {
 			ok: true,
 			outcome: member === false ? ('not-waiting' as const) : ('unknown' as const)
 		};
 	}
-	await forgetCancelledRequest(caller.did, groupDid);
 	return { ok: true, outcome: 'cancelled' as const };
 });
 
@@ -169,7 +156,6 @@ export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDi
 	);
 	if (!confirmationDeleted)
 		console.warn(`[groups] ${caller.did}'s confirmation in ${groupDid} stays`);
-	await forgetJoinRequest(caller.did, groupDid);
 	return { ok: true };
 });
 

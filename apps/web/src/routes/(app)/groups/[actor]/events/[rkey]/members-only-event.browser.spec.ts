@@ -93,7 +93,7 @@ describe("a members-only event's page", () => {
 		await page.getByRole('button', { name: 'Going', exact: true }).click();
 		await expect
 			.poll(() => mocks.rsvp.mock.calls[0])
-			.toEqual([{ groupDid: GROUP, rkey: '3ksupper', status: 'going', cid: 'cid' }]);
+			.toEqual([{ groupDid: GROUP, rkey: '3ksupper', status: 'going', cid: 'cid', answer: null }]);
 	});
 
 	it('offers editing to a link that may post it, and says how to RSVP without the permission', async () => {

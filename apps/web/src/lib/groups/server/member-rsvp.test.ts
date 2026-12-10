@@ -169,15 +169,18 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
 
-	it("reads the event at the group's host as pinned, and their own answers from their server", async () => {
+	it("reads the event at the group's host as pinned, the answer the page showed at their server, and lists none", async () => {
 		const cid = await shownCid();
-		mocks.networkFetch.mockClear();
-		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
-		const urls = mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
-		const origins = (method: string) =>
-			new Set(urls.filter((url) => url.pathname.endsWith(method)).map((url) => url.origin));
-		expect(origins('getRecord')).toEqual(new Set([HOST]));
-		expect(origins('listRecords')).toEqual(new Set([MEMBER_PDS]));
+		const reads = async (answer?: string) => {
+			mocks.networkFetch.mockClear();
+			await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid, answer });
+			const urls = mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
+			const origins = (method: string) =>
+				new Set(urls.filter((url) => url.pathname.endsWith(method)).map((url) => url.origin));
+			return { get: origins('getRecord'), list: origins('listRecords') };
+		};
+		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set() });
+		expect(await reads('3lgarden')).toEqual({ get: new Set([HOST, MEMBER_PDS]), list: new Set() });
 	});
 
 	it('says try again for an outage, ask again for a lost permission, and refused for a refusal', async () => {
@@ -207,11 +210,17 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		createdAt
 	});
 
-	it('is theirs here, is changed in place, and makes no second answer', async () => {
+	it('is theirs here, is changed in place by the key the page shows, and makes no second answer', async () => {
 		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('interested', '2026-11-01T00:00:00Z'));
-		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('interested');
-		const cid = await shownCid();
-		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		const shown = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
+		expect(shown).toMatchObject({ viewerStatus: 'interested', viewerKey: '3lgarden' });
+		const cid = shown!.event.cid!;
+		await putMembersOnlyRsvp(bob(), GROUP, {
+			rkey: 'r1',
+			status: 'going',
+			cid,
+			answer: '3lgarden'
+		});
 		expect(writes().filter(([, nsid]) => nsid === 'com.atproto.space.putRecord')).toEqual([
 			[BOB, 'com.atproto.space.putRecord', expect.objectContaining({ rkey: '3lgarden' })]
 		]);
@@ -232,21 +241,28 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBeNull();
 	});
 
-	it("writes over no record of another app's under the event's key, and takes none back", async () => {
-		// Theirs under the event's key, answering another event.
+	it('takes no key from the page that is not their answer to the event, and writes over nothing else', async () => {
+		// Theirs, answering another event.
+		const other = {
+			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
+			subject: { uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/r2`, cid: ANSWER_CID }
+		};
+		calendar.state.rsvps.set(`${BOB}/3lother`, other);
+		const cid = await shownCid();
+		for (const answer of ['3lother', '3lnothing']) {
+			await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid, answer });
+		}
+		expect(calendar.state.rsvps.get(`${BOB}/3lother`)).toEqual(other);
+		expect([...calendar.state.rsvps.keys()].sort()).toEqual([`${BOB}/3lother`, `${BOB}/r1`]);
+	});
+
+	it('takes back their answer to this event, and none of another under its key', async () => {
 		const other = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
 			subject: { uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/r2`, cid: ANSWER_CID }
 		};
 		calendar.state.rsvps.set(`${BOB}/r1`, other);
-		const cid = await shownCid();
-		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
-		expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(other);
-		const fresh = [...calendar.state.rsvps.keys()].filter((key) => key !== `${BOB}/r1`);
-		expect(fresh).toHaveLength(1);
-		expect(fresh[0]).toMatch(new RegExp(`^${BOB}/[a-z2-7]{13}$`));
-		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('going');
-		// Taken back: their answer to this event, not the record under its key.
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/r1`]);
 		// With no answer of theirs to the event, nothing at all.
@@ -256,8 +272,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(other);
 	});
 
-	it('is neither changed nor taken back when they wrote more answers there than are read', async () => {
-		const cid = await shownCid();
+	it('is not taken back when they wrote more answers there than are read', async () => {
 		for (let i = 0; i <= 1000; i++) {
 			calendar.state.rsvps.set(`${BOB}/3lmany${i}`, {
 				...gardenAnswer('going', '2026-11-01T00:00:00Z'),
@@ -269,18 +284,10 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		}
 		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('interested', '2026-11-01T00:00:00Z'));
 		const before = calendar.state.rsvps.size;
-		await expect(
-			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })
-		).rejects.toMatchObject({ reason: 'unchecked' });
 		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
 			reason: 'unchecked'
 		});
-		expect(
-			writes().filter(
-				([, nsid]) =>
-					nsid === 'com.atproto.space.putRecord' || nsid === 'com.atproto.space.deleteRecord'
-			)
-		).toEqual([]);
+		expect(writes().filter(([, nsid]) => nsid === 'com.atproto.space.deleteRecord')).toEqual([]);
 		expect(calendar.state.rsvps.size).toBe(before);
 	});
 

@@ -10,19 +10,20 @@ import { getAuth } from '#lib/atproto/server/oauth.js';
 import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
-import { groupsKV } from './kv';
 import type { LinkRejection } from './link-client';
 import { groupAbilities } from '../scopes';
-import { clearRoleDropNote } from './role-note';
 import type { XrpcHandle } from './xrpc';
 
 export { GROUP_SESSION_SCOPE } from './link-client';
 
-/** Only for a deployed site, with a public address and a key: the client the library uses without
- *  them, in development, has not been tried at a group host. One client serves every group host:
+/** Only for a deployed site, with a public address and a key, and the namespace the library keeps
+ *  links in: the client the library uses without them, in development, has not been tried at a
+ *  group host. One client serves every group host:
  *  it finds each group's host from the group's DID. */
 export function groupSignInAvailable(): boolean {
-	return Boolean(env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && groupsKV() && groupsEnabled());
+	return Boolean(
+		env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && env.OAUTH_STATES && groupsEnabled()
+	);
 }
 
 const delegated = () => getAuth().delegated;
@@ -97,22 +98,6 @@ export type GroupLinkResult =
 			reason: string;
 	  };
 
-/** Approved afresh, so an earlier drop for the person's role is no longer news, nor a public post
- *  refused for it: this approval's own result says whether it can post. And a group just made at
- *  the host is in its list at once. None undoes the approval when it fails: a note left behind
- *  only makes a later page say it again, or keeps public posting off until the next approval. */
-async function approvedAfresh(groupDid: string, personDid: string): Promise<void> {
-	await forgetHeldAtGroupHost().catch((e) => {
-		console.warn(`[groups] the list of groups held at the host could not be forgotten:`, e);
-	});
-	await clearRoleDropNote(groupDid, personDid).catch((e) => {
-		console.warn(`[groups] ${groupDid}: the note of a dropped link could not be cleared:`, e);
-	});
-	await clearPostRefused(groupDid, personDid).catch((e) => {
-		console.warn(`[groups] ${groupDid}: the note of a refused post could not be cleared:`, e);
-	});
-}
-
 /** Finishes an approval the group's host sent back, for the request it came back on. Only the
  *  person who started it finishes it, in the browser they started it in; a new approval is kept
  *  only when ./link-client.ts keeps it, and is revoked otherwise, with a link the person already
@@ -122,7 +107,8 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 	const destination = linkDestination((result.state as { then?: unknown } | undefined)?.then);
 	const then = destination ? { then: destination } : {};
 	if (result.ok) {
-		await approvedAfresh(result.account, result.owner);
+		// A group just made at the host is in this isolate's lists at once.
+		forgetHeldAtGroupHost();
 		// Kept, so it may post events, public or members-only, or turn members-only events on
 		// (./link-client.ts): the form for a new event is only for one that may post.
 		const can = groupAbilities(result.scope.join(' '), result.account);
@@ -161,7 +147,7 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 				return refused('the host did not say which member approved', { cause: 'no-approver' });
 			}
 			if (rejection === 'cannot-post' && groupDid && result.owner) {
-				await approvedAfresh(groupDid, result.owner);
+				forgetHeldAtGroupHost();
 				// A link that can't be read is taken as none: the page then says what to do next.
 				const kept = await delegated()
 					.has(groupDid as Did)
@@ -233,34 +219,4 @@ export async function linkedGroups(personDid: string): Promise<string[]> {
 export async function unlinkGroup(groupDid: string, personDid: string): Promise<void> {
 	onlyTheirOwn(personDid);
 	await delegated().revoke(groupDid as Did);
-	await clearPostRefused(groupDid, personDid).catch((e) => {
-		console.warn(`[groups] ${groupDid}: the note of a refused post could not be cleared:`, e);
-	});
-}
-
-// A link whose public post the host refused for the person's role, which the token does not show:
-// its granted scope stays what it was at approval. Kept in `groupsKV()` beside the person's other
-// notes. It lasts as long as an unused link's session, and is not renewed: once it ends, posting
-// is offered again, and a refusal notes it again.
-const POST_REFUSED_PREFIX = 'group:post-refused:';
-const POST_REFUSED_TTL_SECONDS = 90 * 86_400;
-
-// A DID holds no `/`.
-const postRefusedKey = (personDid: string, groupDid: string) =>
-	`${POST_REFUSED_PREFIX}${personDid}/${groupDid}`;
-
-/** The host refused a public post through the person's link for their role: the link stops
- *  offering public posting until it is approved again. */
-export async function notePostRefused(groupDid: string, personDid: string): Promise<void> {
-	await groupsKV().put(postRefusedKey(personDid, groupDid), '1', {
-		expirationTtl: POST_REFUSED_TTL_SECONDS
-	});
-}
-
-export async function postRefused(groupDid: string, personDid: string): Promise<boolean> {
-	return (await groupsKV().get(postRefusedKey(personDid, groupDid), 'text')) !== null;
-}
-
-async function clearPostRefused(groupDid: string, personDid: string): Promise<void> {
-	await groupsKV().delete(postRefusedKey(personDid, groupDid));
 }

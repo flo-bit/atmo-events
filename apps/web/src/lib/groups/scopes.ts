@@ -7,7 +7,6 @@
 // can import them.
 import {
 	CONFIRMED_GROUPS_SCOPE,
-	GROUP_MEMBERS_READ_SCOPE,
 	GROUP_META_READ_SCOPE,
 	holdsConfirmationGrant,
 	holdsConfirmedGroups,
@@ -120,31 +119,24 @@ export const grantsRepoWrites = holdsRepoWrites;
 
 // ---- members-only events, as the group ----
 
-/** A read of the group's members space, for the group's roles there: which of them post its public
- *  events, so the calendar made here lets them post its members-only ones too, and which one every
- *  member holds. Read only. A read of a space is of all of it, so the host's approval page shows it
- *  as what it is: a read of the members space, the roster too. Keyed `self`, as every
- *  members-space scope here is. The host keeps it for a member whose roles read the members space,
- *  which every member's do. */
-export const GROUP_ROLES_READ_SCOPE = GROUP_MEMBERS_READ_SCOPE;
-
 /** The group's calendar spaces, named with no key: a client's metadata names its scopes once for
  *  every group, and every scope for the type names the same one, as the host's approval page
  *  needs. atmo uses the calendar `self`; the host still refuses a write anywhere the policy does
  *  not allow it. */
 const CALENDAR_ANY_KEY = `space:${CALENDAR_SPACE_TYPE}?authority=self`;
 
-/** Making the group's calendar space, and its events there, read, written and deleted as the group;
- *  and reading the group's roles, before making one. Making it names `read`,
- *  since a space scope naming no action grants every write to every collection its type declares.
- *  Its own type only, not every space (`space:*`). The host keeps the second only while one of the
- *  group's calendar spaces is there at the approval whose own policy lets the approving person's
- *  roles post events, so a link approved before there was one is approved once more after; each
- *  write is still checked against the policy of the space it goes to. */
+/** Making the group's calendar space, and its events there, read, written and deleted as the group.
+ *  Making it names `read`, since a space scope naming no action grants every write to every
+ *  collection its type declares. Its own type only, not every space (`space:*`), and nothing of
+ *  the members space: posting goes by the calendar's own policy, which the host checks. A link
+ *  approved while this also asked to read the members space keeps that grant unused. The host
+ *  keeps the second only while one of the group's calendar spaces is there at the approval whose
+ *  own policy lets the approving person's roles post events, so a link approved before there was
+ *  one is approved once more after; each write is still checked against the policy of the space it
+ *  goes to. */
 export const MEMBERS_ONLY_SCOPES: readonly string[] = [
 	`${CALENDAR_ANY_KEY}&action=read&manage=create`,
-	`${CALENDAR_ANY_KEY}&collection=${GROUP_EVENT_COLLECTION}&action=read&action=create&action=update&action=delete`,
-	GROUP_ROLES_READ_SCOPE
+	`${CALENDAR_ANY_KEY}&collection=${GROUP_EVENT_COLLECTION}&action=read&action=create&action=update&action=delete`
 ];
 
 type CalendarQuery = Omit<Parameters<typeof holdsSpace>[1], 'space' | 'self'>;
