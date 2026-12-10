@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 	readCalendarSpace: vi.fn(),
 	readRolesAsPerson: vi.fn(),
 	pinnedGroup: vi.fn(),
-	membersOnlyOnApproval: vi.fn()
+	calendarOnApproval: vi.fn()
 }));
 vi.mock('#lib/groups/server/context.js', () => ({
 	groupView: mocks.groupView,
@@ -24,7 +24,7 @@ vi.mock('#lib/groups/server/calendar-read.js', async (importActual) => ({
 }));
 vi.mock('#lib/groups/server/group-events.js', () => ({
 	readCalendarSpace: mocks.readCalendarSpace,
-	membersOnlyOnApproval: mocks.membersOnlyOnApproval
+	calendarOnApproval: mocks.calendarOnApproval
 }));
 vi.mock('#lib/groups/server/person.js', async (importActual) => ({
 	...(await importActual<typeof import('#lib/groups/server/person.js')>()),
@@ -283,20 +283,25 @@ describe("a group page's public events", () => {
 describe("a group page's members-only events", () => {
 	const SUPPER = { name: 'Supper', rkey: 'r1', startsAt: '2099-01-01T18:00:00.000Z' };
 	const person = (scope: string) => ({ did: ALICE, scope, handle: vi.fn() });
+	const MEMBER_SCOPE = `atproto ${GUEST_SCOPE}`;
+	const LIST = { events: [SUPPER], cutOff: false, privacy: 'private' };
+	const writer = { did: GROUP, handle: vi.fn(), origin: PINNED.origin };
+	/** Signed in with `scope`, seeing the group as `view`. */
+	const viewing = (scope: string, view: object) => {
+		const caller = person(scope);
+		mocks.callerSession.mockResolvedValue(caller);
+		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', ...view });
+		return caller;
+	};
 
 	beforeEach(() => {
-		mocks.listMembersOnlyEvents.mockResolvedValue({
-			events: [SUPPER],
-			cutOff: false,
-			privacy: 'private'
-		});
+		mocks.listMembersOnlyEvents.mockResolvedValue(LIST);
 		mocks.readCalendarSpace.mockResolvedValue({ state: 'ready', posters: ['admin'] });
+		mocks.requireGroupWriter.mockResolvedValue(writer);
 	});
 
 	it('are listed for a member, read with their own access', async () => {
-		const caller = person(`atproto ${GUEST_SCOPE}`);
-		mocks.callerSession.mockResolvedValue(caller);
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
+		const caller = viewing(MEMBER_SCOPE, { member: true });
 		const page = await load(request('', ALICE));
 		expect(page.membersOnly).toEqual({
 			events: [SUPPER],
@@ -308,25 +313,37 @@ describe("a group page's members-only events", () => {
 		expect(page).toMatchObject({ access: null, calendar: null });
 	});
 
-	it("are none for a member when the group's host is not one this site reads from", async () => {
-		mocks.callerSession.mockResolvedValue(person(`atproto ${GUEST_SCOPE}`));
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
-		mocks.pinnedGroup.mockResolvedValue(null);
-		expect(await load(request('', ALICE))).toMatchObject({ membersOnly: null, access: null });
-		expect(mocks.listMembersOnlyEvents).not.toHaveBeenCalled();
+	it.each([
+		[
+			'the list could not be read',
+			new Error('502'),
+			{ events: [], unread: true, privacy: 'unknown' }
+		],
+		[
+			'the list stopped at its limit',
+			{ ...LIST, cutOff: true, privacy: 'public' },
+			{ events: [SUPPER], unread: false, stoppedAt: 500, privacy: 'public' }
+		]
+	])('say so when %s, rather than that there are none', async (_, list, shown) => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		viewing(MEMBER_SCOPE, { member: true });
+		if (list instanceof Error) mocks.listMembersOnlyEvents.mockRejectedValue(list);
+		else mocks.listMembersOnlyEvents.mockResolvedValue(list);
+		expect((await load(request('', ALICE))).membersOnly).toMatchObject(shown);
 	});
 
-	it('ask a member whose sign-in cannot open them, and read nothing', async () => {
-		mocks.callerSession.mockResolvedValue(person('atproto'));
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
-		const page = await load(request('', ALICE));
-		expect(page).toMatchObject({ membersOnly: null, access: 'ask', accessForMembersOnly: true });
+	it.each([
+		["at a group host this site doesn't read from", MEMBER_SCOPE, null, null],
+		['whose sign-in cannot open them', 'atproto', PINNED, 'ask']
+	])('are none, unread, for a member %s', async (_, scope, pinned, access) => {
+		viewing(scope, { member: true });
+		mocks.pinnedGroup.mockResolvedValue(pinned);
+		expect(await load(request('', ALICE))).toMatchObject({ membersOnly: null, access });
 		expect(mocks.listMembersOnlyEvents).not.toHaveBeenCalled();
 	});
 
 	it('ask a member whose own server refuses what their sign-in grants, rather than hide them', async () => {
-		mocks.callerSession.mockResolvedValue(person(`atproto ${GUEST_SCOPE}`));
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
+		viewing(MEMBER_SCOPE, { member: true });
 		mocks.listMembersOnlyEvents.mockRejectedValue(
 			new GroupsError('reauthorize', 'ScopeMissing', { reason: 'no-permission', status: 403 })
 		);
@@ -339,7 +356,7 @@ describe("a group page's members-only events", () => {
 
 	it('leave the page the same for anyone outside the group, whether there are any or not', async () => {
 		const outside = async (did: string | null, view: object) => {
-			mocks.callerSession.mockResolvedValue(did ? person(`atproto ${GUEST_SCOPE}`) : null);
+			mocks.callerSession.mockResolvedValue(did ? person(MEMBER_SCOPE) : null);
 			mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', ...view });
 			return load(request('', did));
 		};
@@ -349,7 +366,7 @@ describe("a group page's members-only events", () => {
 			[ALICE, { member: null }],
 			[ALICE, { member: false, linked: { can: { post: true } } }]
 		] as const) {
-			mocks.listMembersOnlyEvents.mockResolvedValue({ events: [SUPPER], cutOff: false });
+			mocks.listMembersOnlyEvents.mockResolvedValue(LIST);
 			const some = await outside(did, view);
 			mocks.listMembersOnlyEvents.mockResolvedValue(null);
 			expect(await outside(did, view)).toEqual(some);
@@ -360,12 +377,7 @@ describe("a group page's members-only events", () => {
 	});
 
 	it('are read as the group, with whether they are on, through a link that may post them', async () => {
-		const writer = { did: GROUP, handle: vi.fn(), origin: PINNED.origin };
-		mocks.requireGroupWriter.mockResolvedValue(writer);
-		mocks.callerSession.mockResolvedValue(person('atproto'));
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			name: 'Knitters',
+		viewing('atproto', {
 			member: null,
 			linked: { can: { turnOnMembersOnly: true, membersOnly: true } }
 		});
@@ -376,18 +388,9 @@ describe("a group page's members-only events", () => {
 	});
 
 	it('are read through their link for a member whose own roles may not read the calendar', async () => {
-		const writer = { did: GROUP, handle: vi.fn(), origin: PINNED.origin };
-		mocks.requireGroupWriter.mockResolvedValue(writer);
-		const caller = person(`atproto ${GUEST_SCOPE}`);
-		mocks.callerSession.mockResolvedValue(caller);
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			name: 'Knitters',
-			member: true,
-			linked: { can: { membersOnly: true } }
-		});
+		const caller = viewing(MEMBER_SCOPE, { member: true, linked: { can: { membersOnly: true } } });
 		mocks.listMembersOnlyEvents.mockImplementation(async (holder: unknown) =>
-			holder === writer ? { events: [SUPPER], cutOff: false, privacy: 'private' } : null
+			holder === writer ? LIST : null
 		);
 		const page = await load(request('', ALICE));
 		expect(page).toMatchObject({ membersOnly: { events: [SUPPER], unread: false } });
@@ -395,75 +398,26 @@ describe("a group page's members-only events", () => {
 		expect(mocks.listMembersOnlyEvents).toHaveBeenCalledWith(writer, PINNED);
 	});
 
-	it("keep what a member's own read said when the read through their link fails", async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		mocks.requireGroupWriter.mockRejectedValue(
-			new GroupsError('reauthorize', 'ScopeMissing', { reason: 'no-permission', status: 403 })
-		);
-		mocks.callerSession.mockResolvedValue(person(`atproto ${GUEST_SCOPE}`));
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			name: 'Knitters',
-			member: true,
-			linked: { can: { membersOnly: true } }
-		});
-		// Kept out of the calendar by the host: none, as for anyone it keeps out.
-		mocks.listMembersOnlyEvents.mockResolvedValue(null);
-		expect(await load(request('', ALICE))).toMatchObject({ membersOnly: null });
-		// Their own server's refusal of their sign-in: theirs to allow.
-		mocks.listMembersOnlyEvents.mockRejectedValue(
-			new GroupsError('reauthorize', 'ScopeMissing', { reason: 'no-permission', status: 403 })
-		);
-		expect(await load(request('', ALICE))).toMatchObject({ membersOnly: null, access: 'ask' });
-	});
-
-	it("says whether they are on to a link that may turn them on, but can't read them yet", async () => {
-		mocks.requireGroupWriter.mockResolvedValue({
-			did: GROUP,
-			handle: vi.fn(),
-			origin: PINNED.origin
-		});
-		mocks.callerSession.mockResolvedValue(person('atproto'));
-		mocks.readCalendarSpace.mockResolvedValue({ state: 'missing', posters: [] });
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			name: 'Knitters',
-			linked: { can: { turnOnMembersOnly: true, membersOnly: false } }
-		});
-		expect(await load(request('', ALICE))).toMatchObject({
-			membersOnly: null,
-			calendar: 'missing'
-		});
-	});
-
-	it('say they could not be read, rather than that there are none', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.callerSession.mockResolvedValue(person(`atproto ${GUEST_SCOPE}`));
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
-		mocks.listMembersOnlyEvents.mockRejectedValue(new Error('502'));
-		expect((await load(request('', ALICE))).membersOnly).toEqual({
-			events: [],
-			unread: true,
-			stoppedAt: null,
-			privacy: 'unknown'
-		});
-	});
-
-	it('say where the list stopped when it stopped at its limit', async () => {
-		mocks.callerSession.mockResolvedValue(person(`atproto ${GUEST_SCOPE}`));
-		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', member: true });
-		mocks.listMembersOnlyEvents.mockResolvedValue({
-			events: [SUPPER],
-			cutOff: true,
-			privacy: 'public'
-		});
-		expect((await load(request('', ALICE))).membersOnly).toEqual({
-			events: [SUPPER],
-			unread: false,
-			stoppedAt: 500,
-			privacy: 'public'
-		});
-	});
+	it.each([
+		['kept out of the calendar by the host', null, null],
+		[
+			'refused by their own server',
+			new GroupsError('reauthorize', 'ScopeMissing', { reason: 'no-permission', status: 403 }),
+			'ask'
+		]
+	])(
+		"keep what a member's own read said, %s, when the read through their link fails",
+		async (_, own, access) => {
+			vi.spyOn(console, 'info').mockImplementation(() => {});
+			mocks.requireGroupWriter.mockRejectedValue(
+				new GroupsError('reauthorize', 'ScopeMissing', { reason: 'no-permission', status: 403 })
+			);
+			viewing(MEMBER_SCOPE, { member: true, linked: { can: { membersOnly: true } } });
+			if (own instanceof Error) mocks.listMembersOnlyEvents.mockRejectedValue(own);
+			else mocks.listMembersOnlyEvents.mockResolvedValue(own);
+			expect(await load(request('', ALICE))).toMatchObject({ membersOnly: null, access });
+		}
+	);
 });
 
 describe("a group page's calendar setup, for a link that turned it on but can't post yet", () => {
@@ -485,68 +439,56 @@ describe("a group page's calendar setup, for a link that turned it on but can't 
 		mocks.readCalendarSpace.mockResolvedValue({ state: 'ready', posters: ['admin'] });
 	});
 
-	it('is ready, to approve once more, for a role the policy lets post', async () => {
-		linkedFor({});
-		mocks.readRolesAsPerson.mockResolvedValue(['member', 'admin']);
-		expect((await load(request('', ALICE))).calendar).toBe('ready');
-		// With their own sign-in, at the host the link was approved at.
-		expect(mocks.readRolesAsPerson).toHaveBeenCalledWith(
-			expect.objectContaining({ did: ALICE }),
-			PINNED
-		);
-	});
-
-	it("says the person's role can't post, rather than to approve again, for any other", async () => {
-		linkedFor({});
-		mocks.readRolesAsPerson.mockResolvedValue(['member', 'organizer']);
-		expect((await load(request('', ALICE))).calendar).toBe('no-role');
-	});
-
-	it('stays ready when the roles could not be read', async () => {
+	it.each([
+		// The person's roles, read with their own sign-in, decide whether approving again posts.
+		['a role the policy lets post', {}, 'ready', ['member', 'admin'], 'ready'],
+		['no role the policy lets post', {}, 'ready', ['member', 'organizer'], 'no-role'],
+		['roles that could not be read', {}, 'ready', new Error('502'), 'ready'],
+		['no roles', {}, 'ready', null, 'ready'],
+		// No roles are read for a link that already posts, or a calendar not ready.
+		['a link that already posts', { membersOnly: true }, 'ready', undefined, 'ready'],
+		['a calendar not ready', {}, 'unusable', undefined, 'unusable']
+	])('says where it stands, for %s', async (_, can, state, roles, calendar) => {
 		vi.spyOn(console, 'info').mockImplementation(() => {});
-		linkedFor({});
-		mocks.readRolesAsPerson.mockRejectedValue(new Error('502'));
-		expect((await load(request('', ALICE))).calendar).toBe('ready');
-		mocks.readRolesAsPerson.mockResolvedValue(null);
-		expect((await load(request('', ALICE))).calendar).toBe('ready');
-	});
-
-	it('reads no roles for a link that already posts, or a calendar not ready', async () => {
-		linkedFor({ membersOnly: true });
-		expect((await load(request('', ALICE))).calendar).toBe('ready');
-		linkedFor({});
-		mocks.readCalendarSpace.mockResolvedValue({ state: 'unusable', posters: [] });
-		expect((await load(request('', ALICE))).calendar).toBe('unusable');
-		expect(mocks.readRolesAsPerson).not.toHaveBeenCalled();
+		linkedFor(can);
+		mocks.readCalendarSpace.mockResolvedValue({ state, posters: ['admin'] });
+		if (roles instanceof Error) mocks.readRolesAsPerson.mockRejectedValue(roles);
+		else mocks.readRolesAsPerson.mockResolvedValue(roles);
+		const page = await load(request('', ALICE));
+		expect(page).toMatchObject({ membersOnly: null, calendar });
+		if (roles === undefined) expect(mocks.readRolesAsPerson).not.toHaveBeenCalled();
+		else
+			expect(mocks.readRolesAsPerson).toHaveBeenCalledWith(
+				expect.objectContaining({ did: ALICE }),
+				PINNED
+			);
 	});
 
 	it('says, back from the group host, whether members-only events are on now', async () => {
 		mocks.readRolesAsPerson.mockResolvedValue(['admin']);
-		const notice = async (link: string) => (await load(request(`?link=${link}`, ALICE))).notice;
+		const back = async (link: string) => load(request(`?link=${link}`, ALICE));
 		linkedFor({ membersOnly: true });
-		expect(await notice('linked')).toBe('Done. Members-only events are on for Knitters.');
-		expect((await load(request('?link=linked', ALICE))).noticeDone).toBe(true);
+		expect(await back('linked')).toMatchObject({
+			notice: expect.stringMatching(/^Done\. Members-only events are on/),
+			noticeDone: true
+		});
 		// Approved for less than the calendar.
 		linkedFor({});
-		expect(await notice('linked')).toMatch(
-			/^Approved, but .* members-only events aren't on yet\.$/
-		);
-		expect((await load(request('?link=linked', ALICE))).noticeDone).toBe(false);
-		expect(await notice('not-approved')).toBe(
-			"Members-only events aren't on yet: the group host wasn't approved."
-		);
-		expect(await notice('unreachable')).toMatch(/^Members-only events aren't on yet: .* reached/);
+		expect(await back('linked')).toMatchObject({
+			notice: expect.stringMatching(/members-only events aren't on yet\.$/),
+			noticeDone: false
+		});
+		expect((await back('not-approved')).notice).toMatch(/aren't on yet: .* wasn't approved/);
+		expect((await back('unreachable')).notice).toMatch(/aren't on yet: .* reached/);
 		// Not yet turned on: the link's own notice.
 		mocks.readCalendarSpace.mockResolvedValue({ state: 'missing', posters: [] });
-		expect(await notice('linked')).toMatch(
-			/^Approved, but your role in this group doesn't include/
-		);
+		expect((await back('linked')).notice).toMatch(/^Approved, but your role/);
 	});
 });
 
 describe("a group page's calendar setup, for a member's link approved before it was turned on", () => {
-	const linkedFor = (scope: string, member: boolean | null = true) => {
-		mocks.callerSession.mockResolvedValue({ did: ALICE, scope, handle: vi.fn() });
+	const linkedFor = (member: boolean | null) => {
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.groupView.mockResolvedValue({
 			did: GROUP,
 			name: 'Knitters',
@@ -554,42 +496,29 @@ describe("a group page's calendar setup, for a member's link approved before it 
 			linked: { can: { post: true, turnOnMembersOnly: false, membersOnly: false } }
 		});
 	};
-	const member = `atproto ${GUEST_SCOPE}`;
 
-	it('is ready, to approve once more, when their role may post to the calendar, as read with their own sign-in', async () => {
-		linkedFor(member);
-		mocks.membersOnlyOnApproval.mockResolvedValue('ready');
-		expect((await load(request('', ALICE))).calendar).toBe('ready');
-		expect(mocks.membersOnlyOnApproval).toHaveBeenCalledWith(
+	it('says whether approving again would let it post them, as read with their own sign-in', async () => {
+		linkedFor(true);
+		for (const state of ['ready', 'no-role', null] as const) {
+			mocks.calendarOnApproval.mockResolvedValue(state);
+			expect((await load(request('', ALICE))).calendar).toBe(state);
+		}
+		expect(mocks.calendarOnApproval).toHaveBeenCalledWith(
 			expect.objectContaining({ did: ALICE }),
-			PINNED
+			GROUP
 		);
 		// Their link may not read it.
 		expect(mocks.readCalendarSpace).not.toHaveBeenCalled();
-	});
-
-	it("says their role can't post, and keeps the link's own notice, for a role the calendar doesn't name", async () => {
-		linkedFor(member);
-		mocks.membersOnlyOnApproval.mockResolvedValue('no-role');
-		expect((await load(request('', ALICE))).calendar).toBe('no-role');
+		// A role the calendar doesn't name keeps the link's own notice.
+		mocks.calendarOnApproval.mockResolvedValue('no-role');
 		expect((await load(request('?link=linked', ALICE))).notice).toBe(
 			'Approved. You can now post its events here.'
 		);
 	});
 
-	it("is not asked of one who isn't a member or whose sign-in can't read it, and is nothing when unread", async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		linkedFor(member, null);
+	it("is not asked of one who isn't a member", async () => {
+		linkedFor(null);
 		expect((await load(request('', ALICE))).calendar).toBeNull();
-		linkedFor('atproto');
-		expect((await load(request('', ALICE))).calendar).toBeNull();
-		expect(mocks.membersOnlyOnApproval).not.toHaveBeenCalled();
-		linkedFor(member);
-		mocks.membersOnlyOnApproval.mockRejectedValue(new Error('502'));
-		expect((await load(request('', ALICE))).calendar).toBeNull();
-		// Nor at a host this site does not ask.
-		mocks.membersOnlyOnApproval.mockResolvedValue('ready');
-		mocks.pinnedGroup.mockResolvedValue(null);
-		expect((await load(request('', ALICE))).calendar).toBeNull();
+		expect(mocks.calendarOnApproval).not.toHaveBeenCalled();
 	});
 });

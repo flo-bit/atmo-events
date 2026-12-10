@@ -28,7 +28,7 @@ import {
 import type { GroupAbilities } from '#lib/groups/scopes.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
 import {
-	membersOnlyOnApproval,
+	calendarOnApproval,
 	readCalendarSpace,
 	type CalendarSpaceState
 } from '#lib/groups/server/group-events.js';
@@ -228,24 +228,6 @@ async function hostedEvents(actor: ActorIdentifier) {
  *  there, so approving their link again would not let it. */
 type CalendarSetup = CalendarSpaceState | 'no-role';
 
-/** For a member whose link was approved before members-only events were on, read with their own
- *  sign-in when it holds what reading the calendar takes, at the group's host as pinned: whether
- *  approving the link again would let it post them. Null otherwise, and when that could not be
- *  read. */
-async function calendarOnApproval(
-	group: GroupView,
-	person: CallerSession | null
-): Promise<CalendarSetup | null> {
-	if (!person || group.member !== true || !holdsGuestGrant(person.scope)) return null;
-	try {
-		const pinned = await pinnedGroup(group.did);
-		return pinned ? await membersOnlyOnApproval(person, pinned) : null;
-	} catch (e) {
-		console.info(`[groups] the calendar unread for a link approved before it: ${errorKind(e)}`);
-		return null;
-	}
-}
-
 /** Whether members-only events are on, for a link that may turn them on or post them, or whose
  *  member could post them once it is approved again; null for any other caller, and for a link the
  *  host refuses now. */
@@ -256,7 +238,10 @@ async function calendarState(
 ): Promise<CalendarSetup | null> {
 	const can = group.linked?.can;
 	if (!can) return null;
-	if (!(can.turnOnMembersOnly || can.membersOnly)) return calendarOnApproval(group, person);
+	if (!(can.turnOnMembersOnly || can.membersOnly)) {
+		// Approved before members-only events were on: whether approving again would let it post them.
+		return group.member === true ? calendarOnApproval(person, group.did) : null;
+	}
 	let space;
 	let writer;
 	try {

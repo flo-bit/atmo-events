@@ -67,7 +67,6 @@ const group = (view: Record<string, unknown> = {}) =>
 		...view
 	});
 
-/** The group's calendar holds one event; the host lets in only `readers`. */
 /** Who the members' answers say is going, as the page reads them. */
 const GOING = {
 	going: [{ did: BOB, status: 'going', name: 'Bob', url: '/p/bob.test' }],
@@ -75,14 +74,16 @@ const GOING = {
 	goingCount: 1,
 	interestedCount: 0
 };
+const MEMBER = { did: BOB, scope: `atproto ${GUEST_SCOPE}` };
 
-function theCalendarHolds(readers: string[]) {
+/** The group's calendar holds one event; the host lets in only `readers`, as read by `privacy`. */
+function theCalendarHolds(readers: string[], privacy = 'private') {
 	mocks.readPage.mockImplementation(async (caller: { did: string }, _g: string, rkey: string) =>
 		readers.includes(caller.did) && rkey === RKEY
 			? {
 					event: { ...EVENT, rkey, did: GROUP, uri: 'u', cid: 'c' },
 					viewerStatus: 'going',
-					privacy: 'private',
+					privacy,
 					attendees: GOING,
 					answersPartial: false
 				}
@@ -91,7 +92,7 @@ function theCalendarHolds(readers: string[]) {
 	mocks.readAsGroup.mockImplementation(async (_w: unknown, rkey: string) =>
 		rkey === RKEY ? { uri: 'u', cid: 'c', collection: EVENT.$type, rkey, value: EVENT } : null
 	);
-	mocks.privacyAsGroup.mockResolvedValue('private');
+	mocks.privacyAsGroup.mockResolvedValue(privacy);
 }
 
 const answer = (viewer: Viewer, rkey?: string) =>
@@ -107,15 +108,12 @@ beforeEach(() => {
 describe("a members-only event's page", () => {
 	it('shows a member the event, their own RSVP and who is going, never cached', async () => {
 		group({ member: true });
-		const data = await answer({ did: BOB, scope: `atproto ${GUEST_SCOPE}` });
-		expect(data).toMatchObject({
+		expect(await answer(MEMBER)).toMatchObject({
 			view: 'event',
 			pageTitle: 'Supper',
-			group: { name: 'Knitters' },
 			viewerRsvpStatus: 'going',
 			calendarPrivacy: 'private',
 			attendees: GOING,
-			answersPartial: false,
 			canRsvp: true,
 			canEdit: false
 		});
@@ -127,60 +125,43 @@ describe("a members-only event's page", () => {
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'no-store' });
 	});
 
-	it('offers no new RSVP once its calendar is not for members alone, and keeps theirs to take back', async () => {
-		group({ member: true });
-		const viewer = { did: BOB, scope: `atproto ${GUEST_SCOPE}` };
-		expect(await answer(viewer)).toMatchObject({ eventData: { name: 'Supper' } });
-		expect(((await answer(viewer)) as { eventData: object }).eventData).not.toHaveProperty(
-			'rsvpExpected'
-		);
-		for (const privacy of ['public', 'unknown']) {
-			mocks.readPage.mockResolvedValueOnce({
-				event: { ...EVENT, rkey: RKEY, did: GROUP, uri: 'u', cid: 'c' },
-				viewerStatus: 'going',
-				privacy,
-				attendees: GOING,
-				answersPartial: false
-			});
-			expect(await answer(viewer)).toMatchObject({
+	it.each(['public', 'unknown'])(
+		'offers no new RSVP once its calendar reads as %s, and keeps theirs to take back',
+		async (privacy) => {
+			group({ member: true });
+			expect(((await answer(MEMBER)) as { eventData: object }).eventData).not.toHaveProperty(
+				'rsvpExpected'
+			);
+			theCalendarHolds([BOB], privacy);
+			expect(await answer(MEMBER)).toMatchObject({
 				calendarPrivacy: privacy,
 				// The kit's RSVP box then shows only an answer already there, with Remove.
 				eventData: { name: 'Supper', rsvpExpected: false },
 				viewerRsvpStatus: 'going'
 			});
 		}
-	});
+	);
 
-	it('shows it to someone whose link may post them, read as the group', async () => {
-		group({ member: null, linked: { can: { membersOnly: true } } });
+	it.each([
+		['someone whose link may post them', { did: BOB, scope: 'atproto' }, { member: null }],
+		// As an admin's alone may not on a host that follows the spec.
+		[
+			'a member whose own roles may not read the calendar, through their link',
+			MEMBER,
+			{ member: true }
+		]
+	])('shows it to %s, read as the group', async (_, viewer, view) => {
+		theCalendarHolds([], 'public');
+		group({ ...view, linked: { can: { membersOnly: true } } });
 		mocks.requireGroupWriter.mockResolvedValue({ did: GROUP, handle: vi.fn() });
-		expect(await answer({ did: BOB, scope: 'atproto' })).toMatchObject({
-			view: 'event',
-			calendarPrivacy: 'private',
-			// Members' answers are read with a member's own access, never as the group.
-			attendees: { going: [], interested: [], goingCount: 0, interestedCount: 0 },
-			canRsvp: false,
-			canEdit: true
-		});
-		// Its calendar, made public since, is said to be so.
-		mocks.privacyAsGroup.mockResolvedValue('public');
-		expect(await answer({ did: BOB, scope: 'atproto' })).toMatchObject({
-			calendarPrivacy: 'public'
-		});
-	});
-
-	it("shows it through their link to a member whose own roles may not read the calendar, as an admin's alone may not on a host that follows the spec", async () => {
-		theCalendarHolds([]);
-		group({ member: true, linked: { can: { membersOnly: true } } });
-		mocks.requireGroupWriter.mockResolvedValue({ did: GROUP, handle: vi.fn() });
-		const viewer = { did: BOB, scope: `atproto ${GUEST_SCOPE}` };
 		expect(await answer(viewer)).toMatchObject({
 			view: 'event',
-			pageTitle: 'Supper',
+			calendarPrivacy: 'public',
+			// Members' answers are read with a member's own access, never as the group.
+			attendees: { goingCount: 0, interestedCount: 0 },
 			viewerRsvpStatus: null,
 			canEdit: true
 		});
-		expect(mocks.readPage).toHaveBeenCalled();
 		// At a key the calendar does not have, the link finds nothing either.
 		expect(await answer(viewer, '3lmadeup')).toMatchObject({
 			status: 404,
@@ -188,7 +169,10 @@ describe("a members-only event's page", () => {
 		});
 	});
 
-	it('asks a member whose own server refuses what their sign-in grants, at any key', async () => {
+	it.each([
+		['whose own server refuses what their sign-in grants', MEMBER, true],
+		['whose sign-in cannot open it', { did: BOB, scope: 'atproto' }, false]
+	])('asks a member %s for that first, at any key', async (_, viewer, reads) => {
 		group({ member: true });
 		mocks.readPage.mockRejectedValue(
 			new GroupsError('reauthorize', 'x', {
@@ -197,19 +181,10 @@ describe("a members-only event's page", () => {
 				source: 'own-server'
 			})
 		);
-		const viewer = { did: BOB, scope: `atproto ${GUEST_SCOPE}` };
 		const real = await answer(viewer);
 		expect(real).toMatchObject({ view: 'grant', access: 'ask' });
 		expect(await answer(viewer, '3lmadeup')).toEqual(real);
-	});
-
-	it('asks a member whose sign-in cannot open it for that first, at any key', async () => {
-		group({ member: true });
-		const viewer = { did: BOB, scope: 'atproto' };
-		const real = await answer(viewer);
-		expect(real).toMatchObject({ view: 'grant', access: 'ask' });
-		expect(await answer(viewer, '3lmadeup')).toEqual(real);
-		expect(mocks.readPage).not.toHaveBeenCalled();
+		expect(mocks.readPage.mock.calls.length > 0).toBe(reads);
 	});
 
 	it.each([

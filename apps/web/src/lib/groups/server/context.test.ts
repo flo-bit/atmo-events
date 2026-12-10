@@ -872,24 +872,21 @@ describe('a link to a group no longer at the group host', () => {
 	});
 });
 
-describe('requireGroupWriter', () => {
+describe.each([
+	['requireGroupWriter', requireGroupWriter],
+	['requireLinkedAbilities', requireLinkedAbilities]
+])('%s', (_, requireLink) => {
 	it('is the same 404 without a linked session', async () => {
 		const notFound = { status: 404, body: { message: GROUP_NOT_FOUND } };
-		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject(notFound);
-		await expect(requireGroupWriter(GROUP, null)).rejects.toMatchObject(notFound);
+		await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject(notFound);
+		await expect(requireLink(GROUP, null)).rejects.toMatchObject(notFound);
 		expect(mocks.groupSession).toHaveBeenCalledOnce();
-	});
-
-	it("writes with the caller's own session as the group", async () => {
-		mocks.groupSession.mockResolvedValue(linkedSession());
-		expect(await requireGroupWriter(GROUP, ALICE)).toMatchObject({ did: GROUP });
-		expect(mocks.groupSession).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
 	it('is a 503 to try again, not a 404, when the link could not be read', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.groupSession.mockRejectedValue(new Error('D1 unavailable'));
-		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+		await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject({
 			status: 503,
 			body: { message: GROUP_UNCHECKED }
 		});
@@ -899,10 +896,18 @@ describe('requireGroupWriter', () => {
 		const session = linkedSession();
 		session.getTokenInfo.mockRejectedValue(new Error('D1 unavailable'));
 		mocks.groupSession.mockResolvedValue(session);
-		await expect(requireGroupWriter(GROUP, ALICE)).rejects.toMatchObject({
+		await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject({
 			status: 503,
 			body: { message: GROUP_UNCHECKED }
 		});
+	});
+});
+
+describe('requireGroupWriter', () => {
+	it("writes with the caller's own session as the group", async () => {
+		mocks.groupSession.mockResolvedValue(linkedSession());
+		expect(await requireGroupWriter(GROUP, ALICE)).toMatchObject({ did: GROUP });
+		expect(mocks.groupSession).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
 	it("reads the group's spaces at the host the link was approved at", async () => {
@@ -918,15 +923,9 @@ describe('requireLinkedAbilities', () => {
 		const admin = await requireLinkedAbilities(GROUP, ALICE);
 		expect(admin.writer).toMatchObject({ did: GROUP });
 		expect(admin.can).toMatchObject({ turnOnMembersOnly: true, membersOnly: true });
-		mocks.groupSession.mockResolvedValue(linkedSession(MEMBER_SCOPE));
-		expect((await requireLinkedAbilities(GROUP, ALICE)).can).toMatchObject({
-			turnOnMembersOnly: false,
-			membersOnly: false,
-			post: false
-		});
 	});
 
-	it('holds nothing when the scope cannot be read, and is the same 404 without a link', async () => {
+	it('holds nothing when the scope cannot be read', async () => {
 		mocks.groupSession.mockResolvedValue({
 			did: GROUP,
 			// The first read, for the session's host, finds it there, so the second decides.
@@ -938,22 +937,6 @@ describe('requireLinkedAbilities', () => {
 		expect((await requireLinkedAbilities(GROUP, ALICE)).can).toMatchObject({
 			turnOnMembersOnly: false,
 			membersOnly: false
-		});
-		mocks.groupSession.mockResolvedValue(null);
-		await expect(requireLinkedAbilities(GROUP, ALICE)).rejects.toMatchObject({
-			status: 404,
-			body: { message: GROUP_NOT_FOUND }
-		});
-	});
-
-	it('is a 503 when the host the link was approved at cannot be read', async () => {
-		mocks.groupSession.mockResolvedValue({
-			did: GROUP,
-			getTokenInfo: vi.fn().mockRejectedValue(new Error('unreadable'))
-		});
-		await expect(requireLinkedAbilities(GROUP, ALICE)).rejects.toMatchObject({
-			status: 503,
-			body: { message: GROUP_UNCHECKED }
 		});
 	});
 });

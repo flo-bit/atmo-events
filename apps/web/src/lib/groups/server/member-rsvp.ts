@@ -20,7 +20,6 @@ import {
 	readMembersOnlyEvent,
 	readEventAnswers,
 	readOwnAnswers,
-	readOwnRsvp,
 	type CalendarPrivacy
 } from './calendar-read';
 import { resolveGroup } from './group';
@@ -120,20 +119,27 @@ export async function readMembersOnlyEventPage(
 	const space = calendarSpaceUri(group.did);
 	const event = await readMembersOnlyEvent(reader, group.did, rkey, space);
 	if (!event) return null;
-	const [viewerStatus, privacy, answers] = await Promise.all([
-		readOwnRsvp(reader, group.did, caller.did, rkey, space),
+	const [own, privacy, answers] = await Promise.all([
+		// Their own, read once, for their RSVP and the roster alike: undefined when unread.
+		readOwnAnswers(reader, group.did, caller.did, space).then(
+			(found) => found.byEvent.get(rkey)?.[0]?.status ?? null,
+			(e) => {
+				if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
+				return undefined;
+			}
+		),
 		readCalendarPrivacy(reader, group.did, space),
-		readEventAnswers(reader, group.did, rkey, space)
+		// Everyone else's. Theirs is read above even when the authority's list of writers does not
+		// have them yet, as just after their first answer.
+		readEventAnswers(reader, group.did, rkey, space, { except: caller.did })
 	]);
-	// Their own as just read, which may be newer than the authority's list of writers.
-	if (viewerStatus) answers.byMember.set(caller.did, viewerStatus);
-	else answers.byMember.delete(caller.did);
+	if (own) answers.byMember.set(caller.did, own);
 	return {
 		event,
-		viewerStatus,
+		viewerStatus: own ?? null,
 		privacy,
 		attendees: await attendeesOf(answers.byMember),
-		answersPartial: answers.partial
+		answersPartial: answers.partial || own === undefined
 	};
 }
 

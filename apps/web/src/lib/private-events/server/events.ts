@@ -10,7 +10,7 @@ import {
 	type FlatEventRecord
 } from '#lib/contrail.js';
 import { actorToDid } from '#lib/actor.js';
-import { mayBeGroupCalendar } from '#lib/groups/server/listed-calendar.js';
+import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
 import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
@@ -697,9 +697,10 @@ export async function myPrivateEvents(
 				const parsed = parseSpaceUri(uri);
 				if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
 				const address = singleEvent(parsed.authority, parsed.key);
-				const event = await readEvent(reader, address).catch((e) => {
+				const event = await readEvent(reader, address).catch(async (e) => {
 					console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
-					if (!mayBeGroupCalendar(caller.did, parsed)) unread++;
+					// A space shown to be a group's calendar holds no private event: nothing is missed.
+					if ((await listedCalendarKind(caller, parsed)) !== 'group') unread++;
 					return null;
 				});
 				if (!event) return null;

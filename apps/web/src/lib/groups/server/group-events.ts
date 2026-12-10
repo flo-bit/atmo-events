@@ -15,18 +15,24 @@ import {
 	type GroupsError,
 	type SpaceRecord
 } from '@atmo-dev/groups';
-import { SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
+import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
-import { calendarPolicy, policyFit, postingRolesOf } from './calendar-policy';
-import { calendarPrivacy, type CalendarPrivacy } from './calendar-read';
+import { calendarPolicy, policyFitByDefaults, postingRolesOf } from './calendar-policy';
+import { readCalendarPrivacy, readPublishedPolicy, type CalendarPrivacy } from './calendar-read';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
 import { personAt } from './host';
-import { isPermissionRefusal, readRolesAsPerson, type PinnedGroup } from './person';
+import { pinnedGroup } from './member-rsvp';
+import {
+	defaultRolesAsPerson,
+	isPermissionRefusal,
+	readRolesAsPerson,
+	type PinnedGroup
+} from './person';
 import { errorKind, isLinkBroken, isRecordNotFound, isRoleRefused, xrpc } from './xrpc';
 
 const REFUSALS = {
@@ -121,12 +127,10 @@ async function checkSpace(writer: GroupWriter, space: string): Promise<CheckedSp
 		console.error(`[groups] the calendar space could not be checked: ${errorKind(e)}`);
 		return unread('unchecked', space);
 	}
-	const fit = policyFit(writer.did, space, policy);
-	if (fit.state !== 'unusable' || fit.membersRead) return { ...fit, space };
-	// `member` is the spec's convention, which a group may rename or delete: the role it gives
-	// everyone who joins is the one its role record marks `default`.
-	const defaults = await defaultRoles(writer);
-	return { ...(defaults.length > 0 ? policyFit(writer.did, space, policy, defaults) : fit), space };
+	return {
+		...(await policyFitByDefaults(writer.did, space, policy, () => defaultRoles(writer))),
+		space
+	};
 }
 
 /** The group's roles, read as the group from its members space; none when the link may not read
@@ -196,21 +200,35 @@ export async function membersOnlyOnApproval(
 ): Promise<'ready' | 'no-role' | null> {
 	const space = calendarSpaceUri(group.did);
 	const [published, roles] = await Promise.all([
-		personAt(caller).reader(group).get({
-			space,
-			repo: group.did,
-			collection: SPACE_POLICY_COLLECTION,
-			rkey: SELF_KEY
-		}),
+		readPublishedPolicy(personAt(caller).reader(group), group.did, space),
 		readRolesAsPerson(caller, group).catch((e) => {
 			console.info(`[groups] the person's roles unread for the calendar: ${errorKind(e)}`);
 			return null;
 		})
 	]);
-	const policy = published && parsePublishedPolicy(published.value);
-	const fit = policy ? policyFit(group.did, space, policy) : null;
+	const policy = published && parsePublishedPolicy(published);
+	const fit = policy
+		? await policyFitByDefaults(group.did, space, policy, () => defaultRolesAsPerson(caller, group))
+		: null;
 	if (fit?.state !== 'ready' || !roles) return null;
 	return roles.some((role) => fit.posters.includes(role)) ? 'ready' : 'no-role';
+}
+
+/** `membersOnlyOnApproval` for a page, for a person whose own sign-in holds what reading the
+ *  calendar takes, at the group's host as pinned. Null for anyone else, and when it could not be
+ *  read: a page then offers nothing it can't back. */
+export async function calendarOnApproval(
+	person: CallerSession | null,
+	groupDid: string
+): Promise<'ready' | 'no-role' | null> {
+	if (!person || !holdsGuestGrant(person.scope)) return null;
+	try {
+		const pinned = await pinnedGroup(groupDid);
+		return pinned ? await membersOnlyOnApproval(person, pinned) : null;
+	} catch (e) {
+		console.info(`[groups] the calendar unread for a link approved before it: ${errorKind(e)}`);
+		return null;
+	}
 }
 
 /** Turns members-only events on: with the group's calendar `self` when it has one, private, that
@@ -342,15 +360,7 @@ export async function readMembersOnlyEventAsGroup(
 }
 
 /** Whether the group's calendar is still for its members alone, read as the group, for a page that
- *  shows one of its events as members-only: the policy the host publishes in the space as the
- *  group's own record. `unknown`, never a throw, when it could not be read. */
-export async function calendarPrivacyAsGroup(writer: GroupWriter): Promise<CalendarPrivacy> {
-	try {
-		const space = calendarSpaceUri(writer.did);
-		const published = await groupRepo(writer).get(space, SPACE_POLICY_COLLECTION, SELF_KEY);
-		return calendarPrivacy(published?.value ?? null);
-	} catch (e) {
-		console.info(`[groups] a calendar's policy unread: ${errorKind(e)}`);
-		return 'unknown';
-	}
+ *  shows one of its events as members-only. `unknown`, never a throw, when it could not be read. */
+export function calendarPrivacyAsGroup(writer: GroupWriter): Promise<CalendarPrivacy> {
+	return readCalendarPrivacy(writer, writer.did, calendarSpaceUri(writer.did));
 }

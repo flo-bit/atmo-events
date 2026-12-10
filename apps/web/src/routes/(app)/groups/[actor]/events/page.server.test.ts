@@ -7,9 +7,8 @@ const mocks = vi.hoisted(() => ({
 	requireGroupWriter: vi.fn(),
 	calendarSpaceState: vi.fn(),
 	readMembersOnlyEventAsGroup: vi.fn(),
-	membersOnlyOnApproval: vi.fn(),
-	callerSession: vi.fn(),
-	pinnedGroup: vi.fn()
+	calendarOnApproval: vi.fn(),
+	callerSession: vi.fn()
 }));
 vi.mock('#lib/groups/server/context.js', async (importActual) => ({
 	...(await importActual<typeof import('#lib/groups/server/context.js')>()),
@@ -19,9 +18,8 @@ vi.mock('#lib/groups/server/context.js', async (importActual) => ({
 vi.mock('#lib/groups/server/group-events.js', () => ({
 	calendarSpaceState: mocks.calendarSpaceState,
 	readMembersOnlyEventAsGroup: mocks.readMembersOnlyEventAsGroup,
-	membersOnlyOnApproval: mocks.membersOnlyOnApproval
+	calendarOnApproval: mocks.calendarOnApproval
 }));
-vi.mock('#lib/groups/server/member-rsvp.js', () => ({ pinnedGroup: mocks.pinnedGroup }));
 vi.mock('#lib/private-events/server/caller.js', () => ({ callerSession: mocks.callerSession }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail.js', () => ({
@@ -29,7 +27,6 @@ vi.mock('#lib/contrail.js', () => ({
 	flattenEventRecord: (record: unknown) => record
 }));
 
-import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import { load as newEvent } from './new/+page.server';
 import { load as editEvent } from './[rkey]/edit/+page.server';
 
@@ -113,17 +110,14 @@ describe('members-only events, from the editor', () => {
 		mocks.requireGroupWriter.mockResolvedValue({ did: GROUP, handle: vi.fn() });
 	});
 
-	it('offers members only once they are on and the link may post them', async () => {
-		mocks.groupView.mockResolvedValue(admin({ turnOnMembersOnly: true, membersOnly: true }));
-		mocks.calendarSpaceState.mockResolvedValue('ready');
-		expect(await newEvent(request())).toMatchObject({
-			postsPublic: true,
-			membersOnlyUnavailable: null
-		});
-	});
-
 	it.each([
-		['not turned on', 'missing', { turnOnMembersOnly: true }, 'Turn them on from its page'],
+		[
+			'on, and the link may post them',
+			'ready',
+			{ turnOnMembersOnly: true, membersOnly: true },
+			null
+		],
+		['not turned on', 'missing', { turnOnMembersOnly: true }, 'Turn them on'],
 		[
 			'on, before the link was approved once more',
 			'ready',
@@ -131,84 +125,55 @@ describe('members-only events, from the editor', () => {
 			'approve at the group host'
 		],
 		['readable by anyone', 'readable', { membersOnly: true }, 'more than its members']
-	])('says why not, when they are %s', async (_, state, can, words) => {
+	])('offers members only, or says why not, when they are %s', async (_, state, can, words) => {
 		mocks.groupView.mockResolvedValue(admin(can));
 		mocks.calendarSpaceState.mockResolvedValue(state);
-		const data = (await newEvent(request())) as { membersOnlyUnavailable: string };
-		expect(data.membersOnlyUnavailable).toContain(words);
+		const data = (await newEvent(request())) as { membersOnlyUnavailable: string | null };
+		if (words === null) expect(data.membersOnlyUnavailable).toBeNull();
+		else expect(data.membersOnlyUnavailable).toContain(words);
 	});
 
-	it('says to approve once more only to a link approved before they were on whose role may post them', async () => {
-		const why = async () =>
-			((await newEvent(request())) as { membersOnlyUnavailable: string }).membersOnlyUnavailable;
-		const pinned = { did: GROUP, origin: 'https://host.example' };
-		const person = { did: 'did:plc:alice', scope: `atproto ${GUEST_SCOPE}` };
+	it('says to approve once more only when approving again would let a link approved before they were on post them', async () => {
+		const person = { did: 'did:plc:alice', scope: 'atproto' };
 		mocks.groupView.mockResolvedValue(admin({}));
 		mocks.callerSession.mockResolvedValue(person);
-		mocks.pinnedGroup.mockResolvedValue(pinned);
-		mocks.membersOnlyOnApproval.mockResolvedValue('ready');
-		expect(await why()).toBe(
-			'Members-only events need one more approval at the group host. Finish it in Posting tools.'
-		);
-		// Read with their own sign-in, at the group's host as pinned.
-		expect(mocks.membersOnlyOnApproval).toHaveBeenCalledWith(person, pinned);
-		const role = "Your role in this group doesn't let you post members-only events.";
-		mocks.membersOnlyOnApproval.mockResolvedValue('no-role');
-		expect(await why()).toBe(role);
-		mocks.membersOnlyOnApproval.mockResolvedValue(null);
-		expect(await why()).toBe(role);
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		mocks.membersOnlyOnApproval.mockRejectedValue(new Error('502'));
-		expect(await why()).toBe(role);
+		const why = async (state: string | null) => {
+			mocks.calendarOnApproval.mockResolvedValue(state);
+			return ((await newEvent(request())) as { membersOnlyUnavailable: string })
+				.membersOnlyUnavailable;
+		};
+		expect(await why('ready')).toContain('one more approval');
+		for (const state of ['no-role', null]) expect(await why(state)).toContain("doesn't let you");
+		// With their own sign-in; the link itself may not read the calendar.
+		expect(mocks.calendarOnApproval).toHaveBeenCalledWith(person, GROUP);
 		expect(mocks.calendarSpaceState).not.toHaveBeenCalled();
-	});
-
-	it('asks nothing for a link approved before they were on whose sign-in cannot read them', async () => {
-		mocks.groupView.mockResolvedValue(admin({}));
-		mocks.callerSession.mockResolvedValue({ did: 'did:plc:alice', scope: 'atproto' });
-		const data = (await newEvent(request())) as { membersOnlyUnavailable: string };
-		expect(data.membersOnlyUnavailable).toBe(
-			"Your role in this group doesn't let you post members-only events."
-		);
-		expect(mocks.membersOnlyOnApproval).not.toHaveBeenCalled();
 	});
 
 	it('opens a members-only event to edit, read whole as the group, where the index has none', async () => {
 		mocks.groupView.mockResolvedValue(admin({ membersOnly: true }));
 		mocks.getEventRecordFromContrail.mockResolvedValue(null);
-		const value = {
-			$type: 'community.lexicon.calendar.event',
+		const stored = (value: Record<string, unknown>) =>
+			mocks.readMembersOnlyEventAsGroup.mockResolvedValue({
+				uri: 'u',
+				cid: 'c',
+				collection: 'community.lexicon.calendar.event',
+				rkey: 'r',
+				value: { $type: 'community.lexicon.calendar.event', ...value }
+			});
+		stored({
 			name: 'Supper',
 			createdAt: '2026-11-01T00:00:00.000Z',
 			startsAt: '2099-01-01T18:00:00.000Z',
 			poster: 'kept'
-		};
-		mocks.readMembersOnlyEventAsGroup.mockResolvedValue({
-			uri: 'u',
-			cid: 'c',
-			collection: 'community.lexicon.calendar.event',
-			rkey: 'r',
-			value
 		});
 		expect(await editEvent(request())).toMatchObject({
 			placement: 'members',
 			eventData: { name: 'Supper', poster: 'kept', did: GROUP, rkey: 'r' }
 		});
+		// Nothing there, or nothing that is a valid event, as another app sharing the calendar may write.
 		mocks.readMembersOnlyEventAsGroup.mockResolvedValue(null);
 		await expect(editEvent(request())).rejects.toMatchObject({ status: 404 });
-	});
-
-	it('opens nothing to edit that is not a valid event, as another app sharing the calendar may write', async () => {
-		mocks.groupView.mockResolvedValue(admin({ membersOnly: true }));
-		mocks.getEventRecordFromContrail.mockResolvedValue(null);
-		const value = { $type: 'community.lexicon.calendar.event', name: 'No start or date' };
-		mocks.readMembersOnlyEventAsGroup.mockResolvedValue({
-			uri: 'u',
-			cid: 'c',
-			collection: 'community.lexicon.calendar.event',
-			rkey: 'r',
-			value
-		});
+		stored({ name: 'No start or date' });
 		await expect(editEvent(request())).rejects.toMatchObject({ status: 404 });
 	});
 

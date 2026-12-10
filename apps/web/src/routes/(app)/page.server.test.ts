@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockClientGet = vi.hoisted(() => vi.fn(async () => ({ ok: false })));
 vi.mock('#lib/contrail/index.js', () => ({
@@ -21,9 +21,51 @@ vi.mock('#lib/dedupe-by-uri.js', () => ({ dedupeByUri: vi.fn((e: unknown[]) => e
 vi.mock('#lib/private-events/server/caller.js', () => ({ callerSession: vi.fn(async () => null) }));
 vi.mock('#lib/private-events/server/events.js', () => ({ myPrivateEvents: vi.fn() }));
 // Groups: off unless a test turns them on.
-vi.mock('#lib/groups/server/enabled.js', () => ({ groupsEnabled: vi.fn(() => false) }));
+vi.mock('#lib/groups/server/enabled.js', async (importActual) => ({
+	...(await importActual<typeof import('#lib/groups/server/enabled.js')>()),
+	groupsEnabled: vi.fn(() => false)
+}));
+// A group's host and its members' servers, for the one test that reads them: the fake calendar
+// (#lib/groups/server/__fixtures__/group-calendar.ts), answering through `network.fetch`.
+const network = vi.hoisted(() => ({
+	fetch: (async () => new Response(null, { status: 599 })) as typeof fetch
+}));
+vi.mock('#lib/atproto/network.js', () => ({
+	atprotoNetwork: () => ({
+		fetch: (input: RequestInfo | URL, init?: RequestInit) => network.fetch(input, init),
+		isolated: false,
+		assertUrl: () => {}
+	})
+}));
+vi.mock('@svelte-atproto/oauth/network', async (importActual) => {
+	const { didDocument, GROUP, HOST, MEMBER_PDS } =
+		await import('#lib/groups/server/__fixtures__/group-calendar.js');
+	return {
+		...(await importActual<typeof import('@svelte-atproto/oauth/network')>()),
+		createDidDocumentResolver: () => ({ resolve: async (did: string) => didDocument(did) }),
+		createHandleResolver: () => ({ resolve: async () => null }),
+		createActorResolver: () => ({
+			resolve: async (did: string) => ({
+				did,
+				handle: 'handle.invalid',
+				pds: did === GROUP ? HOST : MEMBER_PDS
+			})
+		})
+	};
+});
+vi.mock('#lib/groups/server/known-group.js', () => ({ groupHostName: async () => 'Knitters' }));
 
-import { waitUntil } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
+import {
+	ANSWER_CID,
+	CALENDAR,
+	event as calendarEvent,
+	fakeCalendar,
+	GROUP,
+	READY_POLICY
+} from '#lib/groups/server/__fixtures__/group-calendar.js';
+import { memoryKV } from '#lib/groups/server/__fixtures__/kv.js';
+import { forgetGroups } from '#lib/groups/server/groups.js';
 import { load } from './+page.server';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
@@ -267,22 +309,21 @@ describe('the members-only events of their groups in Your events', () => {
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
 	});
 
-	it('reads none with groups off, and their private events all the same', async () => {
-		vi.mocked(groupsEnabled).mockReturnValue(false);
-		const data = (await load(as(BOB).event)) as unknown as LoadResult;
-		expect(await data.privateEvents).toEqual({ events: [], incomplete: false });
-		expect(myPrivateEvents).toHaveBeenCalledWith(
-			expect.objectContaining({ did: BOB }),
-			expect.objectContaining({ groups: false })
-		);
-	});
-
-	it('reads none without their grant to act for them in groups', async () => {
+	it.each([
+		[
+			'with groups off, and their private events all the same',
+			false,
+			GUEST_SCOPE,
+			{ events: [], incomplete: false }
+		],
+		['without their grant to act for them in groups', true, 'atproto', null]
+	])('reads none %s', async (_, on, scope, shown) => {
+		vi.mocked(groupsEnabled).mockReturnValue(on);
 		const { event } = as(BOB);
-		vi.mocked(callerSession).mockResolvedValue({ did: BOB, scope: 'atproto' } as never);
+		vi.mocked(callerSession).mockResolvedValue({ did: BOB, scope } as never);
 		const data = (await load(event)) as unknown as LoadResult;
-		expect(myPrivateEvents).not.toHaveBeenCalled();
-		expect(data.privateEvents).toBeNull();
+		expect(data.privateEvents && (await data.privateEvents)).toEqual(shown);
+		expect(vi.mocked(myPrivateEvents).mock.calls.every(([, wanted]) => !wanted?.groups)).toBe(true);
 	});
 
 	it("never shows one in another person's home page, a signed-out one, or the shared list and its cache", async () => {
@@ -306,5 +347,92 @@ describe('the members-only events of their groups in Your events', () => {
 		);
 		const cached = await Promise.all(vi.mocked(cachedRead).mock.results.map((r) => r.value));
 		expect(JSON.stringify(cached)).not.toContain('Members supper');
+	});
+});
+
+// The home page, its private events and a group's calendar read for real, against the fake group
+// host: only the clock and the requests are the test's. The clock moves only when the test moves it,
+// and each event read waits until the test lets it finish, so no runner is too slow for it.
+describe('a busy group calendar in Your events', () => {
+	const MEMBER = 'did:plc:member';
+	const BUSY = 40;
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.mocked(myPrivateEvents).mockReset();
+	});
+
+	it("shows the page within its wait, and starts no more of the group's reads once its share is spent", async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		const actual = await vi.importActual<typeof import('#lib/private-events/server/events.js')>(
+			'#lib/private-events/server/events.js'
+		);
+		vi.mocked(myPrivateEvents).mockImplementation(actual.myPrivateEvents);
+		vi.mocked(groupsEnabled).mockReturnValue(true);
+		Object.assign(env, { OAUTH_STATES: memoryKV(), GROUP_HOST_URL: 'https://host.example' });
+		forgetGroups();
+		const calendar = fakeCalendar();
+		calendar.state.policy = READY_POLICY;
+		calendar.state.readers.add(MEMBER);
+		// They answered more of the group's events than its reads can get through in the wait.
+		for (let i = 0; i < BUSY; i++) {
+			calendar.state.events.set(`3lbusy${i}`, calendarEvent(`Busy ${i}`));
+			calendar.state.rsvps.set(`${MEMBER}/3lbusy${i}`, {
+				$type: 'community.lexicon.calendar.rsvp',
+				status: 'community.lexicon.calendar.rsvp#going',
+				subject: {
+					uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/3lbusy${i}`,
+					cid: ANSWER_CID
+				}
+			});
+		}
+		let inFlight = 0;
+		let most = 0;
+		let started = 0;
+		const held: (() => void)[] = [];
+		network.fetch = async (input, init) => {
+			if (decodeURIComponent(String(input)).match(/getRecord.*rkey=3lbusy/)) {
+				started++;
+				most = Math.max(most, ++inFlight);
+				await new Promise<void>((resolve) => held.push(resolve));
+				inFlight--;
+			}
+			return calendar.fetch(input, init);
+		};
+		// Their PDS lists the group's calendar among the calendar spaces they wrote in.
+		const pds = calendar.personHandle(MEMBER);
+		vi.mocked(callerSession).mockResolvedValue({
+			did: MEMBER,
+			scope: GUEST_SCOPE,
+			handle: async (pathname: string, init: RequestInit) =>
+				pathname.includes('listSpaces')
+					? Response.json({ spaces: [{ space: CALENDAR }] })
+					: pds(pathname, init)
+		} as never);
+		/** Lets the work under way run, with the clock still, until `done`. */
+		const settle = async (done: () => boolean) => {
+			for (let turn = 0; turn < 10_000 && !done(); turn++) {
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			expect(done()).toBe(true);
+		};
+
+		const data = (await load({
+			locals: { did: MEMBER, session: {} },
+			setHeaders: vi.fn()
+		} as never)) as unknown as LoadResult;
+		let shown: unknown;
+		void data.privateEvents?.then((found) => (shown = found));
+		// The group's first reads start, and hang.
+		await settle(() => held.length >= 4);
+		// The page's wait passes: the group, not read in time, is left out alone.
+		await vi.advanceTimersByTimeAsync(4000);
+		await settle(() => shown !== undefined);
+		expect(shown).toEqual({ events: [], incomplete: false });
+		// Its read, kept going past the wait, finishes what it started and starts nothing more.
+		held.splice(0).forEach((finish) => finish());
+		await Promise.all(vi.mocked(waitUntil).mock.calls.map(([kept]) => kept));
+		expect(most).toBe(4);
+		expect(started).toBe(4);
 	});
 });

@@ -56,6 +56,15 @@ const TURNS_ON = [
 	'atproto',
 	MEMBERS_ONLY_SCOPES[0].replace('authority=self', `authority=${GROUP}`)
 ];
+/** Alice's approval of a link, back from the host: by default one that may post. */
+const approved = (more: { scope?: string[]; state?: object } = {}) =>
+	mocks.delegated.finish.mockResolvedValue({
+		ok: true,
+		owner: ALICE,
+		account: GROUP,
+		scope: POSTS,
+		...more
+	});
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -122,13 +131,7 @@ describe('startGroupLink', () => {
 
 describe('finishGroupLink', () => {
 	it('links the group, and says where the link was started to go', async () => {
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS,
-			state: { then: 'post' }
-		});
+		approved({ state: { then: 'post' } });
 		const query = params();
 		expect(await finishGroupLink(query)).toEqual({
 			ok: true,
@@ -138,23 +141,12 @@ describe('finishGroupLink', () => {
 		});
 		expect(mocks.delegated.finish).toHaveBeenCalledExactlyOnceWith(query);
 
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS
-		});
+		approved();
 		expect(await finishGroupLink(params())).toEqual({ ok: true, groupDid: GROUP, canPost: true });
 	});
 
 	it('says one that may only turn members-only events on cannot post yet', async () => {
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: TURNS_ON,
-			state: { then: 'post' }
-		});
+		approved({ scope: TURNS_ON, state: { then: 'post' } });
 		expect(await finishGroupLink(params())).toEqual({
 			ok: true,
 			groupDid: GROUP,
@@ -164,23 +156,12 @@ describe('finishGroupLink', () => {
 	});
 
 	it('takes no destination it does not know from the stored state', async () => {
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS,
-			state: { then: 'https://evil.example' }
-		});
+		approved({ state: { then: 'https://evil.example' } });
 		expect(await finishGroupLink(params())).not.toHaveProperty('then');
 	});
 
 	it('clears the note of an earlier drop for the role, for that person and group only, and forgets the list of groups at the host', async () => {
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS
-		});
+		approved();
 		await finishGroupLink(params());
 		expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		expect(mocks.forgetHeldAtGroupHost).toHaveBeenCalledTimes(1);
@@ -190,12 +171,7 @@ describe('finishGroupLink', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		mocks.clearRoleDropNote.mockRejectedValue(new Error('KV unavailable'));
 		mocks.forgetHeldAtGroupHost.mockRejectedValue(new Error('KV unavailable'));
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS
-		});
+		approved();
 		expect(await finishGroupLink(params())).toMatchObject({ ok: true, canPost: true });
 	});
 
@@ -372,12 +348,7 @@ describe("a person's links", () => {
 			90 * 86_400
 		);
 
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: POSTS
-		});
+		approved();
 		await finishGroupLink(params());
 		expect(await postRefused(GROUP, ALICE)).toBe(false);
 

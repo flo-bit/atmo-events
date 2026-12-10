@@ -51,28 +51,21 @@ describe('the group editor adapter', () => {
 		expect(refused).not.toHaveBeenCalled();
 	});
 
-	it("sends a public event's write for the group, with no placement", async () => {
+	it("sends a public event's write for the group, with no placement, its listing left to the editor", async () => {
 		mocks.putGroupEvent.mockResolvedValue({ uri: 'at://u', cid: 'c' });
-		const adapter = createGroupAdapter(GROUP, viewer);
-		await adapter.putRecord({
-			collection: 'community.lexicon.calendar.event',
-			rkey: 'r',
-			record: { name: 'Meet' }
-		});
-		expect(mocks.putGroupEvent).toHaveBeenCalledWith({
-			groupDid: GROUP,
-			rkey: 'r',
-			record: { name: 'Meet' }
-		});
-	});
-
-	it('leaves the listing of a public event to the editor', async () => {
-		mocks.putGroupEvent.mockResolvedValue({ uri: 'at://u', cid: 'c' });
-		const adapter = createGroupAdapter(GROUP, viewer, undefined, 'everyone');
-		expect(adapter.features).toEqual({ delete: true, recurring: false });
-		const record = { name: 'Meet', preferences: { showInDiscovery: false } };
-		await adapter.putRecord({ collection: 'community.lexicon.calendar.event', rkey: 'r', record });
-		expect(mocks.putGroupEvent).toHaveBeenCalledWith({ groupDid: GROUP, rkey: 'r', record });
+		for (const adapter of [
+			createGroupAdapter(GROUP, viewer),
+			createGroupAdapter(GROUP, viewer, undefined, 'everyone')
+		]) {
+			expect(adapter.features).toEqual({ delete: true, recurring: false });
+			const record = { name: 'Meet', preferences: { showInDiscovery: false } };
+			await adapter.putRecord({
+				collection: 'community.lexicon.calendar.event',
+				rkey: 'r',
+				record
+			});
+			expect(mocks.putGroupEvent).toHaveBeenLastCalledWith({ groupDid: GROUP, rkey: 'r', record });
+		}
 	});
 
 	it('writes a members-only event to where it is, with no image, listing or index', async () => {

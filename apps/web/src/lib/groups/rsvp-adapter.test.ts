@@ -50,12 +50,9 @@ describe("a member's RSVP to a members-only event", () => {
 		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
 		await adapter.deleteRecord({ collection: RSVP, rkey: 'other' });
 		await adapter.notifyUpdate?.(EVENT_URI);
-		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith({
-			groupDid: GROUP,
-			rkey: RKEY,
-			status: 'going',
-			cid: 'c'
-		});
+		// What it sends is checked where the page's RSVP button sends it
+		// (members-only-event.browser.spec.ts).
+		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledOnce();
 		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({ groupDid: GROUP, rkey: RKEY });
 		expect(saved.uri).toBe(
 			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/${RKEY}`
@@ -68,24 +65,14 @@ describe("a member's RSVP to a members-only event", () => {
 
 	it('writes nothing else, and reloads the page on a refusal', async () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
-		await expect(
-			adapter.putRecord({
-				collection: 'community.lexicon.calendar.event',
-				rkey: RKEY,
-				record: going
-			})
-		).rejects.toThrow();
-		await expect(
-			adapter.deleteRecord({ collection: 'community.lexicon.calendar.event', rkey: RKEY })
-		).rejects.toThrow();
+		const collection = 'community.lexicon.calendar.event';
+		await expect(adapter.putRecord({ collection, rkey: RKEY, record: going })).rejects.toThrow();
+		await expect(adapter.deleteRecord({ collection, rkey: RKEY })).rejects.toThrow();
 		expect(mocks.rsvpToMembersOnlyEvent).not.toHaveBeenCalled();
 		expect(mocks.cancelMembersOnlyRsvp).not.toHaveBeenCalled();
 		mocks.rsvpToMembersOnlyEvent.mockImplementationOnce(async () => error(409, 'changed'));
-		await expect(
-			adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going })
-		).rejects.toMatchObject({
-			status: 409
-		});
+		const refused = adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going });
+		await expect(refused).rejects.toMatchObject({ status: 409 });
 		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
 	});
 

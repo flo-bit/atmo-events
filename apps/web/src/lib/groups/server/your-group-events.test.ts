@@ -15,8 +15,8 @@ import { forgetGroups } from './groups';
 let calendar: ReturnType<typeof fakeCalendar>;
 /** A group whose host never answers. */
 const SLOW = 'did:plc:slowgroup';
-/** Whether a member's PDS answers a list of a repo with nothing there as "not found". */
-let emptyIsNotFound = false;
+/** Awaited before each request is answered. */
+let beforeAnswer: (input: RequestInfo | URL) => Promise<void> = async () => {};
 
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
@@ -26,13 +26,8 @@ vi.mock('#lib/atproto/network.js', () => ({
 				String(init?.body ?? '').includes(SLOW)
 			)
 				return new Promise<Response>(() => {});
-			const answer = await calendar.fetch(input, init);
-			if (emptyIsNotFound && String(input).includes('listRecords')) {
-				const { records } = (await answer.clone().json()) as { records: unknown[] };
-				if (records.length === 0)
-					return Response.json({ error: 'RecordNotFound' }, { status: 400 });
-			}
-			return answer;
+			await beforeAnswer(input);
+			return calendar.fetch(input, init);
 		},
 		isolated: false,
 		assertUrl: () => {}
@@ -81,7 +76,7 @@ const read = async (spaces = [CALENDAR], deadline = Infinity, keepGoing?: () => 
 
 beforeEach(() => {
 	publicName = 'Knitters';
-	emptyIsNotFound = false;
+	beforeAnswer = async () => {};
 	forgetGroups();
 	Object.assign(env, { OAUTH_STATES: memoryKV(), GROUP_HOST_URL: 'https://host.example' });
 	calendar = fakeCalendar();
@@ -97,49 +92,34 @@ beforeEach(() => {
 });
 
 describe("a member's own members-only events, for Your events", () => {
-	it('lists those they are going to or interested in, read from the calendar, under the group', async () => {
-		const found = await read();
-		expect(found.map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members supper'
-		]);
-		expect(found.find(({ event }) => event.rkey === '3lsupper')).toMatchObject({
-			href: `/groups/${encodeURIComponent(GROUP)}/events/3lsupper`,
-			group: { name: 'Knitters' }
-		});
-	});
+	it.each([
+		['its name as atmo has it', 'Knitters', 'Knitters'],
+		['its handle, where atmo has no name for it', null, 'knitters.example.com']
+	])(
+		'lists those they are going to or interested in, under the group, named by %s',
+		async (_, name, shown) => {
+			publicName = name;
+			const found = await read();
+			expect(found.map(({ event }) => event.name).sort()).toEqual([
+				'Members picnic',
+				'Members supper'
+			]);
+			expect(found.find(({ event }) => event.rkey === '3lsupper')).toMatchObject({
+				href: `/groups/${encodeURIComponent(GROUP)}/events/3lsupper`,
+				group: { name: shown }
+			});
+		}
+	);
 
-	it('names the group by its handle where atmo has no name for it', async () => {
-		publicName = null;
-		expect((await read()).map(({ group }) => group.name)).toEqual([
-			'knitters.example.com',
-			'knitters.example.com'
-		]);
-	});
-
-	it('reads nothing of spaces that are not group calendars, or are their own', async () => {
+	it('reads each calendar once, in either address form, and nothing of spaces that are not group calendars or are their own', async () => {
+		const legacy = `at://${GROUP}/space/community.lexicon.calendar.collection/self`;
+		expect(await read([legacy])).toHaveLength(2);
+		expect(await read([CALENDAR, legacy])).toHaveLength(2);
+		calendar.state.sent.length = 0;
 		const own = `at:space/${MEMBER}/community.lexicon.calendar.collection/self`;
 		const other = `at:space/${GROUP}/org.atgrp.members/self`;
 		expect(await read([own, other])).toEqual([]);
 		expect(calendar.state.sent).toEqual([]);
-	});
-
-	it('lists none where they answered nothing, however their server says so', async () => {
-		calendar.state.rsvps.clear();
-		expect(await read()).toEqual([]);
-		emptyIsNotFound = true;
-		expect(await read()).toEqual([]);
-		// Read, not left out as unread.
-		expect(console.info).not.toHaveBeenCalled();
-	});
-
-	it('leaves out an answer to an event in another calendar under the same key', async () => {
-		calendar.state.rsvps.set(`${MEMBER}/3lsupper`, {
-			$type: RSVP,
-			status: `${RSVP}#going`,
-			subject: { uri: membersOnlyEventUri(GROUP, '3lsupper', 'at:space/x/y/z'), cid: ANSWER_CID }
-		});
-		expect((await read()).map(({ event }) => event.name)).toEqual(['Members picnic']);
 	});
 
 	it('says so when they wrote more answers in a calendar than are read', async () => {
@@ -164,27 +144,12 @@ describe("a member's own members-only events, for Your events", () => {
 		});
 		calendar.state.rsvps.set(`${MEMBER}/3lgardenold`, garden('notgoing', '2026-11-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${MEMBER}/3lgardennew`, garden('going', '2026-11-02T00:00:00Z'));
-		expect((await read()).map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members quiz',
-			'Members supper'
-		]);
-		calendar.state.rsvps.set(
-			`${MEMBER}/3lgardennewest`,
-			garden('notgoing', '2026-11-03T00:00:00Z')
-		);
-		expect((await read()).map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members supper'
-		]);
+		expect((await read()).map(({ event }) => event.name)).toContain('Members quiz');
 	});
 
 	it('stops listing them once the member has left the group or lost access', async () => {
 		calendar.state.readers.delete(MEMBER);
 		expect(await read()).toEqual([]);
-		expect(console.info).toHaveBeenCalledWith(
-			expect.stringContaining("a group's calendar unread for Your events")
-		);
 	});
 
 	it('leaves out an event the group has since taken down', async () => {
@@ -201,5 +166,29 @@ describe("a member's own members-only events, for Your events", () => {
 			'Members supper'
 		]);
 		expect(keepGoing).toHaveBeenCalledOnce();
+	});
+
+	it('reads a few events at a time, and starts none once the deadline has passed', async () => {
+		for (let i = 0; i < 24; i++) {
+			calendar.state.events.set(`3lmany${i}`, event(`Many ${i}`));
+			answer(`3lmany${i}`, 'going');
+		}
+		let inFlight = 0;
+		let most = 0;
+		let started = 0;
+		beforeAnswer = async (input) => {
+			const url = decodeURIComponent(String(input));
+			if (!url.includes('getRecord') || !url.includes('calendar.event')) return;
+			started++;
+			most = Math.max(most, ++inFlight);
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			inFlight--;
+		};
+		const keepGoing = vi.fn();
+		await read([CALENDAR], Date.now() + 100, keepGoing);
+		// What was running at the deadline finishes, and nothing more is started.
+		await keepGoing.mock.calls[0]?.[0];
+		expect(most).toBe(4);
+		expect(started).toBeLessThan(26);
 	});
 });

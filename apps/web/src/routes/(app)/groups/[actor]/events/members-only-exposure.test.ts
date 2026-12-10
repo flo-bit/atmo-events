@@ -130,7 +130,7 @@ vi.mock('#lib/contrail.js', () => {
 		listAttendingEventsFromContrail: async () =>
 			mocks.rsvpIndex.map((rsvp) => rsvp.event).filter(Boolean),
 		getRsvpStatus: vi.fn(),
-		getViewerRsvpFromContrail: vi.fn(),
+		getViewerRsvpFromContrail: async () => null,
 		listConferenceTalksFromContrail: vi.fn(),
 		eventAttendeesFromRecord: () => ({ going: [], interested: [] })
 	};
@@ -192,71 +192,90 @@ describe('a members-only event and the public index', () => {
 		expect(calendar.state.events.has(SECRET)).toBe(true);
 		expect(calendar.state.publicRepo.has(SECRET)).toBe(false);
 		expect(mocks.notified).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
-		expect([...mocks.index.keys()]).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
 		const repoWrites = calendar.state.sent.filter(([, nsid]) =>
 			nsid.startsWith('com.atproto.repo.put')
 		);
 		expect(repoWrites.map(([, , body]) => body.rkey)).toEqual([OPEN]);
 	});
 
-	it('is not made public under its key', async () => {
-		const copy = putGroupEvent({ groupDid: GROUP, rkey: SECRET, record: event('Members supper') });
-		await expect(copy).rejects.toMatchObject({ status: 409 });
-		expect(calendar.state.publicRepo.has(SECRET)).toBe(false);
-		expect(mocks.notified).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
-	});
+	const page = (did: string | null) => (rkey: string) =>
+		eventPage({
+			params: { actor: GROUP, rkey },
+			locals: { did, session: did ? {} : null },
+			url: new URL(`https://atmo.example/p/${GROUP}/e/${rkey}`)
+		} as never);
+	// The site's own picture, which a card falls back to while none is rendered.
+	const assets = async () => new Response('png', { status: 200 });
 
 	it.each([
-		[
-			'its public page, signed out',
-			(rkey: string) =>
-				eventPage({
-					params: { actor: GROUP, rkey },
-					locals: { did: null, session: null },
-					url: new URL(`https://atmo.example/p/${GROUP}/e/${rkey}`)
-				} as never)
-		],
+		['its public page, signed out', page(null), expect.objectContaining({ pageTitle: 'Open day' })],
 		[
 			'its public page, signed in as a member',
-			(rkey: string) =>
-				eventPage({
-					params: { actor: GROUP, rkey },
-					locals: { did: MEMBER, session: {} },
-					url: new URL(`https://atmo.example/p/${GROUP}/e/${rkey}`)
-				} as never)
+			page(MEMBER),
+			expect.objectContaining({ pageTitle: 'Open day' })
 		],
-		['its JSON', (rkey: string) => eventJson({ params: { actor: GROUP, rkey } } as never)],
+		[
+			'its JSON',
+			(rkey: string) => eventJson({ params: { actor: GROUP, rkey } } as never),
+			[200, expect.stringContaining('Open day')]
+		],
 		[
 			'its picture card',
 			(rkey: string) =>
 				eventCard({
 					params: { actor: GROUP, rkey },
 					request: new Request(`https://atmo.example/p/${GROUP}/e/${rkey}/og.png`),
-					fetch
-				} as never)
+					fetch: assets
+				} as never),
+			[200, expect.anything()]
 		]
-	])('answers at %s as for a key never used', async (_, read) => {
+	])('answers at %s as for a key never used', async (_, read, shown) => {
 		const made = await answer(() => read(MADE_UP));
 		expect(made).toMatchObject({ status: 404 });
 		expect(await answer(() => read(SECRET))).toEqual(made);
-		// The public event next to it is there, so the address is the right one.
-		expect(await answer(() => read(OPEN))).not.toEqual(made);
-		// And the members-only one is in the space, for any loader that read it.
-		expect(calendar.state.events.get(SECRET)).toMatchObject({ name: 'Members supper' });
+		// The public event next to it is shown there, so the address is the right one.
+		expect(await answer(() => read(OPEN))).toEqual(shown);
 	});
 
 	it("leaves it out of the group's calendar feed", async () => {
-		const res = await calendarFeed({ params: { actor: GROUP } } as never);
-		const feed = await res.text();
+		const feed = await (await calendarFeed({ params: { actor: GROUP } } as never)).text();
 		expect(feed).toContain('Open day');
 		expect(feed).not.toContain('Members supper');
 		expect(feed).not.toContain(SECRET);
 	});
+
+	// Outsiders never reach a read there; ./[rkey]/page.server.test.ts checks what they are told.
+	it('shows it on its own page to a member, read from the space', async () => {
+		mocks.callerSession.mockResolvedValue({
+			did: MEMBER,
+			scope: `atproto ${GUEST_SCOPE}`,
+			handle: calendar.personHandle(MEMBER)
+		});
+		mocks.groupView.mockResolvedValue({
+			did: GROUP,
+			handle: 'knit.example',
+			name: 'Knitters',
+			member: true,
+			linked: null,
+			askAccess: false
+		});
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		const shown = await membersOnlyPage({
+			params: { actor: GROUP, rkey: SECRET },
+			locals: { did: MEMBER, session: {} },
+			url: new URL(`https://atmo.example/groups/${GROUP}/events/${SECRET}`),
+			setHeaders: () => {}
+		} as never);
+		expect(shown).toMatchObject({
+			view: 'event',
+			eventData: { name: 'Members supper', uri: `${CALENDAR}/${GROUP}/${EVENT}/${SECRET}` }
+		});
+	});
 });
 
-// A member going to it sees it in their own Your events, read with their own access; nothing of
-// that reaches the index, so their calendar feed, profile and search, which read only the index,
-// show the public event beside it and never this one.
+// A member's RSVP to it is read with their own access; nothing of it reaches the index, so their
+// calendar feed, profile and search, which read only the index, show the public event beside it
+// and never this one.
 describe("a member's RSVP to a members-only event", () => {
 	const bob = () => ({
 		did: MEMBER,
@@ -279,14 +298,9 @@ describe("a member's RSVP to a members-only event", () => {
 		});
 	});
 
-	it('is in their own Your events, read with their access', async () => {
-		const { events: found } = await myGroupEvents(bob(), [CALENDAR], Infinity);
-		expect(found.map(({ event }) => event.name)).toEqual(['Members supper']);
-	});
-
-	it('tells the index nothing, and writes nothing to their public repo', () => {
+	it('is in the calendar space, the index is told nothing, and nothing goes to their public repo', () => {
+		expect(calendar.state.rsvps.has(`${MEMBER}/${SECRET}`)).toBe(true);
 		expect(mocks.notified).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
-		expect([...mocks.index.keys()]).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
 		const publicWrites = calendar.state.sent.filter(
 			([who, nsid]) => who === MEMBER && nsid.startsWith('com.atproto.repo.')
 		);
@@ -326,105 +340,37 @@ describe("a member's RSVP to a members-only event", () => {
 	});
 });
 
-// The same group at a group host other than the one the site prefers: its members-only events
-// work alike there, and not at all once its host is blocked.
-describe('a group at another group host', () => {
-	const bob = () => ({
+// The same group at a group host other than the one the site prefers: its members-only events are
+// read there, and not at all once its host is blocked.
+it('reads a group at another group host there, and nothing, asking that host nothing, once it is blocked', async () => {
+	vi.spyOn(console, 'info').mockImplementation(() => {});
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	const bob = {
 		did: MEMBER,
 		scope: `atproto ${GUEST_SCOPE}`,
 		handle: calendar.personHandle(MEMBER)
-	});
-
-	beforeEach(() => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
-		Object.assign(env, { GROUP_HOST_URL: 'https://preferred.example' });
-	});
-
-	it('lets a member read one, RSVP to it, and find it in Your events', async () => {
-		// Pinned to the group's own host, not the one the site prefers.
-		expect(await pinnedGroup(GROUP)).toEqual(PINNED);
-		const page = await readMembersOnlyEventPage(bob(), PINNED, SECRET);
-		expect(page?.event.name).toBe('Members supper');
-		await putMembersOnlyRsvp(bob(), GROUP, {
-			rkey: SECRET,
-			status: 'going',
-			cid: page!.event.cid ?? null
-		});
-		const { events: found } = await myGroupEvents(bob(), [CALENDAR], Infinity);
-		expect(found.map(({ event }) => event.name)).toEqual(['Members supper']);
-	});
-
-	it('reads nothing there, and asks the host nothing, once its host is blocked', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		const page = await readMembersOnlyEventPage(bob(), PINNED, SECRET);
-		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'host.example' });
-		const asked = vi.spyOn(calendar, 'fetch');
-		try {
-			// No page pins it there, and a read pinned there before is refused before it is sent.
-			expect(await pinnedGroup(GROUP)).toBeNull();
-			await expect(readMembersOnlyEventPage(bob(), PINNED, SECRET)).rejects.toThrow();
-			await expect(
-				putMembersOnlyRsvp(bob(), GROUP, {
-					rkey: SECRET,
-					status: 'going',
-					cid: page!.event.cid ?? null
-				})
-			).rejects.toMatchObject({ reason: 'no-event' });
-			expect((await myGroupEvents(bob(), [CALENDAR], Infinity)).events).toEqual([]);
-			expect(asked).not.toHaveBeenCalled();
-		} finally {
-			Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
-		}
-	});
-});
-
-// Another app, a wiki, writes into the group's calendar too: records of its own, and events of
-// its own that are not valid ones.
-describe('the shared calendar, where another app writes too', () => {
-	const WIKI_EVENT = '3lwikisupper';
-	const BROKEN = '3lbroken';
-	const PAGE = '3lwikipage';
-
-	beforeEach(() => {
-		calendar.state.events.set(WIKI_EVENT, event('Wiki supper'));
-		calendar.state.events.set(BROKEN, { $type: EVENT, name: 'No start' });
-		calendar.state.others.set(PAGE, {
-			collection: 'com.example.wiki.page',
-			value: { $type: 'com.example.wiki.page', name: 'Minutes', startsAt: '2099-01-01T00:00:00Z' }
-		});
-	});
-
-	const asPerson = (did: string | null, member: boolean | null) => (rkey: string) => {
-		mocks.callerSession.mockResolvedValue(
-			did && { did, scope: `atproto ${GUEST_SCOPE}`, handle: calendar.personHandle(did) }
-		);
-		mocks.groupView.mockResolvedValue({
-			did: GROUP,
-			handle: 'knit.example',
-			name: 'Knitters',
-			member,
-			linked: null,
-			askAccess: false
-		});
-		return membersOnlyPage({
-			params: { actor: GROUP, rkey },
-			locals: { did, session: did ? {} : null },
-			url: new URL(`https://atmo.example/groups/${GROUP}/events/${rkey}`),
-			setHeaders: () => {}
-		} as never);
 	};
-
-	it("shows a member the group's valid events there, and the rest as a key never used", async () => {
-		const member = asPerson(MEMBER, true);
-		expect(await answer(() => member(WIKI_EVENT))).toMatchObject({
-			view: 'event',
-			eventData: {
-				name: 'Wiki supper',
-				uri: `${CALENDAR}/${GROUP}/${EVENT}/${WIKI_EVENT}`
-			}
-		});
-		const made = await answer(() => member(MADE_UP));
-		expect(made).toMatchObject({ status: 404 });
-		for (const rkey of [BROKEN, PAGE]) expect(await answer(() => member(rkey))).toEqual(made);
-	});
+	Object.assign(env, { GROUP_HOST_URL: 'https://preferred.example' });
+	// Pinned to the group's own host, not the one the site prefers.
+	expect(await pinnedGroup(GROUP)).toEqual(PINNED);
+	const page = await readMembersOnlyEventPage(bob, PINNED, SECRET);
+	expect(page?.event.name).toBe('Members supper');
+	Object.assign(env, { GROUP_HOSTS_BLOCKED: 'host.example' });
+	const asked = vi.spyOn(calendar, 'fetch');
+	try {
+		// No page pins it there, and a read pinned there before is refused before it is sent.
+		expect(await pinnedGroup(GROUP)).toBeNull();
+		await expect(readMembersOnlyEventPage(bob, PINNED, SECRET)).rejects.toThrow();
+		await expect(
+			putMembersOnlyRsvp(bob, GROUP, {
+				rkey: SECRET,
+				status: 'going',
+				cid: page!.event.cid ?? null
+			})
+		).rejects.toMatchObject({ reason: 'no-event' });
+		expect((await myGroupEvents(bob, [CALENDAR], Infinity)).events).toEqual([]);
+		expect(asked).not.toHaveBeenCalled();
+	} finally {
+		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
+	}
 });

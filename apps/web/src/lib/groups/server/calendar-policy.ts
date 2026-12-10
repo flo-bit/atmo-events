@@ -6,7 +6,7 @@
 // Writing an event there as the group takes a grant in that space's own policy, since the group
 // host counts a role record's `space:` permissions there only for labels (Policy::writes and
 // label_writes in its rbac.rs), though the spec counts them too.
-import { holdsSpace, type GroupPolicy, type GroupRole } from '@atmo-dev/groups';
+import { holdsSpace, mayRead, type GroupPolicy, type GroupRole } from '@atmo-dev/groups';
 import { ADMIN_ROLE, MEMBER_ROLE } from '@atmo-dev/groups/ids';
 import { CALENDAR_SPACE_TYPE, calendarSkeyOf } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
@@ -23,8 +23,7 @@ const EVENT_WRITE_GRANT = [`space:${CALENDAR_SPACE_TYPE}?collection=${GROUP_EVEN
  *  membership, but the spec gives a group's creator only `admin`, and a person may grant only the
  *  `read` they hold there.
  *
- *  This policy, `write` for `member` and `admin`, waits on Florian's answer to the calendar
- *  question; until then it may be dropped or changed. */
+ *  It is the policy atmo.garden gives the calendar it makes, so either app may make it. */
 export const CALENDAR_POLICY: GroupPolicy = {
 	publicRead: false,
 	unlisted: false,
@@ -102,8 +101,24 @@ export function policyFit(
 	// A role with `write` puts its holders' records there, a member's RSVP among them, in the writer
 	// set, whose records reach every reader: members see each other's RSVPs, as this site's own
 	// policy lets them, so a calendar is used with `write` or without it.
-	const membersRead = policy.grants.some((grant) => readers.includes(grant.role) && grant.read);
+	const membersRead = mayRead(policy, readers);
 	return membersRead && posters.length > 0
 		? { state: 'ready', posters, membersRead }
 		: { state: 'unusable', posters: [], membersRead };
+}
+
+/** `policyFit`, with members counted by the group's default roles when `member` reads nothing
+ *  there: a group may rename or delete `member`, and the role it gives everyone who joins is the one
+ *  its role record marks `default`. `defaultRoles` is asked only then, and none leaves the first
+ *  answer, so setting a calendar up and approving a link again read a policy alike. */
+export async function policyFitByDefaults(
+	groupDid: string,
+	space: string,
+	policy: GroupPolicy | null,
+	defaultRoles: () => Promise<string[]>
+): Promise<PolicyFit> {
+	const fit = policyFit(groupDid, space, policy);
+	if (fit.state !== 'unusable' || fit.membersRead) return fit;
+	const defaults = await defaultRoles();
+	return defaults.length > 0 ? policyFit(groupDid, space, policy, defaults) : fit;
 }

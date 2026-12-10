@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { env } from 'cloudflare:workers';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventExternalImage } from '@atmo-dev/kit/events-data';
 import { buildEventRecord, buildThumbnailMedia } from '@atmo-dev/kit/events/editor';
+import { forgetListedCalendarKinds } from '#lib/groups/server/listed-calendar.js';
 import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
 import { HOST_SCOPE, GUEST_SCOPE } from '../scopes';
 import {
@@ -891,65 +891,50 @@ describe('myPrivateEvents', () => {
 		expect(host.sent[0].query.get('spaceDid')).toBe(HOST);
 	});
 
-	describe("with groups on, a space keyed self, as a group's calendar is", () => {
+	describe('a listed space whose read fails', () => {
+		const POLICY = 'com.atproto.space.policy';
 		const theirs = privateEventSpace(OTHER, 'self');
-		const own = privateEventSpace(GUEST, 'self');
-		const guestListing = (...spaces: string[]) =>
-			caller(GUEST, GUEST_SCOPE, {
-				'com.atproto.space.listSpaces': () =>
-					Response.json({ spaces: [...spaces, SPACE].map((space) => ({ space })) })
-			});
+		const published = (type: string) =>
+			spaceRecord(OTHER, POLICY, { $type: POLICY, policy: { $type: type } });
 
-		beforeEach(() => {
-			Object.assign(env, { GROUP_HOST_URL: 'https://groups.example' });
-		});
-		afterEach(() => {
-			Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-		});
+		beforeEach(() => forgetListedCalendarKinds());
 
+		// Whatever its address, only the policy its authority publishes in it says it is a group's
+		// calendar, which holds no private event; a private event keyed `self` is still missed.
 		it.each([
-			['on', 'leaves the list complete', false],
-			['off', 'says the list is incomplete', true]
-		])("with groups %s, %s when someone else's could not be read", async (groups, _, expected) => {
-			if (groups === 'off') Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-			reader.get.mockImplementation(async ({ space }: Read) => {
-				if (space === theirs) throw new Error('503');
-				return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
+			["a group's calendar, by its published policy", false, published('org.atgrp.policy')],
+			['a private event keyed self', true, published('com.atproto.memberspace.policy')],
+			['one with no published policy', true, null],
+			['one whose policy could not be read', true, new Error('503')]
+		])('%s: incomplete %s', async (_, incomplete, policy) => {
+			reader.get.mockImplementation(async ({ space, collection }: Read) => {
+				if (space !== theirs) return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
+				if (collection !== POLICY || policy instanceof Error) throw new Error('503');
+				return policy;
 			});
-			const { events, incomplete } = await myPrivateEvents(guestListing(theirs));
-			expect(events.map((e) => e.event.rkey)).toEqual([RKEY]);
-			expect(incomplete).toBe(expected);
+			const guest = caller(GUEST, GUEST_SCOPE, {
+				'com.atproto.space.listSpaces': () =>
+					Response.json({ spaces: [{ space: theirs }, { space: SPACE }] })
+			});
+			const found = await myPrivateEvents(guest);
+			expect(found.events.map((e) => e.event.rkey)).toEqual([RKEY]);
+			expect(found.incomplete).toBe(incomplete);
+			expect(reader.get).toHaveBeenCalledWith(
+				expect.objectContaining({ space: theirs, collection: EVENT_COLLECTION })
+			);
 		});
 
-		it("says the list is incomplete when the person's own could not be read", async () => {
-			reader.get.mockImplementation(async ({ space }: Read) => {
-				if (space === own) throw new Error('503');
-				return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
+		it('asks for a policy only when a read fails', async () => {
+			reader.get.mockResolvedValue(spaceRecord(HOST, EVENT_COLLECTION, RECORD));
+			const guest = caller(GUEST, GUEST_SCOPE, {
+				'com.atproto.space.listSpaces': () =>
+					Response.json({ spaces: [{ space: theirs }, { space: SPACE }] })
 			});
-			const { incomplete } = await myPrivateEvents(guestListing(own));
-			expect(incomplete).toBe(true);
-		});
-
-		it("says the list is incomplete when someone else's space keyed otherwise could not be read", async () => {
-			const down = privateEventSpace(OTHER, '3laaaaaaaaaaa');
-			reader.get.mockImplementation(async ({ space }: Read) => {
-				if (space === down) throw new Error('503');
-				return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
-			});
-			const { incomplete } = await myPrivateEvents(guestListing(down));
-			expect(incomplete).toBe(true);
-		});
-
-		it('is read in the at:space form too, and leaves the list complete when it could not be', async () => {
-			const group = `at:space/${OTHER}/community.lexicon.calendar.collection/self`;
-			reader.get.mockImplementation(async ({ space }: Read) => {
-				if (space !== SPACE) throw new Error('503');
-				return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
-			});
-			const { events, incomplete } = await myPrivateEvents(guestListing(group));
-			expect(events.map((e) => e.event.rkey)).toEqual([RKEY]);
-			expect(incomplete).toBe(false);
-			expect(reader.get).toHaveBeenCalledTimes(2);
+			await myPrivateEvents(guest);
+			expect(reader.get.mock.calls.map(([read]) => read.collection)).toEqual([
+				EVENT_COLLECTION,
+				EVENT_COLLECTION
+			]);
 		});
 	});
 

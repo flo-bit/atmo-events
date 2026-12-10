@@ -61,6 +61,12 @@ import {
 const GROUP = 'did:plc:group';
 const ALICE = 'did:plc:alice';
 
+/** A write refused for the person's role, in the page's words. */
+const ROLE_REFUSAL = {
+	status: 403,
+	body: { message: 'Your role in this group no longer allows that.' }
+};
+
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.getRequestEvent.mockReturnValue({ locals: { did: ALICE } });
@@ -101,25 +107,18 @@ describe('group writes', () => {
 		expect(mocks.notifyIndex).toHaveBeenCalledWith(uri);
 	});
 
-	it("check the group's calendar space for the key first, as the group", async () => {
-		await putGroupEvent({ groupDid: GROUP, rkey: 'r', record: { name: 'Meet' } });
+	it("refuse a public save under a members-only event's key, checked as the group, writing nothing", async () => {
+		mocks.refuseMembersOnlyKey.mockRejectedValue(new GroupEventRefused('members-only'));
+		await expect(
+			putGroupEvent({ groupDid: GROUP, rkey: 'r', record: { name: 'Meet' } })
+		).rejects.toMatchObject({ status: 409 });
 		expect(mocks.refuseMembersOnlyKey).toHaveBeenCalledWith(
 			{ did: GROUP, handle: mocks.handle },
 			'r'
 		);
+		expect(mocks.handle).not.toHaveBeenCalled();
+		expect(mocks.notifyIndex).not.toHaveBeenCalled();
 	});
-
-	it.each([['members-only', 'a members-only event stays members-only']] as const)(
-		'refuse a public save the calendar space refuses (%s), writing nothing',
-		async (reason, words) => {
-			mocks.refuseMembersOnlyKey.mockRejectedValue(new GroupEventRefused(reason));
-			await expect(
-				putGroupEvent({ groupDid: GROUP, rkey: 'r', record: { name: 'Meet' } })
-			).rejects.toMatchObject({ status: 409, body: { message: expect.stringContaining(words) } });
-			expect(mocks.handle).not.toHaveBeenCalled();
-			expect(mocks.notifyIndex).not.toHaveBeenCalled();
-		}
-	);
 
 	it('delete an event from the group repo and tell the index', async () => {
 		await deleteGroupEvent({ groupDid: GROUP, rkey: 'r' });
@@ -167,10 +166,7 @@ describe('group writes', () => {
 				() => deleteGroupEvent({ groupDid: GROUP, rkey: 'r' }),
 				() => uploadGroupBlob({ groupDid: GROUP, bytes: [1], mimeType: 'image/png' })
 			]) {
-				await expect(write()).rejects.toMatchObject({
-					status: 403,
-					body: { message: 'Your role in this group no longer allows that.' }
-				});
+				await expect(write()).rejects.toMatchObject(ROLE_REFUSAL);
 			}
 			expect(mocks.notifyIndex).not.toHaveBeenCalled();
 			if (kept) {
@@ -193,10 +189,7 @@ describe('group writes', () => {
 		);
 		await expect(
 			putGroupEvent({ groupDid: GROUP, rkey: 'r', record: {}, placement: 'members' })
-		).rejects.toMatchObject({
-			status: 403,
-			body: { message: 'Your role in this group no longer allows that.' }
-		});
+		).rejects.toMatchObject(ROLE_REFUSAL);
 		// Public posting, which the host may still allow, is untouched: only the scope and the
 		// calendar's policy say what members-only posting the page offers.
 		expect(mocks.notePostRefused).not.toHaveBeenCalled();
@@ -208,16 +201,14 @@ describe('group writes', () => {
 		mocks.handle.mockImplementation(async () =>
 			Response.json({ error: 'Forbidden', message: 'x' }, { status: 403 })
 		);
-		const refusal = {
-			status: 403,
-			body: { message: 'Your role in this group no longer allows that.' }
-		};
 		mocks.requireLinkedAbilities.mockImplementation(async () => error(503, 'try again'));
-		await expect(deleteGroupEvent({ groupDid: GROUP, rkey: 'r' })).rejects.toMatchObject(refusal);
+		const refused = () =>
+			expect(deleteGroupEvent({ groupDid: GROUP, rkey: 'r' })).rejects.toMatchObject(ROLE_REFUSAL);
+		await refused();
 		expect(mocks.unlinkGroup).not.toHaveBeenCalled();
 		expect(mocks.notePostRefused).not.toHaveBeenCalled();
 		mocks.requireLinkedAbilities.mockImplementation(async () => error(404, 'not found'));
-		await expect(deleteGroupEvent({ groupDid: GROUP, rkey: 'r' })).rejects.toMatchObject(refusal);
+		await refused();
 		expect(mocks.unlinkGroup).toHaveBeenCalledWith(GROUP, ALICE);
 	});
 
@@ -365,39 +356,34 @@ describe('turning members-only events on', () => {
 		expect(mocks.turnOnMembersOnly).toHaveBeenCalledWith({ did: GROUP, handle: mocks.handle });
 	});
 
-	it('says the host did not take the calendar when it turns it down by a name of its own', async () => {
-		mocks.turnOnMembersOnly.mockRejectedValue(
-			new GroupsError('refused', 'InvalidPolicy', { reason: 'invalid-request', status: 400 })
-		);
+	it.each([
+		[
+			'turns the calendar down by a name of its own',
+			new GroupsError('refused', 'InvalidPolicy', { reason: 'invalid-request', status: 400 }),
+			/didn't take the group's calendar/
+		],
+		[
+			'has a calendar atmo may not post to',
+			new GroupEventRefused('calendar-space-not-granted'),
+			new GroupEventRefused('calendar-space-not-granted').message
+		]
+	])('says plainly why, when the group host %s', async (_, thrown, message) => {
+		mocks.turnOnMembersOnly.mockRejectedValue(thrown);
 		await expect(turnOnMembersOnlyEvents({ groupDid: GROUP })).rejects.toMatchObject({
 			status: 409,
-			body: { message: "The group host didn't take the group's calendar. Nothing was turned on." }
+			body: { message: expect.stringMatching(message) }
 		});
 	});
 
-	it.each([
-		['may post there, but not make the calendar', { turnOnMembersOnly: false, membersOnly: true }]
-	])('is refused, with nothing read or chosen, for a link that %s', async (_, can) => {
+	it('is refused, with nothing read or chosen, for a link that may post there but not make the calendar', async () => {
 		mocks.requireLinkedAbilities.mockResolvedValue({
 			writer: { did: GROUP, handle: mocks.handle },
-			can
+			can: { turnOnMembersOnly: false, membersOnly: true }
 		});
 		await expect(turnOnMembersOnlyEvents({ groupDid: GROUP })).rejects.toMatchObject({
-			status: 403,
-			body: { message: "Your role in this group doesn't let you turn on members-only events." }
+			status: 403
 		});
 		expect(mocks.turnOnMembersOnly).not.toHaveBeenCalled();
 		expect(mocks.handle).not.toHaveBeenCalled();
-	});
-
-	it('says plainly why when the group has a calendar atmo may not post to, and makes none', async () => {
-		mocks.turnOnMembersOnly.mockRejectedValue(new GroupEventRefused('calendar-space-not-granted'));
-		await expect(turnOnMembersOnlyEvents({ groupDid: GROUP })).rejects.toMatchObject({
-			status: 409,
-			body: {
-				message:
-					'This group already has a calendar for its members, but its settings let no role post events to it from atmo. An admin can allow it at the group host.'
-			}
-		});
 	});
 });

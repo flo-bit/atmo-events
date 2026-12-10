@@ -76,7 +76,6 @@ describe('what a group session may do, by the scope its host granted', () => {
 		).toMatchObject({ turnOnMembersOnly: true, membersOnly: true });
 		// Every control acts on `self`: a grant for another calendar enables none of them.
 		const other = keyedTo('3lwikicalendar');
-		expect(other.join(' ')).toContain('skey=3lwikicalendar');
 		expect(groupAbilities(['atproto', META_READ, ...other].join(' '), GROUP)).toMatchObject({
 			turnOnMembersOnly: false,
 			membersOnly: false
@@ -91,17 +90,30 @@ describe('what a group session may do, by the scope its host granted', () => {
 		});
 	});
 
-	it('needs every event write at `self`, not split across grants', () => {
-		const at = (skey: string, actions: string) =>
-			`space:community.lexicon.calendar.collection?authority=${GROUP}&skey=${skey}&collection=community.lexicon.calendar.event&${actions}`;
-		const split = `${at('self', 'action=read&action=create')} ${at('b', 'action=update&action=delete')}`;
-		expect(groupAbilities(split, GROUP).membersOnly).toBe(false);
-		const whole = at('self', 'action=read&action=create&action=update&action=delete');
-		expect(groupAbilities(whole, GROUP).membersOnly).toBe(true);
-		expect(
-			groupAbilities(at('a', 'action=read&action=create&action=update&action=delete'), GROUP)
-				.membersOnly
-		).toBe(false);
+	const at = (skey: string, ...actions: string[]) =>
+		`space:community.lexicon.calendar.collection?authority=${GROUP}&skey=${skey}&collection=community.lexicon.calendar.event&${actions.map((a) => `action=${a}`).join('&')}`;
+	const ALL = ['read', 'create', 'update', 'delete'];
+
+	it.each<[string, string[], boolean]>([
+		['every action, in one grant at `self`', [at('self', ...ALL)], true],
+		// Each action is asked of the scope on its own, so grants that add up to all of them hold.
+		[
+			'every action, split across grants at `self`',
+			[at('self', 'read', 'create'), at('self', 'update', 'delete')],
+			true
+		],
+		[
+			'an action only at another key',
+			[at('self', 'read', 'create'), at('b', 'update', 'delete')],
+			false
+		],
+		...ALL.map((missing): [string, string[], boolean] => [
+			`all but ${missing}`,
+			[at('self', ...ALL.filter((a) => a !== missing))],
+			false
+		])
+	])('posts members-only events with %s: %s', (_, grants, posts) => {
+		expect(groupAbilities(grants.join(' '), GROUP).membersOnly).toBe(posts);
 	});
 
 	it('asks to make the calendar as the group and read it, and by that grant to write nothing there', () => {

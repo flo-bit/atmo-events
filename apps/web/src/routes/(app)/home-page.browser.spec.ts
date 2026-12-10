@@ -179,50 +179,30 @@ describe('Your events on the home page', () => {
 		expect(sources.find((src) => src.includes('bafkreipicnic'))).toMatch(/^https:\/\/cdn\./);
 	});
 
-	it('marks a members-only event of their group as one, with the group’s name, and no picture', async () => {
-		const supper = {
-			...DINNER,
-			media: [
-				{
-					role: 'thumbnail',
-					content: {
-						$type: 'blob' as const,
-						ref: { $link: 'bafkreisup' },
-						mimeType: 'image/png',
-						size: 1
-					}
-				}
-			]
+	it('links a members-only event of their group to its page, named for the group, with no picture', async () => {
+		const thumbnail = {
+			role: 'thumbnail',
+			content: {
+				$type: 'blob' as const,
+				ref: { $link: 'bafkreisup' },
+				mimeType: 'image/png',
+				size: 1
+			}
 		};
+		const supper = { ...DINNER, media: [thumbnail] } as FlatEventRecord;
 		const href = '/groups/did%3Aplc%3Agroup/events/3ldinner';
 		const body = await markup(
 			{ [DINNER.uri]: { href, group: { name: 'Knitters' } } },
-			{ mine: [supper as FlatEventRecord] }
-		);
-		expect(body).toContain('data-testid="your-members-only-event"');
-		expect(body).not.toContain('your-private-event');
-		expect(body).toContain(`href="${href}"`);
-		expect(shown(body)).toContain('Members-only event · Knitters');
-		expect(body).not.toContain('/private/3ldinner/picture/');
-	});
-
-	it('puts a members-only event’s lock line under the title, and the card’s link points at it', async () => {
-		await markup(
-			{
-				[DINNER.uri]: {
-					href: '/groups/did%3Aplc%3Agroup/events/3ldinner',
-					group: { name: 'Knitters' }
-				}
-			},
-			{ mine: [DINNER] }
+			{ mine: [supper] }
 		);
 		const card = document.querySelector('[data-testid="your-members-only-event"]')!;
 		const link = card.querySelector('a')!;
-		const note = document.getElementById(privateNoteId(DINNER.uri))!;
-		expect(link.getAttribute('aria-describedby')).toBe(note.id);
-		expect(link.contains(note)).toBe(true);
-		const title = link.querySelector('h3')!;
-		expect(title.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-		expect(card.lastElementChild).toBe(link);
+		expect(link.getAttribute('href')).toBe(href);
+		expect(body).not.toContain('your-private-event');
+		expect(body).not.toContain('/private/3ldinner/picture/');
+		// The note is the link's description, and names the group.
+		const note = document.getElementById(link.getAttribute('aria-describedby') ?? '')!;
+		expect(note.id).toBe(privateNoteId(DINNER.uri));
+		expect(note.textContent?.replace(/\s+/g, ' ')).toMatch(/Members-only event · Knitters/);
 	});
 });

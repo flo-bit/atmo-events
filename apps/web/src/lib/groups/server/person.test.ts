@@ -105,12 +105,11 @@ describe('whether the person is a member', () => {
 });
 
 describe("the person's own roles", () => {
+	const AT = '2026-11-01T00:00:00.000Z';
 	const membership = (value: unknown) => ({ rkey: membershipRkey(ALICE.did), value });
 
 	it('are read from their membership in the members space, at the origin already checked', async () => {
-		mocks.get.mockResolvedValue(
-			membership({ roles: ['member', 'admin'], createdAt: '2026-11-01T00:00:00.000Z' })
-		);
+		mocks.get.mockResolvedValue(membership({ roles: ['member', 'admin'], createdAt: AT }));
 		expect(await readRolesAsPerson(ALICE, GROUP)).toEqual(['member', 'admin']);
 		expect(mocks.reader).toHaveBeenCalledWith(GROUP);
 		expect(mocks.get).toHaveBeenCalledWith({
@@ -121,14 +120,12 @@ describe("the person's own roles", () => {
 		});
 	});
 
-	it('are none without a membership, or with one that names no roles', async () => {
-		mocks.get.mockResolvedValue(null);
-		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
-		mocks.get.mockResolvedValue(
-			membership({ roles: 'admin', createdAt: '2026-11-01T00:00:00.000Z' })
-		);
-		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
-		mocks.get.mockResolvedValue(membership({ roles: [], createdAt: '2026-11-01T00:00:00.000Z' }));
+	it.each([
+		['no membership', null],
+		['roles that are not a list', membership({ roles: 'admin', createdAt: AT })],
+		['no roles', membership({ roles: [], createdAt: AT })]
+	])('are none with %s', async (_, found) => {
+		mocks.get.mockResolvedValue(found);
 		expect(await readRolesAsPerson(ALICE, GROUP)).toBeNull();
 	});
 

@@ -8,11 +8,8 @@ import {
 	requireGroupWriter
 } from '#lib/groups/server/context.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
-import { calendarSpaceState, membersOnlyOnApproval } from '#lib/groups/server/group-events.js';
-import { pinnedGroup } from '#lib/groups/server/member-rsvp.js';
-import { errorKind } from '#lib/groups/server/xrpc.js';
+import { calendarOnApproval, calendarSpaceState } from '#lib/groups/server/group-events.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
-import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 
 /** Why members-only is not offered, by the state of the group's calendar space. */
 const MEMBERS_ONLY_UNAVAILABLE = {
@@ -30,20 +27,6 @@ const APPROVE_ONCE_MORE =
  *  page says it. */
 const ONE_MORE_APPROVAL =
 	'Members-only events need one more approval at the group host. Finish it in Posting tools.';
-
-/** Whether approving the link again would let it post members-only events, as the group's page reads
- *  it with the person's own sign-in; null when that could not be read. */
-async function onApproval(groupDid: string, session: App.Locals['session']) {
-	try {
-		const person = await callerSession(session ?? null);
-		if (!person || !holdsGuestGrant(person.scope)) return null;
-		const pinned = await pinnedGroup(groupDid);
-		return pinned ? await membersOnlyOnApproval(person, pinned) : null;
-	} catch (e) {
-		console.info(`[groups] the calendar unread for a link approved before it: ${errorKind(e)}`);
-		return null;
-	}
-}
 
 export async function load({ params, locals, setHeaders }) {
 	requireGroupsEnabled();
@@ -70,8 +53,9 @@ export async function load({ params, locals, setHeaders }) {
 		if (state !== 'ready') membersOnlyUnavailable = MEMBERS_ONLY_UNAVAILABLE[state];
 		else if (!can.membersOnly) membersOnlyUnavailable = APPROVE_ONCE_MORE;
 	} else {
+		const person = await callerSession(locals.session ?? null);
 		membersOnlyUnavailable =
-			(await onApproval(group.did, locals.session)) === 'ready'
+			(await calendarOnApproval(person, group.did)) === 'ready'
 				? ONE_MORE_APPROVAL
 				: "Your role in this group doesn't let you post members-only events.";
 	}

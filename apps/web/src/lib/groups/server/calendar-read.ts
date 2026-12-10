@@ -13,7 +13,7 @@ import {
 	type SpaceReader,
 	type SpaceRecord
 } from '@atmo-dev/groups';
-import { SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
+import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
@@ -55,27 +55,45 @@ export function isKeptOut(e: unknown): boolean {
  *  read, which may; `unknown` when it could not be read. Only `private` is shown as members-only. */
 export type CalendarPrivacy = 'private' | 'public' | 'unknown';
 
-export function calendarPrivacy(published: Record<string, unknown> | null): CalendarPrivacy {
+function calendarPrivacy(published: Record<string, unknown> | null): CalendarPrivacy {
 	if (!published) return 'unknown';
 	const policy = parsePublishedPolicy(published);
 	return policy && !policy.publicRead ? 'private' : 'public';
 }
 
-/** The calendar space's privacy, read with `reader`; `unknown`, never a throw, when it could not
- *  be. */
+/** The policy the group publishes in its calendar space (`com.atproto.space.policy/self`), read
+ *  with a member's `reader`, or as the group through a link's session; null when there is none.
+ *  Throws when it could not be read. */
+export async function readPublishedPolicy(
+	via: SpaceReader | GroupWriter,
+	groupDid: string,
+	space: string
+): Promise<Record<string, unknown> | null> {
+	const found =
+		'get' in via
+			? await via.get({
+					space,
+					repo: groupDid,
+					collection: SPACE_POLICY_COLLECTION,
+					rkey: SELF_KEY
+				})
+			: await createSpaceRepo(via, { context: 'group-session' }).get(
+					space,
+					SPACE_POLICY_COLLECTION,
+					SELF_KEY
+				);
+	return found?.value ?? null;
+}
+
+/** The calendar space's privacy, read as `readPublishedPolicy` reads it; `unknown`, never a throw,
+ *  when it could not be. */
 export async function readCalendarPrivacy(
-	reader: SpaceReader,
+	via: SpaceReader | GroupWriter,
 	groupDid: string,
 	space: string
 ): Promise<CalendarPrivacy> {
 	try {
-		const published = await reader.get({
-			space,
-			repo: groupDid,
-			collection: SPACE_POLICY_COLLECTION,
-			rkey: SELF_KEY
-		});
-		return calendarPrivacy(published?.value ?? null);
+		return calendarPrivacy(await readPublishedPolicy(via, groupDid, space));
 	} catch (e) {
 		console.info(`[groups] a calendar's policy unread: ${errorKind(e)}`);
 		return 'unknown';
@@ -166,14 +184,7 @@ function calendarReads(holder: GroupWriter | CallerSession, group: PinnedGroup, 
 	const repo = createSpaceRepo(holder, { context: 'group-session' });
 	return {
 		list: () => repo.list(space, GROUP_EVENT_COLLECTION, { max: MEMBERS_ONLY_LIST_LIMIT }),
-		privacy: () =>
-			repo.get(space, SPACE_POLICY_COLLECTION, SELF_KEY).then(
-				(published) => calendarPrivacy(published?.value ?? null),
-				(e) => {
-					console.info(`[groups] a calendar's policy unread: ${errorKind(e)}`);
-					return 'unknown' as const;
-				}
-			)
+		privacy: () => readCalendarPrivacy(holder, group.did, space)
 	};
 }
 
@@ -225,9 +236,6 @@ export async function readMembersOnlyEvent(
 	}
 }
 
-// A record key, as atproto allows one.
-const RKEY = /^[a-zA-Z0-9._:~-]{1,512}$/;
-
 /** The key of the group's event in `space` that an RSVP's subject names, by the space record's
  *  address (`at:space/…`), as atmo and atmo.garden both write it. Null for anything else.
  *
@@ -236,12 +244,12 @@ const RKEY = /^[a-zA-Z0-9._:~-]{1,512}$/;
  *  save goes ahead when the group's sign-in cannot read the calendar), so an answer naming it may
  *  be an answer to the public event, never to be read as one to the members-only event. */
 export function answeredEvent(groupDid: string, space: string, subject: unknown): string | null {
-	const uri = (subject as { uri?: unknown } | null | undefined)?.uri;
-	if (typeof uri !== 'string') return null;
-	const prefix = `${space}/${groupDid}/${GROUP_EVENT_COLLECTION}/`;
-	if (!uri.startsWith(prefix)) return null;
-	const rkey = uri.slice(prefix.length);
-	return RKEY.test(rkey) ? rkey : null;
+	const named = parseSpaceRecordUri((subject as { uri?: unknown } | null | undefined)?.uri);
+	const ours =
+		named?.space === space &&
+		named.repo === groupDid &&
+		named.collection === GROUP_EVENT_COLLECTION;
+	return ours ? named.rkey : null;
 }
 
 /** One of a member's answers in the calendar, by its own key. */
@@ -320,22 +328,6 @@ export async function readOwnAnswers(
 	return { byEvent, cutOff, keys: new Set(records.map((record) => record.rkey)) };
 }
 
-/** The member's own answer to the event: their newest valid one. Null when
- *  there is none, or it could not be read. */
-export async function readOwnRsvp(
-	reader: SpaceReader,
-	groupDid: string,
-	memberDid: string,
-	rkey: string,
-	space: string
-): Promise<RsvpStatus | null> {
-	const answers = await readOwnAnswers(reader, groupDid, memberDid, space).catch((e) => {
-		if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
-		return null;
-	});
-	return answers?.byEvent.get(rkey)?.[0]?.status ?? null;
-}
-
 /** The most members whose answers an event's page reads. */
 export const ANSWERING_LIMIT = 100;
 
@@ -355,7 +347,8 @@ export const ANSWERS_AT_ONCE = 8;
 
 /** Who answered the event, for a member reading its page: each writer in the calendar, as its
  *  authority tracks them, read for their own answers there with the reader's own access, as a
- *  private event's page reads its guests'. The group itself writes events, never answers. A few at
+ *  private event's page reads its guests'. The group itself writes events, never answers, and
+ *  `except` (the reader, whose own answers the page reads anyway) is left to the caller. A few at
  *  a time, and only for `waitMs` in all, so one member's slow server holds no one's page up: what
  *  is not read by then is left out. Never throws: what could not be read makes it `partial`. */
 export async function readEventAnswers(
@@ -363,7 +356,7 @@ export async function readEventAnswers(
 	groupDid: string,
 	rkey: string,
 	space: string,
-	{ waitMs = ANSWERS_WAIT_MS, atOnce = ANSWERS_AT_ONCE } = {}
+	{ waitMs = ANSWERS_WAIT_MS, atOnce = ANSWERS_AT_ONCE, except = '' } = {}
 ): Promise<EventAnswers> {
 	const byMember = new Map<string, RsvpStatus>();
 	let partial = false;
@@ -372,7 +365,7 @@ export async function readEventAnswers(
 		let writers: string[];
 		try {
 			writers = (await reader.writers(space))
-				.filter((writer) => !writer.empty && writer.did !== groupDid)
+				.filter((writer) => !writer.empty && writer.did !== groupDid && writer.did !== except)
 				.map((writer) => writer.did);
 		} catch (e) {
 			console.info(`[groups] a calendar's writers unread: ${errorKind(e)}`);

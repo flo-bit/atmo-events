@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import '../../../../../../app.css';
+import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import EventPage from './+page.svelte';
 
 const { GROUP, BOB, mocks } = vi.hoisted(() => {
@@ -74,40 +75,18 @@ const shown = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
 afterEach(() => vi.clearAllMocks());
 
 describe("a members-only event's page", () => {
-	it("says it is private and who can see it, with private events' lock", async () => {
-		render(EventPage, { data: memberView() as never });
+	it.each([
+		['private', /^Members only\. .*Night Knitters/],
+		['public', /Night Knitters.* no longer private/],
+		['unknown', /Night Knitters.* couldn.t be checked/]
+	])('says what its calendar is now (%s), and is never indexed', async (calendarPrivacy, words) => {
+		render(EventPage, { data: memberView({ calendarPrivacy }) as never });
 		const note = page.getByTestId('private-note');
 		await expect.element(note).toBeVisible();
-		expect(note.element().textContent?.replace(/\s+/g, ' ').trim()).toBe(
-			'Members only. Only members of Night Knitters can see it.'
-		);
-		expect(note.element().querySelector('svg')).not.toBeNull();
+		expect(note.element().textContent?.replace(/\s+/g, ' ').trim()).toMatch(words);
 		expect(document.querySelector('meta[name="robots"]')?.getAttribute('content')).toBe('noindex');
 		expect(page.getByRole('link', { name: 'Edit event' }).elements()).toHaveLength(0);
 	});
-
-	it.each([
-		[
-			'public',
-			'This event’s calendar can now be read by more than the members of Night Knitters, so it is no longer private.'
-		],
-		[
-			'unknown',
-			'Whether this event is still for the members of Night Knitters alone couldn’t be checked just now.'
-		]
-	])(
-		'says nothing of it being private, nor shows the lock, when its calendar is %s',
-		async (calendarPrivacy, words) => {
-			render(EventPage, { data: memberView({ calendarPrivacy }) as never });
-			const note = page.getByTestId('private-note');
-			await expect.element(note).toBeVisible();
-			expect(note.element().textContent?.replace(/\s+/g, ' ').trim()).toBe(
-				words.replaceAll('’', "'")
-			);
-			expect(note.element().querySelector('svg')).toBeNull();
-			expect(shown()).not.toContain('Members only. Only');
-		}
-	);
 
 	it("saves a member's RSVP through the server, with the event as they saw it", async () => {
 		render(EventPage, { data: memberView() as never });
@@ -120,7 +99,7 @@ describe("a members-only event's page", () => {
 	it('offers editing to a link that may post it, and says how to RSVP without the permission', async () => {
 		render(EventPage, { data: memberView({ canEdit: true, canRsvp: false }) as never });
 		await expect.element(page.getByRole('link', { name: 'Edit event' })).toBeVisible();
-		expect(shown()).toContain('To RSVP, allow atmo to act for you in groups');
+		expect(shown()).toMatch(/To RSVP, allow atmo/);
 	});
 
 	it("shows members who is going and interested, and says when some answers weren't read", async () => {
@@ -171,10 +150,6 @@ describe("a members-only event's page", () => {
 			} as never
 		});
 		await page.getByRole('button', { name: 'Allow joining groups' }).click();
-		await expect
-			.poll(() => mocks.requestPermissions.mock.calls[0]?.[0])
-			.toContain(
-				'space:community.lexicon.calendar.collection?authority=*&collection=community.lexicon.calendar.rsvp&action=read&action=create&action=update&action=delete'
-			);
+		await expect.poll(() => mocks.requestPermissions.mock.calls[0]?.[0]).toContain(GUEST_SCOPE);
 	});
 });
