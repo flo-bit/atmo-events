@@ -2,7 +2,7 @@ import { claimGeneration, pruneExpiredLeases, releaseGeneration, type OgBudgetEn
 import { canGenerateForRequest } from './request-policy';
 
 // Bump whenever layout, fonts, date formatting or image selection changes.
-export const OG_TEMPLATE_VERSION = 'v5';
+export const OG_TEMPLATE_VERSION = 'v6';
 // Every public request must pass the route's current visibility check. Private
 // R2/internal versioned caching still avoids rendering the same image twice.
 export const OG_CACHE_CONTROL = 'no-store';

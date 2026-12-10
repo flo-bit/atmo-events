@@ -1,8 +1,8 @@
-// The kit's event card is one link with no way to pass it attributes, so a line drawn beside it, like
-// a private event's lock line, is tied to that link here, once the page is in the browser.
+// The kit's event card is one link with no way to pass it attributes, so a line it shows, like a
+// private event's lock line under the title, is tied to that link here, once the page is in the browser.
 import type { Attachment } from 'svelte/attachments';
 
-/** A stable id for the line beside a card, from the event's URI, valid as an HTML id. */
+/** A stable id for a card's lock line, from the event's URI, valid as an HTML id. */
 export function privateNoteId(uri: string): string {
 	return `private-note-${uri.replace(/[^A-Za-z0-9_-]/g, '-')}`;
 }
