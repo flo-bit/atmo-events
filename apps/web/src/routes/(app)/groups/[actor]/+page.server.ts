@@ -37,6 +37,7 @@ import { readRolesAsPerson } from '#lib/groups/server/person.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
 import { spacesServer } from '#lib/private-events/server/spaces-server.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
+import { indexedNames } from '#lib/private-events/server/people.js';
 import { errorKind } from '#lib/groups/server/xrpc.js';
 
 /** Back from the group host with nothing new approved, to someone whose link still works, which the
@@ -129,11 +130,29 @@ function membersOnlyNotice(
 /** `unread` says why `events` is empty when they could not be read; `stoppedAt`, the limit the list
  *  stopped at with more to read, so an upcoming event may be missing. */
 interface MembersOnlySlice {
+	/** The group's own and those members posted there, each by its author (`did`). */
 	events: FlatEventRecord[];
 	unread: boolean;
 	stoppedAt: number | null;
+	/** Events members posted may be missing: not every member's could be read. */
+	membersPartial: boolean;
+	/** Who posted each member's event, by their DID: their public name or handle as atmo's index
+	 *  already holds it, or null where it holds neither. */
+	postedBy: Record<string, string | null>;
 	/** Whether their calendar is still for members alone, as read with them. */
 	privacy: CalendarPrivacy;
+}
+
+/** The members who posted `events`, named from atmo's index alone: no request, and nothing told. */
+async function postedBy(
+	groupDid: string,
+	events: FlatEventRecord[]
+): Promise<Record<string, string | null>> {
+	const authors = [...new Set(events.map((event) => event.did))].filter((did) => did !== groupDid);
+	const names = await indexedNames(authors);
+	return Object.fromEntries(
+		authors.map((did) => [did, names.get(did)?.displayName ?? names.get(did)?.handle ?? null])
+	);
 }
 
 /** The group's members-only events, for a member whose own sign-in may read them, or else through
@@ -178,10 +197,25 @@ async function membersOnlySlice(
 		}
 		if (!list || list === 'ungranted') return list || null;
 		const stoppedAt = list.cutOff ? MEMBERS_ONLY_LIST_LIMIT : null;
-		return { events: upcoming(list.events), unread: false, stoppedAt, privacy: list.privacy };
+		const events = upcoming(list.events);
+		return {
+			events,
+			unread: false,
+			stoppedAt,
+			membersPartial: list.membersPartial,
+			postedBy: await postedBy(group.did, events),
+			privacy: list.privacy
+		};
 	} catch (e) {
 		console.error(`[groups] members-only events unread for a group page: ${errorKind(e)}`);
-		return { events: [], unread: true, stoppedAt: null, privacy: 'unknown' };
+		return {
+			events: [],
+			unread: true,
+			stoppedAt: null,
+			membersPartial: false,
+			postedBy: {},
+			privacy: 'unknown'
+		};
 	}
 }
 

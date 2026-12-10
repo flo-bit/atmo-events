@@ -60,3 +60,30 @@ export async function publicProfiles(
 	}
 	return found;
 }
+
+/** What atmo's index already holds of each person, read only: their public name and the handle it
+ *  resolved for them. Nothing is fetched or written, so no one learns who was asked about. Left out
+ *  for anyone it holds nothing of, and empty when the index can't be read. */
+export async function indexedNames(
+	dids: string[]
+): Promise<Map<string, { displayName?: string; handle?: string }>> {
+	const found = new Map<string, { displayName?: string; handle?: string }>();
+	if (dids.length === 0) return found;
+	try {
+		const profiles = await profilesOf(env.DB, [...new Set(dids)], { indexedOnly: true });
+		for (const [did, entries] of Object.entries(profiles)) {
+			const value = entries.find((entry) => entry.value && typeof entry.value === 'object')
+				?.value as { displayName?: unknown } | undefined;
+			const handle = entries.find((entry) => entry.handle)?.handle;
+			found.set(did, {
+				...(typeof value?.displayName === 'string' && value.displayName.trim()
+					? { displayName: value.displayName.trim() }
+					: {}),
+				...(handle ? { handle } : {})
+			});
+		}
+	} catch (e) {
+		console.info(`[private-events] names unread from the index: ${errorKind(e)}`);
+	}
+	return found;
+}

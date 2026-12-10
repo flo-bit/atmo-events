@@ -75,7 +75,7 @@ async function personIn(groupDid: string): Promise<{ caller: CallerSession; grou
  *  know; a server that is no group host a 404 that says so; a failure of the
  *  person's own server or session a 502 that names it; any other failure a 502 that says nothing
  *  of what the host answered. */
-async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise<T> {
+async function atGroupsHost<T>(act: string, run: () => Promise<T>): Promise<T> {
 	try {
 		return await run();
 	} catch (e) {
@@ -83,22 +83,20 @@ async function atGroupsHost<T>(groupDid: string, run: () => Promise<T>): Promise
 		if (worded) error(...REFUSED[worded]);
 		if (isPermissionRefusal(e)) error(...REFUSED['no-permission']);
 		if (isGroupsError(e, 'not-a-group-host')) {
-			console.error(`[groups] ${groupDid}: not asked as a group host`);
+			console.error(`[groups] ${act}: not at a group host this site asks`);
 			error(404, NOT_A_GROUP_HOST);
 		}
 		// A refusal by the group's host by name, which a host may make in words of its own: not an
 		// outage, and not the person's own server.
 		if (isRefusal(e) && e.source === 'host') {
-			console.warn(`[groups] ${groupDid}: the group's host refused: ${errorKind(e)}`);
+			console.warn(`[groups] ${act}: the group's host refused: ${errorKind(e)}`);
 			error(409, HOST_REFUSED);
 		}
 		if (isGroupsError(e) && e.source === 'own-server') {
-			console.error(`[groups] ${groupDid}: a member's own server failed: ${errorKind(e)}`);
+			console.error(`[groups] ${act}: a member's own server failed: ${errorKind(e)}`);
 			error(502, 'Your own server did not answer for you. Try again shortly, or sign in again.');
 		}
-		console.error(
-			`[groups] ${groupDid}: a member's call to the group host failed: ${errorKind(e)}`
-		);
+		console.error(`[groups] ${act}: a member's call to the group host failed: ${errorKind(e)}`);
 		error(502, 'The group host could not be reached. Try again shortly.');
 	}
 }
@@ -114,7 +112,7 @@ export const joinGroup = command(
 	async ({ groupDid, message }) => {
 		const { caller, group } = await personIn(groupDid);
 		const text = message?.trim();
-		const { status } = await atGroupsHost(groupDid, () =>
+		const { status } = await atGroupsHost('join', () =>
 			groups()
 				.person(caller)
 				.requestJoin(group, { ...(text ? { message: text } : {}), confirm: false })
@@ -132,10 +130,12 @@ export const joinGroup = command(
 export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
 	const client = groups().person(caller);
-	const cancelled = await atGroupsHost(groupDid, () => client.cancelJoinRequest(group));
+	const cancelled = await atGroupsHost('cancel a request to join', () =>
+		client.cancelJoinRequest(group)
+	);
 	if (cancelled === 'not-waiting') {
 		const member = await client.isMember(group).catch((e) => {
-			console.warn(`[groups] ${groupDid}: ${caller.did}'s membership unread: ${errorKind(e)}`);
+			console.warn(`[groups] a membership unread after a cancel: ${errorKind(e)}`);
 			return null;
 		});
 		if (member) return { ok: true, outcome: 'admitted' as const };
@@ -151,11 +151,10 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
  *  that could not be deleted confirms nothing without the membership, so the leave stands. */
 export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
-	const { confirmationDeleted } = await atGroupsHost(groupDid, () =>
+	const { confirmationDeleted } = await atGroupsHost('leave', () =>
 		groups().person(caller).leaveGroup(group)
 	);
-	if (!confirmationDeleted)
-		console.warn(`[groups] ${caller.did}'s confirmation in ${groupDid} stays`);
+	if (!confirmationDeleted) console.warn('[groups] a confirmation stays after a leave');
 	return { ok: true };
 });
 
@@ -166,10 +165,12 @@ const NOT_A_MEMBER = 'The group host does not count you a member of this group.'
  *  own repo. */
 export const confirmMember = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
-	const member = await atGroupsHost(groupDid, () => groups().person(caller).isMember(group));
+	const member = await atGroupsHost('confirm: membership', () =>
+		groups().person(caller).isMember(group)
+	);
 	if (!member) error(409, NOT_A_MEMBER);
 	// Written through their own server, so a failure there is named as theirs, not the host's.
-	const written = await atGroupsHost(groupDid, () => writeConfirmation(caller, group));
+	const written = await atGroupsHost('confirm', () => writeConfirmation(caller, group));
 	if (written === 'skipped') error(...REFUSED['no-permission']);
 	return { ok: true };
 });

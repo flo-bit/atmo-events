@@ -138,23 +138,15 @@ export const LINKED_READ_LIMIT_MS = 10_000;
  *  the person can still see its events and unlink it. */
 type LinkedRead = LinkedGroup | 'refused' | 'no-role' | 'unread';
 
-async function linkedRead(
-	session: OAuthSession,
-	groupDid: string,
-	personDid: string
-): Promise<LinkedRead> {
-	return within(readLinked(session, groupDid, personDid), LINKED_READ_LIMIT_MS, () => {
-		console.warn(`[groups] ${groupDid}: ${personDid}'s link had no answer in time`);
+async function linkedRead(session: OAuthSession, groupDid: string): Promise<LinkedRead> {
+	return within(readLinked(session, groupDid), LINKED_READ_LIMIT_MS, () => {
+		console.warn("[groups] a link's read had no answer in time");
 		return 'unread' as const;
 	});
 }
 
-async function readLinked(
-	session: OAuthSession,
-	groupDid: string,
-	personDid: string
-): Promise<LinkedRead> {
-	const handle = groupHandle(session, personDid);
+async function readLinked(session: OAuthSession, groupDid: string): Promise<LinkedRead> {
+	const handle = groupHandle(session);
 	try {
 		// Read at the host the link was approved at, whatever the group's DID document says now, so
 		// a document changed since the link cannot send the link's reads elsewhere.
@@ -169,7 +161,7 @@ async function readLinked(
 		const can = groupAbilities(token.scope, groupDid);
 		// Members-only events count: posting them, or turning them on, which a link may do first.
 		if (!can.post && !can.membersOnly && !can.turnOnMembersOnly) {
-			console.info(`[groups] ${groupDid}: ${personDid}'s link was approved without posting`);
+			console.info('[groups] a link was approved without posting');
 			return 'no-role';
 		}
 		return { meta, listed, can };
@@ -178,15 +170,15 @@ async function readLinked(
 		// Their role was lowered or taken away, so the session's scope or its credential for the
 		// meta space was refused.
 		if (isRoleRefused(e)) {
-			console.info(`[groups] ${groupDid} refused ${personDid}'s link: ${errorKind(e)}`);
+			console.info(`[groups] the host refused a link: ${errorKind(e)}`);
 			return 'no-role';
 		}
 		// The space is gone, or not shown to this site: the link stays, since it may read again once
 		// the host does.
 		if (isSpaceRefused(e)) {
-			console.info(`[groups] ${groupDid} did not let ${personDid}'s link read it: ${errorKind(e)}`);
+			console.info(`[groups] the host did not let a link read the group: ${errorKind(e)}`);
 		} else {
-			console.error(`[groups] ${groupDid}: ${personDid}'s link could not read it: ${errorKind(e)}`);
+			console.error(`[groups] a link could not read the group: ${errorKind(e)}`);
 		}
 		return 'unread';
 	}
@@ -210,7 +202,7 @@ async function hostListsGroup(
 		return cutOff ? null : false;
 	} catch (e) {
 		if (hostLacksMethod(e)) return 'no-list';
-		console.warn(`[groups] ${caller.did}'s groups could not be listed: ${errorKind(e)}`);
+		console.warn(`[groups] a person's groups could not be listed: ${errorKind(e)}`);
 		return null;
 	}
 }
@@ -241,9 +233,7 @@ async function membershipOf(
 		if (isAmbiguousDenial(e)) {
 			return (await hostListsGroup(caller, group.did, group.origin)) === false ? false : null;
 		}
-		console.warn(
-			`[groups] ${group.did}: ${caller.did}'s membership could not be read: ${errorKind(e)}`
-		);
+		console.warn(`[groups] a membership could not be read: ${errorKind(e)}`);
 		return null;
 	}
 }
@@ -266,9 +256,7 @@ async function ownConfirmation(caller: CallerSession, group: GroupAt): Promise<b
 		.person(caller)
 		.hasConfirmation(group)
 		.catch((e) => {
-			console.warn(
-				`[groups] ${group.did}: ${caller.did}'s confirmation could not be read: ${errorKind(e)}`
-			);
+			console.warn(`[groups] a confirmation could not be read: ${errorKind(e)}`);
 			return null;
 		});
 }
@@ -285,9 +273,7 @@ async function requestWaiting(caller: CallerSession, group: GroupAt): Promise<bo
 			(request) => request !== null,
 			(e) => {
 				if (!hostLacksMethod(e)) {
-					console.warn(
-						`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
-					);
+					console.warn(`[groups] a request to join was not read back: ${errorKind(e)}`);
 				}
 				return false;
 			}
@@ -316,9 +302,7 @@ async function personalRead(
 				unsure
 			};
 		}
-		console.error(
-			`[groups] ${groupDid}: the meta space could not be read for ${caller.did}: ${errorKind(e)}`
-		);
+		console.error(`[groups] the meta space could not be read as a person: ${errorKind(e)}`);
 		return {
 			meta: null,
 			member: null,
@@ -359,7 +343,7 @@ function isCurrent(cached: CachedGroupProfile | null | undefined): boolean {
 async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicRead> {
 	const store = (meta: GroupMeta) =>
 		storeCachedProfile(group, meta).catch((e) => {
-			console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
+			console.warn(`[groups] the cached profile could not be stored: ${errorKind(e)}`);
 		});
 	const reading = readPublicMeta(group.did, origin).then(
 		async (meta): Promise<PublicRead> => {
@@ -367,7 +351,7 @@ async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicR
 			return meta;
 		},
 		(e): PublicRead => {
-			console.warn(`[groups] ${group.did}: no answer to a read as anyone: ${errorKind(e)}`);
+			console.warn(`[groups] no answer to a read as anyone: ${errorKind(e)}`);
 			return 'no-answer';
 		}
 	);
@@ -399,7 +383,7 @@ export async function groupView(
 			session = await groupSession(group.did, callerDid);
 		} catch (e) {
 			// A stored session that no longer restores: linking again replaces it.
-			console.warn(`[groups] ${callerDid}'s session for ${group.did} did not restore:`, e);
+			console.warn(`[groups] a link's session did not restore: ${errorKind(e)}`);
 			relink = true;
 		}
 	}
@@ -413,13 +397,13 @@ export async function groupView(
 		session && hostOrigin !== null ? await linkStillAtHost(session, group) : false;
 	if (stillAtHost === false && session !== null && hostOrigin !== null) relink = true;
 	if (session && callerDid && stillAtHost !== false) {
-		const read = await linkedRead(session, group.did, callerDid);
+		const read = await linkedRead(session, group.did);
 		if (read === 'refused') relink = true;
 		else if (read === 'no-role') cannotPost = true;
 		else if (read !== 'unread') {
 			linked = read;
 			await storeCachedProfile(group, read.meta).catch((e) => {
-				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
+				console.warn(`[groups] the cached profile could not be stored: ${errorKind(e)}`);
 			});
 			// Listed or unlisted by the group host itself, perhaps, which the index may not know yet.
 			await syncDeclarationIndex(group.did, read.listed);
@@ -440,7 +424,7 @@ export async function groupView(
 		personal = await personalRead(caller, group.did, hostOrigin);
 		if (personal.meta && !linked) {
 			await storeCachedProfile(group, personal.meta).catch((e) => {
-				console.warn(`[groups] ${group.did}: the cached profile could not be stored:`, e);
+				console.warn(`[groups] the cached profile could not be stored: ${errorKind(e)}`);
 			});
 		}
 	}
@@ -455,7 +439,7 @@ export async function groupView(
 		try {
 			declared = await isDeclared(group.did);
 		} catch (e) {
-			console.error(`[groups] ${group.did}: the declaration could not be read:`, e);
+			console.error(`[groups] the declaration could not be read: ${errorKind(e)}`);
 			error(503, 'Groups are unavailable right now');
 		}
 		if (!declared && !hasLink) {
@@ -565,7 +549,7 @@ async function linkedWriter(
 	try {
 		session = await groupSession(groupDid, callerDid);
 	} catch (e) {
-		console.error(`[groups] ${callerDid}'s link to ${groupDid} could not be read:`, e);
+		console.error(`[groups] a link could not be read: ${errorKind(e)}`);
 		error(503, GROUP_UNCHECKED);
 	}
 	if (!session) error(404, GROUP_NOT_FOUND);
@@ -576,7 +560,7 @@ async function linkedWriter(
 	if (stillAtHost === false) error(404, GROUP_NOT_FOUND);
 	// A write goes out only once the host is known to be the one the link was approved at.
 	if (stillAtHost === null) error(503, GROUP_UNCHECKED);
-	const writer = { did: groupDid, handle: groupHandle(session, callerDid), origin };
+	const writer = { did: groupDid, handle: groupHandle(session), origin };
 	return { writer, session };
 }
 

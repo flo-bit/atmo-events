@@ -12,7 +12,7 @@ import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
 import type { LinkRejection } from './link-client';
 import { groupAbilities } from '../scopes';
-import type { XrpcHandle } from './xrpc';
+import { errorKind, type XrpcHandle } from './xrpc';
 
 export { GROUP_SESSION_SCOPE } from './link-client';
 
@@ -152,7 +152,7 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 				const kept = await delegated()
 					.has(groupDid as Did)
 					.catch((e) => {
-						console.warn(`[groups] ${groupDid}: whether a link is held could not be read:`, e);
+						console.warn(`[groups] whether a link is held could not be read: ${errorKind(e)}`);
 						return false;
 					});
 				return {
@@ -195,13 +195,13 @@ export async function groupSession(
 /** Sends as the group, with one log line per write, never the token. Like any stored session used
  *  on someone's behalf: a time limit on each request, and a redirect comes back as the 3xx it is,
  *  so a host cannot send a read anywhere else. */
-export function groupHandle(session: OAuthSession, personDid: string): XrpcHandle {
+export function groupHandle(session: OAuthSession): XrpcHandle {
 	const send = guardedSession(session);
 	return async (pathname, init) => {
 		const res = await send(pathname, init);
 		if ((init.method ?? 'GET').toUpperCase() !== 'GET') {
 			const nsid = pathname.replace(/^\/xrpc\//, '').split('?')[0];
-			console.info(`[groups] ${session.did} ${nsid} for ${personDid}: ${res.status}`);
+			console.info(`[groups] a write as the group: ${nsid} ${res.status}`);
 		}
 		return res;
 	};

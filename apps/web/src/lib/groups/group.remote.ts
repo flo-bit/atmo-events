@@ -8,13 +8,14 @@ import { ROLE_REFUSED } from './refusals';
 import { requireGroupWriter, requireLinkedAbilities, requireStoredLink } from './server/context';
 import {
 	deleteMembersOnlyEvent,
+	groupClient,
 	GroupEventRefused,
 	putMembersOnlyEvent,
 	turnOnMembersOnly
 } from './server/group-events';
 import { notifyIndex } from './server/group';
 import { unlinkGroup } from './server/sign-in';
-import { isLinkBroken, isRoleRefused, xrpc, xrpcBlob } from './server/xrpc';
+import { isLinkBroken, isRoleRefused, xrpcBlob } from './server/xrpc';
 
 const didSchema = v.pipe(v.string(), v.regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]{1,2048}$/));
 const rkeySchema = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,512}$/));
@@ -69,13 +70,13 @@ export const putGroupEvent = command(
 				membersOnlyRefusedOr('Saving the event failed')
 			);
 		}
-		const result = await xrpc(writer.handle, 'com.atproto.repo.putRecord', {
-			body: { repo: groupDid, collection: GROUP_EVENT_COLLECTION, rkey, record }
-		}).catch(refusedOr('Saving the event failed'));
+		const { cid } = await groupClient(writer)
+			.putPublicRecord(GROUP_EVENT_COLLECTION, rkey, record)
+			.catch(refusedOr('Saving the event failed'));
 		// From what was asked, not from the host's answer: the index refreshes only this record.
 		const uri = `at://${groupDid}/${GROUP_EVENT_COLLECTION}/${rkey}`;
 		await notifyIndex(uri);
-		return { uri, cid: String(result.cid) };
+		return { uri, cid };
 	}
 );
 
@@ -87,9 +88,9 @@ export const deleteGroupEvent = command(
 			await deleteMembersOnlyEvent(writer, rkey).catch(refusedOr('Deleting the event failed'));
 			return { ok: true };
 		}
-		await xrpc(writer.handle, 'com.atproto.repo.deleteRecord', {
-			body: { repo: groupDid, collection: GROUP_EVENT_COLLECTION, rkey }
-		}).catch(refusedOr('Deleting the event failed'));
+		await groupClient(writer)
+			.deletePublicRecord(GROUP_EVENT_COLLECTION, rkey)
+			.catch(refusedOr('Deleting the event failed'));
 		await notifyIndex(`at://${groupDid}/${GROUP_EVENT_COLLECTION}/${rkey}`);
 		return { ok: true };
 	}

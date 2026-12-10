@@ -58,7 +58,7 @@ export class GroupEventRefused extends Error {
 }
 
 /** The group's session as the package's client, reading at the host the link was approved at. */
-const groupClient = (writer: GroupWriter) =>
+export const groupClient = (writer: GroupWriter) =>
 	groups().group({ did: writer.did, handle: writer.handle }, { origin: writer.origin });
 
 /** The group's own records in its spaces, through its session. */

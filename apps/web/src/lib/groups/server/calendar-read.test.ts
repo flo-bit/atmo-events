@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { recordCid } from '@atmo-dev/groups/space';
+import { createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
 import { memoryKV } from './__fixtures__/kv';
 import {
 	ANSWER_CID,
@@ -9,6 +9,7 @@ import {
 	fakeCalendar,
 	GROUP,
 	HOST,
+	MEMBER_PDS,
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
@@ -34,6 +35,7 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 import {
 	isUngranted,
 	listMembersOnlyEvents,
+	MEMBER_CALENDARS_LIMIT,
 	MEMBERS_ONLY_LIST_LIMIT,
 	readMembersOnlyEvent,
 	readOwnAnswers,
@@ -41,14 +43,27 @@ import {
 } from './calendar-read';
 
 const BOB = 'did:plc:bob';
+const ALICE = 'did:plc:alice';
+const CAROL = 'did:plc:carol';
+const EVENT = 'community.lexicon.calendar.event';
 let calendar: ReturnType<typeof fakeCalendar>;
+/** An event a member posts in the calendar as atmo.garden posts it: in their own repo there. */
+const posts = (did: string, rkey: string, value: Record<string, unknown>) =>
+	createSpaceRepo({ did, handle: calendar.personHandle(did) }).put(CALENDAR, EVENT, rkey, value);
+/** The member repos the list asked for their events. */
+const memberLists = () =>
+	asked()
+		.filter((url) => url.origin === MEMBER_PDS && url.pathname.endsWith('listRecords'))
+		.map((url) => url.searchParams.get('repo'));
 const bob = () => ({ did: BOB, scope: 'atproto', handle: calendar.personHandle(BOB) });
 /** Bob's reader, at the group's host as pinned. */
 const reader = () => groups().person(bob()).reader(PINNED);
 const asked = () => mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
-/** Bob's newest answer to `r1`. */
-const ownStatus = async () =>
-	(await readOwnAnswers(reader(), GROUP, BOB, CALENDAR)).byEvent.get('r1')?.[0]?.status ?? null;
+/** Bob's newest answer to the group's `r1`, or to `author`'s. */
+const ownStatus = async (author = GROUP) =>
+	(await readOwnAnswers(reader(), BOB, CALENDAR)).byEventUri.get(
+		`${CALENDAR}/${author}/community.lexicon.calendar.event/r1`
+	)?.[0]?.status ?? null;
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -103,6 +118,7 @@ describe("a group's members-only events", () => {
 				})
 			],
 			cutOff: false,
+			membersPartial: false,
 			privacy: 'private'
 		});
 		expect(list?.events[0]).not.toHaveProperty('poster');
@@ -179,6 +195,7 @@ describe("a group's members-only events", () => {
 		expect(await listMembersOnlyEvents(bob(), PINNED)).toEqual({
 			events: [],
 			cutOff: false,
+			membersPartial: false,
 			privacy: 'private'
 		});
 		expect(await ownStatus()).toBeNull();
@@ -229,6 +246,57 @@ describe("a group's members-only events", () => {
 		const list = await listMembersOnlyEvents(bob(), PINNED);
 		expect(list?.events.map((e) => e.rkey)).toEqual(['r1']);
 	});
+
+	it('include those members posted in their own repos there, each by its author, and only valid events', async () => {
+		await posts(ALICE, '3lpicnic', event('Picnic'));
+		await posts(ALICE, '3lnostart', { $type: EVENT, name: 'No start' });
+		const list = await listMembersOnlyEvents(bob(), PINNED);
+		expect(list?.events.map((e) => [e.did, e.rkey, e.uri])).toEqual([
+			[GROUP, 'r1', `${CALENDAR}/${GROUP}/${EVENT}/r1`],
+			[ALICE, '3lpicnic', `${CALENDAR}/${ALICE}/${EVENT}/3lpicnic`]
+		]);
+		expect(list?.membersPartial).toBe(false);
+		// Through a link, as the group: its own alone, and the list says others may be missing.
+		calendar.state.readers.add('group');
+		mocks.networkFetch.mockClear();
+		expect(await listMembersOnlyEvents(calendar.writer(), PINNED)).toMatchObject({
+			events: [{ did: GROUP, rkey: 'r1' }],
+			membersPartial: true
+		});
+		expect(memberLists()).toEqual([]);
+	});
+
+	it("read at most a few writers' repos, the reader's own first, and say others may be missing", async () => {
+		// Writers the authority lists before Bob, each holding nothing of the kind.
+		calendar.state.moreWriters = Array.from(
+			{ length: MEMBER_CALENDARS_LIMIT + 2 },
+			(_, i) => `did:plc:writer${i}`
+		);
+		await posts(BOB, '3lmine', event('Mine'));
+		const list = await listMembersOnlyEvents(bob(), PINNED);
+		expect(list?.events.map((e) => e.rkey)).toEqual(['r1', '3lmine']);
+		expect(list?.membersPartial).toBe(true);
+		expect(memberLists()).toHaveLength(MEMBER_CALENDARS_LIMIT);
+		expect(memberLists()[0]).toBe(BOB);
+	});
+
+	it.each([
+		["a member's repo", `repo=${ALICE}`],
+		['the list of writers', 'listWriters']
+	])(
+		'show what was read, and say others may be missing, when %s could not be read',
+		async (_, part) => {
+			vi.spyOn(console, 'info').mockImplementation(() => {});
+			await posts(ALICE, '3lpicnic', event('Picnic'));
+			await posts(CAROL, '3lquiz', event('Quiz'));
+			failing(part, () => new Response('', { status: 502 }));
+			const list = await listMembersOnlyEvents(bob(), PINNED);
+			expect(list?.membersPartial).toBe(true);
+			expect(list?.events.map((e) => e.rkey)).toEqual(
+				part === 'listWriters' ? ['r1'] : ['r1', '3lquiz']
+			);
+		}
+	);
 
 	it('keep only those not over yet, soonest first', () => {
 		const at = (rkey: string, startsAt: string, endsAt?: string) =>
@@ -293,6 +361,16 @@ describe("a member's own answers in the calendar", () => {
 			answer('going', '2026-11-01T00:00:00.000Z', { uri, cid })
 		);
 		expect(await ownStatus()).toBe(expected);
+	});
+
+	it("count an answer to a member's event for that event alone", async () => {
+		const theirs = `${CALENDAR}/${ALICE}/${EVENT}/r1`;
+		calendar.state.rsvps.set(
+			`${BOB}/3lgarden`,
+			answer('going', '2026-11-01T00:00:00.000Z', { uri: theirs, cid: ANSWER_CID })
+		);
+		expect(await ownStatus(ALICE)).toBe('going');
+		expect(await ownStatus()).toBeNull();
 	});
 
 	it('count their newest answer, whatever its key, as atmo.garden writes them', async () => {

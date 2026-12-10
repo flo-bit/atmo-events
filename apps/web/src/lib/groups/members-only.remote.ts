@@ -1,5 +1,6 @@
 // A member's RSVP to one of a group's members-only events, written with their own session into
-// their repo in the group's calendar space (./server/member-rsvp.ts).
+// their repo in the group's calendar space (./server/member-rsvp.ts). An event is named by its key
+// and, for one a member posted there, its author; the server checks both.
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
@@ -19,10 +20,9 @@ async function member(): Promise<CallerSession> {
 }
 
 /** A refusal in its own words, which the page shows; it never reads as saved. */
-async function rsvp(run: () => Promise<void>): Promise<{ ok: true }> {
+async function rsvp<T>(run: () => Promise<T>): Promise<{ ok: true; saved: T }> {
 	try {
-		await run();
-		return { ok: true };
+		return { ok: true, saved: await run() };
 	} catch (e) {
 		if (e instanceof RsvpRefused) error(409, e.message);
 		throw e;
@@ -33,6 +33,8 @@ export const rsvpToMembersOnlyEvent = command(
 	v.object({
 		groupDid: didSchema,
 		rkey: rkeySchema,
+		/** Who posted it, for an event a member posted; the group's own otherwise. */
+		author: v.optional(didSchema),
 		status: v.picklist(RSVP_STATUSES),
 		cid: v.nullable(v.string()),
 		/** The key of their own answer the page showed; the server checks it is theirs. */
@@ -45,9 +47,9 @@ export const rsvpToMembersOnlyEvent = command(
 );
 
 export const cancelMembersOnlyRsvp = command(
-	v.object({ groupDid: didSchema, rkey: rkeySchema }),
-	async ({ groupDid, rkey }) => {
+	v.object({ groupDid: didSchema, rkey: rkeySchema, author: v.optional(didSchema) }),
+	async ({ groupDid, rkey, author }) => {
 		const caller = await member();
-		return rsvp(() => deleteMembersOnlyRsvp(caller, groupDid, rkey));
+		return rsvp(() => deleteMembersOnlyRsvp(caller, groupDid, rkey, author));
 	}
 );

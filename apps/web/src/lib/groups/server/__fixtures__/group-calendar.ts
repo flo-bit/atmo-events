@@ -100,6 +100,12 @@ export function fakeCalendar() {
 		publicRepo: new Map<string, Body>(),
 		/** Members' RSVPs in the space, by `<did>/<rkey>`. */
 		rsvps: new Map<string, Body>(),
+		/** Members' own events in the space, as atmo.garden writes them, by `<did>/<rkey>`. */
+		memberEvents: new Map<string, Body>(),
+		/** Writers the authority lists beyond those with records here, in this order, first. */
+		moreWriters: [] as string[],
+		/** Repos the authority does not list as writers, whatever they hold. */
+		offWriters: new Set<string>(),
 		/** The group's other records in the space, as another app may write them. */
 		others: new Map<string, { collection: string; value: Body }>(),
 		/** Each member's roles, from their `org.atgrp.membership` record there, by DID. */
@@ -171,12 +177,13 @@ export function fakeCalendar() {
 			if (who !== 'group') {
 				const key = `${who}/${rkey}`;
 				if (!spaceAt(body.space) || body.repo !== who) return fail(400, 'InvalidRequest');
+				const kept = body.collection === EVENT ? state.memberEvents : state.rsvps;
 				if (nsid === 'com.atproto.space.putRecord') {
-					state.rsvps.set(key, body.record as Body);
+					kept.set(key, body.record as Body);
 					const uri = `${body.space}/${who}/${body.collection}/${rkey}`;
 					return Response.json({ uri, cid: await recordCid(body.record) });
 				}
-				if (nsid === 'com.atproto.space.deleteRecord') state.rsvps.delete(key);
+				if (nsid === 'com.atproto.space.deleteRecord') kept.delete(key);
 				return Response.json({});
 			}
 			switch (nsid) {
@@ -243,26 +250,33 @@ export function fakeCalendar() {
 		}
 		const q = url.searchParams;
 		// The writers the authority tracks in the calendar: the group, and each member with an
-		// answer there.
+		// answer or an event there.
 		if (url.pathname.endsWith('listWriters')) {
 			const refused = state.refuse.get('com.atproto.space.listWriters');
 			if (refused) return refused.clone();
 			if (!spaceAt(q.get('space'))) return fail(400, 'SpaceNotFound');
-			const members = new Set([...state.rsvps.keys()].map((key) => key.split('/')[0]));
-			const repos = [GROUP, ...members].map((repo) => ({
-				$type: 'com.atproto.space.defs#repoWrite',
-				repo
-			}));
+			const members = new Set(
+				[...state.moreWriters, ...state.rsvps.keys(), ...state.memberEvents.keys()].map(
+					(key) => key.split('/')[0]
+				)
+			);
+			const repos = [GROUP, ...members]
+				.filter((repo) => !state.offWriters.has(repo))
+				.map((repo) => ({
+					$type: 'com.atproto.space.defs#repoWrite',
+					repo
+				}));
 			return Response.json({ repos, cursor: null });
 		}
 		if (url.pathname.endsWith('listRecords')) {
 			const repo = q.get('repo')!;
-			// A member's own RSVPs, in their repo there.
-			if (repo !== GROUP && q.get('collection') === RSVP) {
+			// A member's own RSVPs or events, in their repo there.
+			const collection = q.get('collection');
+			if (repo !== GROUP && (collection === RSVP || collection === EVENT)) {
 				if (!spaceAt(q.get('space'))) return fail(400, 'InvalidRequest');
-				const records = [...state.rsvps]
+				const records = [...(collection === RSVP ? state.rsvps : state.memberEvents)]
 					.filter(([key]) => key.startsWith(`${repo}/`))
-					.map(([key, value]) => ({ collection: RSVP, rkey: key.slice(repo.length + 1), value }));
+					.map(([key, value]) => ({ collection, rkey: key.slice(repo.length + 1), value }));
 				return Response.json({ records: await listed(records), cursor: null });
 			}
 			// The group's own, of the collection asked for, as a host filters them.
@@ -281,7 +295,9 @@ export function fakeCalendar() {
 						)?.value
 					: q.get('collection') === RSVP
 						? state.rsvps.get(`${repo}/${rkey}`)
-						: undefined;
+						: q.get('collection') === EVENT
+							? state.memberEvents.get(`${repo}/${rkey}`)
+							: undefined;
 			if (!value) return fail(400, 'RecordNotFound');
 			const uri = `${q.get('space')}/${repo}/${q.get('collection')}/${rkey}`;
 			const answered = await kem.recordAnswer(new Headers(init?.headers), { uri, cid: 'c', value });

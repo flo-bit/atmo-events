@@ -139,6 +139,13 @@ export function groups(): Groups {
 	return made.groups;
 }
 
+/** On sign-out: the service auth tokens the instance keeps for `did` (5 minutes each, so a page's
+ *  host calls ask their server once per method) are forgotten, in this isolate. Another isolate
+ *  keeps its own until they lapse. Nothing is made when there is no instance yet. */
+export function forgetPersonTokens(did: string): void {
+	made?.groups.forgetPerson(did);
+}
+
 /** For tests, which change hosts and settings between them. */
 export function forgetGroups(): void {
 	made = undefined;

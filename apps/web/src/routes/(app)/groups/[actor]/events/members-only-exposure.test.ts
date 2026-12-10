@@ -74,7 +74,9 @@ vi.mock('#lib/groups/server/group.js', () => ({
 vi.mock('#lib/contrail/index.js', () => ({
 	getServerClient: () => ({
 		get: async () => ({ ok: true, data: { records: mocks.rsvpIndex } })
-	})
+	}),
+	// No profiles indexed: people are named by their handles.
+	profilesOf: async () => ({})
 }));
 // A person's profile and search read the index alone, as the calendar feed does.
 const indexed = () => ({ records: [...mocks.index.values()], profiles: [] });
@@ -337,6 +339,55 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(shown).toContain('Open day');
 		expect(shown).not.toContain('Members supper');
 		expect(shown).not.toContain(SECRET);
+	});
+});
+
+// An event a member posted in the calendar, as atmo.garden lets any member: atmo never writes it
+// anywhere, and a member's answer to it, like their answer to the group's, stays in the space.
+describe('an event a member posted in the calendar', () => {
+	const ALICE = 'did:plc:alice';
+	const PICNIC = '3lpicnic';
+	const bob = () => ({
+		did: MEMBER,
+		scope: `atproto ${GUEST_SCOPE}`,
+		handle: calendar.personHandle(MEMBER)
+	});
+
+	beforeEach(() => {
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		calendar.state.memberEvents.set(`${ALICE}/${PICNIC}`, event('Members picnic'));
+		mocks.notified.length = 0;
+		calendar.state.sent.length = 0;
+	});
+
+	it("answers at its author's public page as for a key never used", async () => {
+		const page = (rkey: string) =>
+			answer(() =>
+				eventPage({
+					params: { actor: ALICE, rkey },
+					locals: { did: MEMBER, session: {} },
+					url: new URL(`https://atmo.example/p/${ALICE}/e/${rkey}`)
+				} as never)
+			);
+		const made = await page(MADE_UP);
+		expect(made).toMatchObject({ status: 404 });
+		expect(await page(PICNIC)).toEqual(made);
+	});
+
+	it('takes an answer in the calendar space, telling the index nothing and writing nothing public', async () => {
+		const shown = await readMembersOnlyEventPage(bob(), PINNED, PICNIC, ALICE);
+		expect(shown?.event).toMatchObject({ name: 'Members picnic', did: ALICE });
+		const key = await putMembersOnlyRsvp(bob(), GROUP, {
+			rkey: PICNIC,
+			author: ALICE,
+			status: 'going',
+			cid: shown!.event.cid ?? null
+		});
+		expect(calendar.state.rsvps.has(`${MEMBER}/${key}`)).toBe(true);
+		expect(mocks.notified).toEqual([]);
+		expect(calendar.state.sent.filter(([, nsid]) => nsid.startsWith('com.atproto.repo.'))).toEqual(
+			[]
+		);
 	});
 });
 

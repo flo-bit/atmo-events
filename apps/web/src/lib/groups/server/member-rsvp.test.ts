@@ -13,6 +13,8 @@ import {
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
+import { createSpaceRepo } from '@atmo-dev/groups/space';
+import * as TID from '@atcute/tid';
 import { forgetGroups, groups } from './groups';
 
 const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>(), namePeople: vi.fn() }));
@@ -201,6 +203,127 @@ describe("a member's RSVP to a members-only event", () => {
 	});
 });
 
+describe('an event a member posted in the calendar, as atmo.garden lets any member', () => {
+	const ALICE = 'did:plc:alice';
+	const MALLORY = 'did:plc:mallory';
+	const PICNIC = '3lpicnic';
+	const PICNIC_URI = `${CALENDAR}/${ALICE}/community.lexicon.calendar.event/${PICNIC}`;
+	/** As atmo.garden's saveEvent writes it: in the member's own repo in the calendar. */
+	const posts = (did: string, rkey: string, value: Record<string, unknown>) =>
+		createSpaceRepo({ did, handle: calendar.personHandle(did) }).put(
+			CALENDAR,
+			'community.lexicon.calendar.event',
+			rkey,
+			value
+		);
+	const asked = () =>
+		mocks.networkFetch.mock.calls.map(([input]) => decodeURIComponent(String(input)));
+
+	beforeEach(async () => {
+		await posts(ALICE, PICNIC, event('Picnic'));
+		calendar.state.sent.length = 0;
+	});
+
+	it('is shown by its author, hosted by them, answered as atmo.garden answers it, and taken back', async () => {
+		const page = await readMembersOnlyEventPage(bob(), PINNED, PICNIC, ALICE);
+		expect(page).toMatchObject({
+			event: { name: 'Picnic', did: ALICE, rkey: PICNIC, uri: PICNIC_URI },
+			host: { did: ALICE }
+		});
+		const cid = page!.event.cid!;
+		calendar.state.sent.length = 0;
+		const key = await putMembersOnlyRsvp(bob(), GROUP, {
+			rkey: PICNIC,
+			author: ALICE,
+			status: 'going',
+			cid
+		});
+		// The subject atmo.garden's rsvp writes: the event's space address by its author, and its CID.
+		expect(writes()).toEqual([
+			[
+				BOB,
+				'com.atproto.space.putRecord',
+				expect.objectContaining({
+					rkey: key,
+					record: expect.objectContaining({ subject: { uri: PICNIC_URI, cid } })
+				})
+			]
+		]);
+		// A TID of its own, the same each time, and never the event's key, which the group's event
+		// under that key answers under.
+		expect(TID.validate(key)).toBe(true);
+		expect(key).not.toBe(PICNIC);
+		expect(
+			await putMembersOnlyRsvp(bob(), GROUP, {
+				rkey: PICNIC,
+				author: ALICE,
+				status: 'interested',
+				cid
+			})
+		).toBe(key);
+		expect((await readMembersOnlyEventPage(bob(), PINNED, PICNIC, ALICE))?.viewerStatus).toBe(
+			'interested'
+		);
+		await deleteMembersOnlyRsvp(bob(), GROUP, PICNIC, ALICE);
+		expect(calendar.state.rsvps.size).toBe(0);
+	});
+
+	it("is kept apart from the group's own event under the same key, and counts atmo.garden's answers", async () => {
+		calendar.state.events.set(PICNIC, event('Group picnic'));
+		const groupCid = (await readMembersOnlyEventPage(bob(), PINNED, PICNIC))!.event.cid!;
+		const theirCid = (await readMembersOnlyEventPage(bob(), PINNED, PICNIC, ALICE))!.event.cid!;
+		await putMembersOnlyRsvp(bob(), GROUP, { rkey: PICNIC, status: 'going', cid: groupCid });
+		await putMembersOnlyRsvp(bob(), GROUP, {
+			rkey: PICNIC,
+			author: ALICE,
+			status: 'notgoing',
+			cid: theirCid
+		});
+		// Carol answered in atmo.garden, under a fresh key.
+		calendar.state.rsvps.set(`${CAROL}/3lgarden`, {
+			$type: 'community.lexicon.calendar.rsvp',
+			status: 'community.lexicon.calendar.rsvp#going',
+			subject: { uri: PICNIC_URI, cid: theirCid },
+			createdAt: '2026-11-01T00:00:00.000Z'
+		});
+		expect((await readMembersOnlyEventPage(bob(), PINNED, PICNIC))?.viewerStatus).toBe('going');
+		const theirs = await readMembersOnlyEventPage(bob(), PINNED, PICNIC, ALICE);
+		expect(theirs).toMatchObject({
+			viewerStatus: 'notgoing',
+			attendees: { going: [{ did: CAROL }], goingCount: 1 }
+		});
+		await deleteMembersOnlyRsvp(bob(), GROUP, PICNIC, ALICE);
+		expect([...calendar.state.rsvps.keys()].sort()).toEqual([
+			`${BOB}/${PICNIC}`,
+			`${CAROL}/3lgarden`
+		]);
+	});
+
+	it('is not there, alike, in a repo the calendar does not list as a writer, which is never asked', async () => {
+		await posts(MALLORY, PICNIC, event('Picnic'));
+		calendar.state.offWriters.add(MALLORY);
+		await posts(ALICE, '3lnostart', {
+			$type: 'community.lexicon.calendar.event',
+			name: 'No start'
+		});
+		calendar.state.sent.length = 0;
+		mocks.networkFetch.mockClear();
+		for (const [author, rkey] of [
+			[MALLORY, PICNIC],
+			[ALICE, '3lmadeup'],
+			[ALICE, '3lnostart'],
+			['not-a-did', PICNIC]
+		]) {
+			expect(await readMembersOnlyEventPage(bob(), PINNED, rkey, author)).toBeNull();
+			await expect(
+				putMembersOnlyRsvp(bob(), GROUP, { rkey, author, status: 'going', cid: ANSWER_CID })
+			).rejects.toMatchObject({ reason: 'no-event' });
+		}
+		expect(asked().filter((url) => url.includes(MALLORY))).toEqual([]);
+		expect(writes()).toEqual([]);
+	});
+});
+
 describe('an answer atmo.garden wrote, under a key of its own', () => {
 	// atmo.garden gives each answer a fresh key and reads a person's newest.
 	const gardenAnswer = (status: string, createdAt: string) => ({
@@ -347,15 +470,10 @@ describe("who is going, on a members-only event's page", () => {
 			hangs(input) ? new Promise<Response>(() => {}) : calendar.fetch(input, init)
 		);
 		const started = Date.now();
-		const found = await readEventAnswers(
-			groups().person(bob()).reader(PINNED),
-			GROUP,
-			'r1',
-			CALENDAR,
-			{
-				waitMs: 200
-			}
-		);
+		const found = await readEventAnswers(groups().person(bob()).reader(PINNED), GROUP, CALENDAR, {
+			event: EVENT_URI,
+			waitMs: 200
+		});
 		expect(Date.now() - started).toBeLessThan(2000);
 		expect([...found.byMember]).toEqual([[BOB, 'going']]);
 		expect(found.partial).toBe(true);
@@ -375,15 +493,10 @@ describe("who is going, on a members-only event's page", () => {
 				if (theirs) inFlight--;
 			}
 		});
-		const found = await readEventAnswers(
-			groups().person(bob()).reader(PINNED),
-			GROUP,
-			'r1',
-			CALENDAR,
-			{
-				atOnce: 4
-			}
-		);
+		const found = await readEventAnswers(groups().person(bob()).reader(PINNED), GROUP, CALENDAR, {
+			event: EVENT_URI,
+			atOnce: 4
+		});
 		expect(found.byMember.size).toBe(20);
 		expect(found.partial).toBe(false);
 		expect(most).toBeLessThanOrEqual(4);

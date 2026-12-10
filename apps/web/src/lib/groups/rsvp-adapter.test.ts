@@ -9,7 +9,11 @@ const mocks = vi.hoisted(() => ({
 	createRecord: vi.fn(),
 	deleteRecord: vi.fn(),
 	uploadBlob: vi.fn(),
-	rsvpToMembersOnlyEvent: vi.fn(async () => ({ ok: true })),
+	// The key the server saved it under: the one the page showed, else the event's.
+	rsvpToMembersOnlyEvent: vi.fn(async (input: { rkey: string; answer?: string | null }) => ({
+		ok: true,
+		saved: input.answer ?? input.rkey
+	})),
 	cancelMembersOnlyRsvp: vi.fn(async () => ({ ok: true })),
 	invalidateAll: vi.fn()
 }));
@@ -24,7 +28,10 @@ vi.mock('@svelte-atproto/oauth/helper', () => ({ getRecord: vi.fn(), resolveHand
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), invalidateAll: mocks.invalidateAll }));
 vi.mock('$app/paths', () => ({
 	resolve: (path: string, params: Record<string, string>) =>
-		path.replace('[actor]', params.actor).replace('[rkey]', params.rkey)
+		path
+			.replace('[actor]', params.actor)
+			.replace('[author]', params.author)
+			.replace('[rkey]', params.rkey)
 }));
 vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: { show: vi.fn() } }));
 vi.mock('./members-only.remote', () => ({
@@ -88,5 +95,25 @@ describe("a member's RSVP to a members-only event", () => {
 	it('links the event to its own members-only page, not a public one', () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		expect(adapter.urls?.event?.(GROUP, RKEY)).toBe(`/(app)/groups/${GROUP}/events/${RKEY}`);
+	});
+
+	it("names a member's event by its author too, under the group, and offers no edit of it", async () => {
+		const ALICE = 'did:plc:alice';
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, null, ALICE);
+		// The kit asks with the host it shows, the member: the address stays under the group.
+		expect(adapter.urls?.event?.('alice.test', RKEY)).toBe(
+			`/(app)/groups/${GROUP}/events/${ALICE}/${RKEY}`
+		);
+		expect(adapter.urls?.edit?.('alice.test', RKEY)).toBeNull();
+		await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
+		await adapter.deleteRecord({ collection: RSVP, rkey: 'other' });
+		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith(
+			expect.objectContaining({ groupDid: GROUP, rkey: RKEY, author: ALICE })
+		);
+		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: RKEY,
+			author: ALICE
+		});
 	});
 });

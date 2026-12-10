@@ -91,7 +91,8 @@ describe('group writes', () => {
 			repo: GROUP,
 			collection: 'community.lexicon.calendar.event',
 			rkey: 'r',
-			record: { name: 'Meet' }
+			// The package names the record's type when the record does not.
+			record: { $type: 'community.lexicon.calendar.event', name: 'Meet' }
 		});
 		expect(mocks.notifyIndex).toHaveBeenCalledWith(uri);
 	});
@@ -170,6 +171,12 @@ describe('group writes', () => {
 		await expect(
 			uploadGroupBlob({ groupDid: GROUP, bytes: [1], mimeType: 'image/png' })
 		).rejects.toMatchObject({ status: 502, body: { message: 'Upload failed' } });
+		// An answer that names no record written is no save either.
+		mocks.handle.mockImplementation(async () => Response.json({}));
+		await expect(putGroupEvent({ groupDid: GROUP, rkey: 'r', record: {} })).rejects.toMatchObject({
+			status: 502,
+			body: { message: 'Saving the event failed' }
+		});
 		expect(mocks.notifyIndex).not.toHaveBeenCalled();
 	});
 });

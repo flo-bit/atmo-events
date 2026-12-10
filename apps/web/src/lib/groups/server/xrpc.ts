@@ -1,6 +1,7 @@
-// How group code tells failures apart. Reads and a person's own acts go through @atmo-dev/groups,
-// whose one error is `GroupsError`; writes to a group's public repo as the group go through
-// lib/spaces' XRPC, whose error is `XrpcError`. Each check here reads both.
+// How group code tells failures apart. Reads, a person's own acts and a group's public records go
+// through @atmo-dev/groups, whose one error is `GroupsError`; a picture uploaded as the group and
+// the read of its declaration go through lib/spaces' XRPC, whose error is `XrpcError`. Each check
+// here reads both.
 import { isGroupsError, isRefusal } from '@atmo-dev/groups';
 import {
 	OAuthResponseError,

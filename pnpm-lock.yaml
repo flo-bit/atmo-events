@@ -33,8 +33,8 @@ importers:
         specifier: 0.41.0
         version: 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
       '@atmo-dev/groups':
-        specifier: 0.3.0
-        version: 0.3.0(@atcute/lexicons@3.0.0)
+        specifier: 0.4.0
+        version: 0.4.0(@atcute/lexicons@3.0.0)
       '@atmo-dev/kit':
         specifier: 0.38.0
         version: 0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
@@ -410,8 +410,8 @@ packages:
       wrangler:
         optional: true
 
-  '@atmo-dev/groups@0.3.0':
-    resolution: {integrity: sha512-5NwFe6PCQtwjTMangNYefn8Qq1tFkw/7P66btDW+o4NrvT0e9QbthDHeuFMaEBHHWnEeqb0BYrCIxSayAgB9ew==}
+  '@atmo-dev/groups@0.4.0':
+    resolution: {integrity: sha512-evuAlh1ZXyznDyQY1r7UpmBvlVlZbgldOUUU2oyBpnxSNq06Y6vcIv0hV47sI8K5ZABKJGCt2svyUeBV95/yiA==}
     engines: {node: '>=22'}
 
   '@atmo-dev/kit@0.38.0':
@@ -3677,7 +3677,7 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@atmo-dev/groups@0.3.0(@atcute/lexicons@3.0.0)':
+  '@atmo-dev/groups@0.4.0(@atcute/lexicons@3.0.0)':
     dependencies:
       '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)
       '@atcute/cid': 2.5.0

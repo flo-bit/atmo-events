@@ -12,8 +12,10 @@ const mocks = vi.hoisted(() => ({
 	readCalendarSpace: vi.fn(),
 	readRolesAsPerson: vi.fn(),
 	pinnedGroup: vi.fn(),
-	calendarOnApproval: vi.fn()
+	calendarOnApproval: vi.fn(),
+	indexedNames: vi.fn()
 }));
+vi.mock('#lib/private-events/server/people.js', () => ({ indexedNames: mocks.indexedNames }));
 vi.mock('#lib/groups/server/context.js', () => ({
 	groupView: mocks.groupView,
 	requireGroupWriter: mocks.requireGroupWriter
@@ -265,10 +267,10 @@ describe("a group page's public events", () => {
 });
 
 describe("a group page's members-only events", () => {
-	const SUPPER = { name: 'Supper', rkey: 'r1', startsAt: '2099-01-01T18:00:00.000Z' };
+	const SUPPER = { name: 'Supper', rkey: 'r1', did: GROUP, startsAt: '2099-01-01T18:00:00.000Z' };
 	const person = (scope: string) => ({ did: ALICE, scope, handle: vi.fn() });
 	const MEMBER_SCOPE = `atproto ${GUEST_SCOPE}`;
-	const LIST = { events: [SUPPER], cutOff: false, privacy: 'private' };
+	const LIST = { events: [SUPPER], cutOff: false, membersPartial: false, privacy: 'private' };
 	const writer = { did: GROUP, handle: vi.fn(), origin: PINNED.origin };
 	/** Signed in with `scope`, seeing the group as `view`. */
 	const viewing = (scope: string, view: object) => {
@@ -291,10 +293,27 @@ describe("a group page's members-only events", () => {
 			events: [SUPPER],
 			unread: false,
 			stoppedAt: null,
+			membersPartial: false,
+			postedBy: {},
 			privacy: 'private'
 		});
 		expect(mocks.listMembersOnlyEvents).toHaveBeenCalledWith(caller, PINNED);
 		expect(page).toMatchObject({ access: null, calendar: null });
+	});
+
+	it("name who posted members' own events from atmo's index alone", async () => {
+		const DANA = 'did:plc:dana';
+		const ERIN = 'did:plc:erin';
+		const by = (did: string) => ({ ...SUPPER, rkey: `3l${did.slice(8)}`, did });
+		viewing(MEMBER_SCOPE, { member: true });
+		mocks.listMembersOnlyEvents.mockResolvedValue({
+			...LIST,
+			events: [SUPPER, by(DANA), by(ERIN)]
+		});
+		mocks.indexedNames.mockResolvedValue(new Map([[DANA, { displayName: 'Dana' }]]));
+		const page = await load(request('', ALICE));
+		expect(page.membersOnly).toMatchObject({ postedBy: { [DANA]: 'Dana', [ERIN]: null } });
+		expect(mocks.indexedNames).toHaveBeenCalledWith([DANA, ERIN]);
 	});
 
 	it.each([
@@ -307,6 +326,11 @@ describe("a group page's members-only events", () => {
 			'the list stopped at its limit',
 			{ ...LIST, cutOff: true, privacy: 'public' },
 			{ events: [SUPPER], unread: false, stoppedAt: 500, privacy: 'public' }
+		],
+		[
+			"not every member's own events could be read",
+			{ ...LIST, membersPartial: true },
+			{ events: [SUPPER], unread: false, membersPartial: true }
 		]
 	])('say so when %s, rather than that there are none', async (_, list, shown) => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

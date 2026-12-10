@@ -27,6 +27,6 @@ export async function confirmMembership(member: CallerSession, group: HostedGrou
 	try {
 		await writeConfirmation(member, group);
 	} catch (e) {
-		console.warn(`[groups] ${member.did} has no confirmation in ${group.did} yet: ${errorKind(e)}`);
+		console.warn(`[groups] a confirmation not written: ${errorKind(e)}`);
 	}
 }

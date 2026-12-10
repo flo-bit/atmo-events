@@ -367,19 +367,21 @@ describe("a person's links", () => {
 });
 
 describe('groupHandle', () => {
-	it('sends as the group, and logs each write by its method, never the token', async () => {
+	it('sends as the group, and logs each write by its method, never the token nor a DID', async () => {
 		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 		const session = {
 			did: GROUP,
 			handle: vi.fn(async () => new Response('{}', { status: 200 }))
 		};
-		const handle = groupHandle(session as never, ALICE);
+		const handle = groupHandle(session as never);
 		await handle('/xrpc/com.atproto.repo.getRecord?repo=x', { method: 'GET' });
 		expect(info).not.toHaveBeenCalled();
 		await handle('/xrpc/com.atproto.repo.createRecord', { method: 'POST', body: '{}' });
-		expect(info).toHaveBeenCalledExactlyOnceWith(
-			`[groups] ${GROUP} com.atproto.repo.createRecord for ${ALICE}: 200`
-		);
+		expect(info).toHaveBeenCalledOnce();
+		const [line] = info.mock.calls[0] as [string];
+		expect(line).toContain('com.atproto.repo.createRecord 200');
+		expect(line).not.toContain(GROUP);
+		expect(line).not.toContain(ALICE);
 	});
 	it('does not follow a redirect, and gives each request a time limit', async () => {
 		const session = {
@@ -388,7 +390,7 @@ describe('groupHandle', () => {
 				async () => new Response(null, { status: 302 })
 			)
 		};
-		const handle = groupHandle(session as never, ALICE);
+		const handle = groupHandle(session as never);
 		const res = await handle('/xrpc/org.atgrp.getGroup', { method: 'GET' });
 		expect(res.status).toBe(302);
 		const init = session.handle.mock.calls[0][1];

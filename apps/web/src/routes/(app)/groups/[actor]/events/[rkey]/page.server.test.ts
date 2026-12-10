@@ -30,6 +30,7 @@ vi.mock('#lib/groups/server/group-events.js', () => ({
 }));
 
 import { load } from './+page.server';
+import { load as loadMemberEvent } from '../[author]/[rkey]/+page.server';
 
 const GROUP = 'did:plc:group';
 const BOB = 'did:plc:bob';
@@ -123,7 +124,8 @@ describe("a members-only event's page", () => {
 		expect(mocks.readPage).toHaveBeenCalledWith(
 			expect.objectContaining({ did: BOB }),
 			{ did: GROUP, origin: 'https://host.example' },
-			RKEY
+			RKEY,
+			GROUP
 		);
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'no-store' });
 	});
@@ -231,5 +233,74 @@ describe("a members-only event's page", () => {
 		expect(await answer({ did: BOB, scope: GUEST_SCOPE })).toMatchObject({ status: 503 });
 		const logged = String(vi.mocked(console.error).mock.calls);
 		for (const secret of [BOB, RKEY, GROUP]) expect(logged).not.toContain(secret);
+	});
+});
+
+describe("an event a member posted, at its author's address", () => {
+	const ALICE = 'did:plc:alice';
+	const PICNIC = '3lpicnic';
+	const at = (viewer: Viewer, author: string, rkey = PICNIC) =>
+		(loadMemberEvent as (e: never) => Promise<unknown>)({
+			...(request(viewer, rkey) as object),
+			params: { actor: GROUP, author, rkey }
+		} as never).catch((e: unknown) => e);
+
+	beforeEach(() => {
+		// Bob may read Alice's picnic; the server decides it is hers and a writer's.
+		mocks.readPage.mockImplementation(
+			async (caller: { did: string }, _g: unknown, rkey: string, author: string) =>
+				caller.did === BOB && author === ALICE && rkey === PICNIC
+					? {
+							event: { ...EVENT, name: 'Picnic', rkey, did: ALICE, uri: 'u', cid: 'c' },
+							host: { did: ALICE, handle: 'alice.test', value: { displayName: 'Alice' } },
+							viewerStatus: null,
+							viewerKey: null,
+							privacy: 'private',
+							attendees: GOING,
+							answersPartial: false
+						}
+					: null
+		);
+	});
+
+	it('shows it to a member, hosted by the member, to answer and never to edit here', async () => {
+		group({ member: true, linked: { can: { membersOnly: true } } });
+		expect(await at(MEMBER, ALICE)).toMatchObject({
+			view: 'event',
+			pageTitle: 'Picnic',
+			actorDid: ALICE,
+			hostProfile: { did: ALICE, handle: 'alice.test', displayName: 'Alice' },
+			canRsvp: true,
+			canEdit: false
+		});
+		expect(mocks.readPage).toHaveBeenCalledWith(
+			expect.objectContaining({ did: BOB }),
+			{ did: GROUP, origin: 'https://host.example' },
+			PICNIC,
+			ALICE
+		);
+	});
+
+	it('tells anyone the server does not show it to what a made-up address tells them, and never reads it as the group', async () => {
+		const made = async (viewer: Viewer) => at(viewer, 'did:plc:nobody', '3lmadeup');
+		for (const [viewer, view] of [
+			[{ did: 'did:plc:carol', scope: `atproto ${GUEST_SCOPE}` }, { member: true }],
+			// A link may post the group's own; a member's is read with a member's own access alone.
+			[{ did: BOB, scope: 'atproto' }, { linked: { can: { membersOnly: true } } }]
+		] as const) {
+			group(view);
+			expect(await at(viewer, ALICE)).toEqual(await made(viewer));
+			expect(await at(viewer, ALICE)).toMatchObject({ status: 404, body: { message: NOT_FOUND } });
+		}
+		expect(mocks.readAsGroup).not.toHaveBeenCalled();
+	});
+
+	it("sends the group's own event to its one address, before anything is read", async () => {
+		group({ member: true });
+		expect(await at(MEMBER, GROUP, RKEY)).toMatchObject({
+			status: 308,
+			location: `/groups/${GROUP}/events/${RKEY}`
+		});
+		expect(mocks.readPage).not.toHaveBeenCalled();
 	});
 });

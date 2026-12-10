@@ -1,9 +1,12 @@
 // A group's members-only events, read from its calendar space: with a member's own access, which
 // the group host gives only to the group's roles, so the host decides who sees them; or as the
 // group, through a link that may post them, whose own records they are. The space may be one
-// another app made and writes to as well, so only the group's own records of the event collection
-// that are valid events are shown. Nothing is kept between requests, and the index never learns of
-// one. Each log names an operation, never a person or an event.
+// another app made and writes to as well: atmo.garden lets any member post an event there, kept in
+// their own repo in the space. So an event is its author's and its key together: the group's own,
+// or a member's, read with a member's own access from a repo the space's authority lists as a
+// writer, never as the group. Only records of the event collection that are valid events are
+// shown. Nothing is kept between requests, and the index never learns of one. Each log names an
+// operation, never a person, a group or an event.
 import * as v from '@atcute/lexicons/validations';
 import {
 	isCid,
@@ -12,15 +15,16 @@ import {
 	parsePublishedPolicy,
 	type RefusalReason,
 	type SpaceReader,
-	type SpaceRecord
+	type SpaceRecord,
+	type SpaceWriter
 } from '@atmo-dev/groups';
-import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
+import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION, spaceRecordUri } from '@atmo-dev/groups/ids';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
-import { calendarSpaceUri, eventCalendarSpace, membersOnlyEventUri } from '../calendar';
+import { calendarSkeyOf, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
@@ -107,10 +111,15 @@ function isEventImage(link: unknown): boolean {
 	return (link as { name?: unknown } | null)?.name === 'Event Image';
 }
 
-/** The event's address: in the calendar space its URI names, which a read checks; else `self`. */
-function eventUri(groupDid: string, record: SpaceRecord): string {
-	const space = eventCalendarSpace(groupDid, record.uri) ?? undefined;
-	return membersOnlyEventUri(groupDid, record.rkey, space);
+/** The event's address, in `author`'s repo: in the group's calendar space its URI names, which a
+ *  read checks; else `self`. */
+function eventUri(groupDid: string, author: string, record: SpaceRecord): string {
+	const named = parseSpaceRecordUri(record.uri);
+	const space =
+		named?.repo === author && calendarSkeyOf(named.space, groupDid) !== null
+			? named.space
+			: undefined;
+	return membersOnlyEventUri(groupDid, record.rkey, space, author);
 }
 
 /** Whether the record is a valid event with a start, which every page needs. Another app writing
@@ -119,10 +128,14 @@ function isEvent(value: Record<string, unknown>): boolean {
 	return typeof value.startsAt === 'string' && v.safeParse(eventSchema, value).ok;
 }
 
-/** As the event components take it: the record, its address beside it. No picture of any kind: a
- *  page would load it from wherever it points, telling a third party someone is reading it. Null for
- *  what isn't an event, and with no start. */
-export function membersOnlyEvent(groupDid: string, record: SpaceRecord): FlatEventRecord | null {
+/** As the event components take it: the record, its address beside it, and `did` its author, the
+ *  group or a member. No picture of any kind: a page would load it from wherever it points, telling
+ *  a third party someone is reading it. Null for what isn't an event, and with no start. */
+export function membersOnlyEvent(
+	groupDid: string,
+	record: SpaceRecord,
+	author = groupDid
+): FlatEventRecord | null {
 	if (record.collection !== GROUP_EVENT_COLLECTION) return null;
 	const value = { ...record.value };
 	delete value.media;
@@ -132,9 +145,9 @@ export function membersOnlyEvent(groupDid: string, record: SpaceRecord): FlatEve
 	return {
 		...(value as unknown as FlatEventRecord),
 		cid: record.cid,
-		did: groupDid,
+		did: author,
 		rkey: record.rkey,
-		uri: eventUri(groupDid, record)
+		uri: eventUri(groupDid, author, record)
 	};
 }
 
@@ -150,7 +163,7 @@ export function storedMembersOnlyEvent(
 		cid: record.cid,
 		did: groupDid,
 		rkey: record.rkey,
-		uri: eventUri(groupDid, record)
+		uri: eventUri(groupDid, groupDid, record)
 	};
 }
 
@@ -158,17 +171,136 @@ export function storedMembersOnlyEvent(
 export const MEMBERS_ONLY_LIST_LIMIT = 500;
 
 export interface MembersOnlyList {
+	/** The group's own, and those members wrote there, each by its author (`did`). */
 	events: FlatEventRecord[];
-	/** It stopped at `MEMBERS_ONLY_LIST_LIMIT` records with more to read, in whatever order the host
-	 *  lists them, so an upcoming event may be missing. */
+	/** It stopped at `MEMBERS_ONLY_LIST_LIMIT` of the group's records with more to read, in whatever
+	 *  order the host lists them, so an upcoming event may be missing. */
 	cutOff: boolean;
+	/** Events members wrote there may be missing: not every writer's repo was read (`MemberEvents`),
+	 *  or, through a link, none was. */
+	membersPartial: boolean;
 	/** Whether the space is still for members alone, read beside the events. */
 	privacy: CalendarPrivacy;
 }
 
-/** The group's records of the event collection in the space, and its published policy there: with
- *  a member's own access, each record checked against its CID, at the group's host as already
- *  checked; or as the group, its own records through its session. */
+/** A member's own events read from their repo in the calendar, at most: one page of the host's
+ *  100, so each writer read is one request to their server, and one for where it is. */
+export const MEMBER_EVENTS_LIMIT = 99;
+
+/** The most writers' repos a list reads for their own events: each read is about two requests
+ *  (their DID document, then one page of records), against the 50 a Worker may make for one page,
+ *  which the group page already comes near (planning: about 30 before these). */
+export const MEMBER_CALENDARS_LIMIT = 6;
+
+/** Whether `author` is a writer in the calendar, as its authority tracks them, with records there:
+ *  a member's event is read only from such a repo. */
+export function writesThere(writers: SpaceWriter[], author: string): boolean {
+	return writers.some((writer) => writer.did === author && !writer.empty);
+}
+
+/** `read` on each of `items`, `atOnce` at a time, none started once `stopped()` says so. */
+async function eachAtOnce<T>(
+	items: T[],
+	atOnce: number,
+	stopped: () => boolean,
+	read: (item: T) => Promise<void>
+): Promise<void> {
+	const waiting = [...items];
+	const next = async () => {
+		for (let item = waiting.shift(); item !== undefined && !stopped(); item = waiting.shift()) {
+			await read(item);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(atOnce, waiting.length) }, next));
+}
+
+export interface MemberEvents {
+	events: FlatEventRecord[];
+	/** Some may be missing: more writers than `MEMBER_CALENDARS_LIMIT`, a repo with more than
+	 *  `MEMBER_EVENTS_LIMIT`, one that could not be read or was not read in time, or the writers
+	 *  could not be listed. */
+	partial: boolean;
+}
+
+/** The events members wrote in their own repos in the calendar, with a member's own access: each
+ *  writer the authority tracks with records there, the group left out, `first` (the reader, whose
+ *  own always show) before the rest, at most `MEMBER_CALENDARS_LIMIT` of them, a few at a time and
+ *  for `waitMs` in all. Never throws: what could not be read makes it `partial`. `writers` is the
+ *  authority's list when the caller has already asked for it. */
+export async function readMemberEvents(
+	reader: SpaceReader,
+	groupDid: string,
+	space: string,
+	{
+		first = '',
+		writers = reader.writers(space),
+		waitMs = ANSWERS_WAIT_MS,
+		atOnce = ANSWERS_AT_ONCE,
+		limit = MEMBER_CALENDARS_LIMIT
+	}: {
+		first?: string;
+		writers?: Promise<SpaceWriter[]>;
+		waitMs?: number;
+		atOnce?: number;
+		limit?: number;
+	} = {}
+): Promise<MemberEvents> {
+	const events: FlatEventRecord[] = [];
+	let partial = false;
+	let late = false;
+	const reading = (async () => {
+		let authors: string[];
+		try {
+			authors = (await writers)
+				.filter((writer) => !writer.empty && writer.did !== groupDid)
+				.map((writer) => writer.did)
+				.sort((a, b) => Number(b === first) - Number(a === first));
+		} catch (e) {
+			console.info(`[groups] a calendar's writers unread for its events: ${errorKind(e)}`);
+			partial = true;
+			return;
+		}
+		if (authors.length > limit) partial = true;
+		await eachAtOnce(
+			authors.slice(0, limit),
+			atOnce,
+			() => late,
+			async (author) => {
+				try {
+					const listed = await reader.list({
+						space,
+						repo: author,
+						collection: GROUP_EVENT_COLLECTION,
+						max: MEMBER_EVENTS_LIMIT
+					});
+					if (listed.cutOff) partial = true;
+					if (late) return;
+					for (const record of listed.records) {
+						const event = membersOnlyEvent(groupDid, record, author);
+						if (event) events.push(event);
+					}
+				} catch (e) {
+					// Their repo holds nothing there.
+					if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') return;
+					console.info(`[groups] a member's events unread: ${errorKind(e)}`);
+					partial = true;
+				}
+			}
+		);
+	})();
+	if ((await within(reading, waitMs, () => 'late' as const)) === 'late') {
+		late = true;
+		partial = true;
+		console.info("[groups] a calendar's member events too slow to read them all");
+	}
+	// A copy: reads still running past the wait change nothing already shown.
+	return { events: [...events], partial };
+}
+
+/** The group's records of the event collection in the space, its published policy there, and the
+ *  events members wrote there: with a member's own access, each record checked against its CID, at
+ *  the group's host as already checked; or as the group, its own records through its session, and
+ *  no member's, which are read with a member's own access alone. */
 function calendarReads(holder: GroupWriter | CallerSession, group: GroupAt, space: string) {
 	if ('scope' in holder) {
 		const reader = groups().person(holder).reader(group);
@@ -180,78 +312,105 @@ function calendarReads(holder: GroupWriter | CallerSession, group: GroupAt, spac
 					collection: GROUP_EVENT_COLLECTION,
 					max: MEMBERS_ONLY_LIST_LIMIT
 				}),
-			privacy: () => readCalendarPrivacy(reader, group.did, space)
+			privacy: () => readCalendarPrivacy(reader, group.did, space),
+			members: () => readMemberEvents(reader, group.did, space, { first: holder.did })
 		};
 	}
 	const repo = createSpaceRepo(holder, { context: 'group-session' });
 	return {
 		list: () => repo.list(space, GROUP_EVENT_COLLECTION, { max: MEMBERS_ONLY_LIST_LIMIT }),
-		privacy: () => readCalendarPrivacy(holder, group.did, space)
+		privacy: () => readCalendarPrivacy(holder, group.did, space),
+		members: async (): Promise<MemberEvents> => ({ events: [], partial: true })
 	};
 }
 
-/** The group's events in its calendar space, up to a limit. Null when the holder may not read the
- *  space, or it is not there: the host answers both alike. A refusal of what the holder's sign-in
- *  grants throws (`isUngranted`), and so does any other failure, so "could not read" never passes
- *  for "none". */
+/** The group's events in its calendar space, up to a limit, and those members wrote there (with a
+ *  member's own access only). Null when the holder may not read the space, or it is not there: the
+ *  host answers both alike. A refusal of what the holder's sign-in grants throws (`isUngranted`),
+ *  and so does any other failure of the group's own, so "could not read" never passes for "none". */
 export async function listMembersOnlyEvents(
 	holder: GroupWriter | CallerSession,
 	group: GroupAt
 ): Promise<MembersOnlyList | null> {
 	const space = calendarSpaceUri(group.did);
 	const reads = calendarReads(holder, group, space);
-	// Never a throw: `unknown` when it could not be read.
+	// Neither throws: `unknown` and `partial` when they could not be read.
 	const privacy = reads.privacy();
+	const members = reads.members();
+	const withMembers = async (events: FlatEventRecord[], cutOff: boolean) => {
+		const theirs = await members;
+		return {
+			events: [...events, ...theirs.events],
+			cutOff,
+			membersPartial: theirs.partial,
+			privacy: await privacy
+		};
+	};
 	try {
 		const { records, cutOff } = await reads.list();
 		const events = records.flatMap((record) => membersOnlyEvent(group.did, record) ?? []);
-		return { events, cutOff, privacy: await privacy };
+		return await withMembers(events, cutOff);
 	} catch (e) {
 		// The group has written nothing there yet.
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { events: [], cutOff: false, privacy: await privacy };
+			return withMembers([], false);
 		}
 		if (isKeptOut(e)) return null;
 		throw e;
 	}
 }
 
-/** Null for an event that is not there and for a reader kept out alike, so a page cannot tell one
- *  from the other. Any other failure throws. */
+/** The event `rkey` in `author`'s repo in the calendar, the group's own by default. Null for an
+ *  event that is not there and for a reader kept out alike, so a page cannot tell one from the
+ *  other. Any other failure throws. A member's repo is read only once the caller has checked they
+ *  write there (`writesThere`). */
 export async function readMembersOnlyEvent(
 	reader: SpaceReader,
 	groupDid: string,
 	rkey: string,
-	space: string
+	space: string,
+	author = groupDid
 ): Promise<FlatEventRecord | null> {
 	try {
 		const found = await reader.get({
 			space,
-			repo: groupDid,
+			repo: author,
 			collection: GROUP_EVENT_COLLECTION,
 			rkey
 		});
-		return found ? membersOnlyEvent(groupDid, found) : null;
+		return found ? membersOnlyEvent(groupDid, found, author) : null;
 	} catch (e) {
 		if (isKeptOut(e)) return null;
 		throw e;
 	}
 }
 
-/** The key of the group's event in `space` that an RSVP's subject names, by the space record's
- *  address (`at:space/…`), as atmo and atmo.garden both write it. Null for anything else.
+/** The calendar's writers, as its authority tracks them; null when the reader is kept out, as a
+ *  page answers an event that is not there. Any other failure throws. */
+export async function readWriters(
+	reader: SpaceReader,
+	space: string
+): Promise<SpaceWriter[] | null> {
+	try {
+		return await reader.writers(space);
+	} catch (e) {
+		if (isKeptOut(e)) return null;
+		throw e;
+	}
+}
+
+/** The address of the event in `space`, the group's or a member's, that an RSVP's subject names,
+ *  by the space record's address (`at:space/…`), as atmo and atmo.garden both write it; null for
+ *  anything else. As `membersOnlyEventUri` writes it, so it is the same string as the event's.
  *
  *  The plain `at://group/community.lexicon.calendar.event/<key>` form is not taken: it is the address
  *  of the group's public event under that key, and keys are not kept apart for certain (the pages
  *  choose them), so an answer naming it may be an answer to the public event, never to be read as
  *  one to the members-only event. */
-export function answeredEvent(groupDid: string, space: string, subject: unknown): string | null {
+export function answeredEventUri(space: string, subject: unknown): string | null {
 	const named = parseSpaceRecordUri((subject as { uri?: unknown } | null | undefined)?.uri);
-	const ours =
-		named?.space === space &&
-		named.repo === groupDid &&
-		named.collection === GROUP_EVENT_COLLECTION;
-	return ours ? named.rkey : null;
+	if (named?.space !== space || named.collection !== GROUP_EVENT_COLLECTION) return null;
+	return spaceRecordUri(space, named.repo, GROUP_EVENT_COLLECTION, named.rkey);
 }
 
 /** One of a member's answers in the calendar, by its own key. */
@@ -284,20 +443,19 @@ const newestFirst = (a: OwnAnswer, b: OwnAnswer) =>
 	(a.key < b.key ? 1 : a.key > b.key ? -1 : 0);
 
 export interface OwnAnswers {
-	/** By the key of the group's event each names, newest first. */
-	byEvent: Map<string, OwnAnswer[]>;
+	/** By the address of the event each names (`answeredEventUri`), newest first. */
+	byEventUri: Map<string, OwnAnswer[]>;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
 }
 
-/** The member's own answers in the calendar, by the key of the group's event each names, newest
+/** The member's own answers in the calendar, by the address of the event each names, newest
  *  first: by `createdAt`, then by key. Each answer has a key of its own, which need not be the
  *  event's: atmo.garden gives each a new one and takes a person's newest, as this does, so an
  *  answer made there is theirs here too. None when their repo holds nothing there, which a host
  *  may say as "not found"; any other failure throws. */
 export async function readOwnAnswers(
 	reader: SpaceReader,
-	groupDid: string,
 	memberDid: string,
 	space: string
 ): Promise<OwnAnswers> {
@@ -312,29 +470,25 @@ export async function readOwnAnswers(
 		}));
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEvent: new Map(), cutOff: false };
+			return { byEventUri: new Map(), cutOff: false };
 		}
 		throw e;
 	}
-	const byEvent = new Map<string, OwnAnswer[]>();
+	const byEventUri = new Map<string, OwnAnswer[]>();
 	for (const { rkey, value } of records) {
 		const valid = validAnswer(value);
-		const event = valid && answeredEvent(groupDid, space, value.subject);
+		const event = valid && answeredEventUri(space, value.subject);
 		if (!valid || !event) continue;
-		byEvent.set(event, [...(byEvent.get(event) ?? []), { key: rkey, ...valid }]);
+		byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
 	}
-	for (const answers of byEvent.values()) answers.sort(newestFirst);
-	return { byEvent, cutOff };
+	for (const answers of byEventUri.values()) answers.sort(newestFirst);
+	return { byEventUri, cutOff };
 }
 
-/** The key of the group's event that a record in a member's repo there answers, as
- *  `readOwnAnswers` counts it; null when it is no valid answer to one. */
-export function answerOf(
-	groupDid: string,
-	space: string,
-	value: Record<string, unknown>
-): string | null {
-	return validAnswer(value) ? answeredEvent(groupDid, space, value.subject) : null;
+/** The address of the event that a record in a member's repo there answers, as `readOwnAnswers`
+ *  counts it; null when it is no valid answer to one. */
+export function answerEventUri(space: string, value: Record<string, unknown>): string | null {
+	return validAnswer(value) ? answeredEventUri(space, value.subject) : null;
 }
 
 /** The most members whose answers an event's page reads. */
@@ -354,26 +508,38 @@ export const ANSWERS_WAIT_MS = 3000;
 /** Members' answers read at once: each is a request to that member's own server. */
 export const ANSWERS_AT_ONCE = 8;
 
-/** Who answered the event, for a member reading its page: each writer in the calendar, as its
- *  authority tracks them, read for their own answers there with the reader's own access, as a
- *  private event's page reads its guests'. The group itself writes events, never answers, and
- *  `except` (the reader, whose own answers the page reads anyway) is left to the caller. A few at
- *  a time, and only for `waitMs` in all, so one member's slow server holds no one's page up: what
- *  is not read by then is left out. Never throws: what could not be read makes it `partial`. */
+/** Who answered the event (`event`, its address), for a member reading its page: each writer in
+ *  the calendar, as its authority tracks them (`writers`, when the caller has already asked), read
+ *  for their own answers there with the reader's own access, as a private event's page reads its
+ *  guests'. The group itself writes events, never answers, and `except` (the reader, whose own
+ *  answers the page reads anyway) is left to the caller. A few at a time, and only for `waitMs` in
+ *  all, so one member's slow server holds no one's page up: what is not read by then is left out.
+ *  Never throws: what could not be read makes it `partial`. */
 export async function readEventAnswers(
 	reader: SpaceReader,
 	groupDid: string,
-	rkey: string,
 	space: string,
-	{ waitMs = ANSWERS_WAIT_MS, atOnce = ANSWERS_AT_ONCE, except = '' } = {}
+	{
+		event,
+		writers = reader.writers(space),
+		waitMs = ANSWERS_WAIT_MS,
+		atOnce = ANSWERS_AT_ONCE,
+		except = ''
+	}: {
+		event: string;
+		writers?: Promise<SpaceWriter[]>;
+		waitMs?: number;
+		atOnce?: number;
+		except?: string;
+	}
 ): Promise<EventAnswers> {
 	const byMember = new Map<string, RsvpStatus>();
 	let partial = false;
 	let late = false;
 	const reading = (async () => {
-		let writers: string[];
+		let answering: string[];
 		try {
-			writers = (await reader.writers(space))
+			answering = (await writers)
 				.filter((writer) => !writer.empty && writer.did !== groupDid && writer.did !== except)
 				.map((writer) => writer.did);
 		} catch (e) {
@@ -381,22 +547,23 @@ export async function readEventAnswers(
 			partial = true;
 			return;
 		}
-		if (writers.length > ANSWERING_LIMIT) partial = true;
-		const waiting = writers.slice(0, ANSWERING_LIMIT);
-		const readNext = async () => {
-			for (let did = waiting.shift(); did !== undefined && !late; did = waiting.shift()) {
+		if (answering.length > ANSWERING_LIMIT) partial = true;
+		await eachAtOnce(
+			answering.slice(0, ANSWERING_LIMIT),
+			atOnce,
+			() => late,
+			async (did) => {
 				try {
-					const own = await readOwnAnswers(reader, groupDid, did, space);
+					const own = await readOwnAnswers(reader, did, space);
 					if (own.cutOff) partial = true;
-					const status = own.byEvent.get(rkey)?.[0]?.status;
+					const status = own.byEventUri.get(event)?.[0]?.status;
 					if (status) byMember.set(did, status);
 				} catch (e) {
 					console.info(`[groups] a member's answers unread: ${errorKind(e)}`);
 					partial = true;
 				}
 			}
-		};
-		await Promise.all(Array.from({ length: Math.min(atOnce, waiting.length) }, readNext));
+		);
 	})();
 	if ((await within(reading, waitMs, () => 'late' as const)) === 'late') {
 		late = true;

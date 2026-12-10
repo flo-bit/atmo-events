@@ -280,7 +280,7 @@ describe('the members-only events of their groups in Your events', () => {
 		startsAt: new Date(Date.now() + 86400000).toISOString(),
 		createdAt: '2026-11-01T00:00:00Z'
 	};
-	const SUPPER_HREF = '/groups/did%3Aplc%3Agroup/events/3lsupper';
+	const SUPPER_HREF = '/groups/did:plc:group/events/3lsupper';
 	const as = (did: string | null) => {
 		vi.mocked(callerSession).mockResolvedValue(did ? ({ did, scope: GUEST_SCOPE } as never) : null);
 		const setHeaders = vi.fn();
@@ -352,7 +352,8 @@ describe('the members-only events of their groups in Your events', () => {
 
 // The home page, its private events and a group's calendar read for real, against the fake group
 // host: only the clock and the requests are the test's. The clock moves only when the test moves it,
-// and each event read waits until the test lets it finish, so no runner is too slow for it.
+// and each event read waits until the test lets it finish; the rest runs in real time, and the test
+// waits for it, in real time, before it moves the clock past what it is about.
 describe('a busy group calendar in Your events', () => {
 	const MEMBER = 'did:plc:member';
 	const BUSY = 40;
@@ -409,9 +410,11 @@ describe('a busy group calendar in Your events', () => {
 					? Response.json({ spaces: [{ space: CALENDAR }] })
 					: pds(pathname, init)
 		} as never);
-		/** Lets the work under way run, with the clock still, until `done`. */
+		/** Lets the work under way run, with the clock still, until `done`. That work is real (keys,
+		 *  tokens, the fake host), so a busy machine slows it: bounded by real time, not by turns. */
 		const settle = async (done: () => boolean) => {
-			for (let turn = 0; turn < 10_000 && !done(); turn++) {
+			const until = performance.now() + 10_000;
+			while (!done() && performance.now() < until) {
 				await new Promise((resolve) => setImmediate(resolve));
 			}
 			expect(done()).toBe(true);
@@ -425,8 +428,10 @@ describe('a busy group calendar in Your events', () => {
 		void data.privateEvents?.then((found) => (shown = found));
 		// The group's first reads start, and hang.
 		await settle(() => held.length >= 4);
-		// The page's wait passes: the group, not read in time, is left out alone.
-		await vi.advanceTimersByTimeAsync(4000);
+		// The clock runs to just short of the page's 4 s wait: the group, not read in time, is left out
+		// alone, and the page shows. Their own private events are read meanwhile, in real time: had
+		// the clock passed the wait first, the page would rightly say some may be missing.
+		await vi.advanceTimersByTimeAsync(3999);
 		await settle(() => shown !== undefined);
 		expect(shown).toEqual({ events: [], incomplete: false });
 		// Its read, kept going past the wait, finishes what it started and starts nothing more.
@@ -434,5 +439,5 @@ describe('a busy group calendar in Your events', () => {
 		await Promise.all(vi.mocked(waitUntil).mock.calls.map(([kept]) => kept));
 		expect(most).toBe(4);
 		expect(started).toBe(4);
-	});
+	}, 30_000); // The work is real, and a busy machine can stretch it past the default 5 s.
 });

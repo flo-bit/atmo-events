@@ -190,7 +190,7 @@ describe('Your events on the home page', () => {
 			}
 		};
 		const supper = { ...DINNER, media: [thumbnail] } as FlatEventRecord;
-		const href = '/groups/did%3Aplc%3Agroup/events/3ldinner';
+		const href = '/groups/did:plc:group/events/3ldinner';
 		const body = await markup(
 			{ [DINNER.uri]: { href, group: { name: 'Knitters' } } },
 			{ mine: [supper] }

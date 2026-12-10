@@ -105,7 +105,7 @@ describe("a member's own members-only events, for Your events", () => {
 				'Members supper'
 			]);
 			expect(found.find(({ event }) => event.rkey === '3lsupper')).toMatchObject({
-				href: `/groups/${encodeURIComponent(GROUP)}/events/3lsupper`,
+				href: `/groups/${GROUP}/events/3lsupper`,
 				group: { name: shown }
 			});
 		}
@@ -145,6 +145,27 @@ describe("a member's own members-only events, for Your events", () => {
 		calendar.state.rsvps.set(`${MEMBER}/3lgardenold`, garden('notgoing', '2026-11-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${MEMBER}/3lgardennew`, garden('going', '2026-11-02T00:00:00Z'));
 		expect((await read()).map(({ event }) => event.name)).toContain('Members quiz');
+	});
+
+	it('lists one a member posted there, under its author, and none in a repo the calendar does not list as a writer', async () => {
+		const ALICE = 'did:plc:alice';
+		const MALLORY = 'did:plc:mallory';
+		for (const did of [ALICE, MALLORY]) {
+			calendar.state.memberEvents.set(`${did}/3lwalk`, event(`Walk by ${did}`));
+			calendar.state.rsvps.set(`${MEMBER}/3l${did.slice(8)}`, {
+				$type: RSVP,
+				status: `${RSVP}#going`,
+				subject: { uri: membersOnlyEventUri(GROUP, '3lwalk', CALENDAR, did), cid: ANSWER_CID }
+			});
+		}
+		calendar.state.offWriters.add(MALLORY);
+		const found = await read();
+		expect(found.find(({ event }) => event.did === ALICE)).toMatchObject({
+			event: { name: `Walk by ${ALICE}`, rkey: '3lwalk' },
+			href: `/groups/${GROUP}/events/${ALICE}/3lwalk`
+		});
+		expect(found.map(({ event }) => event.did)).not.toContain(MALLORY);
+		expect(found).toHaveLength(3);
 	});
 
 	it('stops listing them once the member has left the group or lost access', async () => {

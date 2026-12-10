@@ -61,13 +61,13 @@ export interface UpcomingPage {
 export async function browseUpcoming(cursor: string | null = null): Promise<UpcomingPage> {
 	const [page, servers] = await Promise.all([
 		listUpcomingGroups(cursor).catch((e) => {
-			console.error('[groups] the groups with events coming could not be read:', e);
+			console.error(`[groups] the groups with events coming could not be read: ${errorKind(e)}`);
 			return null;
 		}),
 		cursor
 			? []
 			: listGroupServers().catch((e) => {
-					console.error('[groups] the group servers could not be read:', e);
+					console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
 					return null;
 				})
 	]);
@@ -123,11 +123,11 @@ export async function browseDeclared({
 		// This site's group host's own list holds only the accounts it holds, of those that name it.
 		page = await listDeclaredGroups({ cursor, server, q });
 	} catch (e) {
-		console.error('[groups] the declaration index did not answer:', e);
+		console.error(`[groups] the declaration index did not answer: ${errorKind(e)}`);
 		return { groups: [], cursor: null, unavailable: true };
 	}
 	const labels = await readGroupLabels(page.dids).catch((e) => {
-		console.error('[groups] the groups could not be named from the database:', e);
+		console.error(`[groups] the groups could not be named from the database: ${errorKind(e)}`);
 		return new Map<string, never>();
 	});
 	return {
@@ -153,13 +153,15 @@ export async function browseDeclared({
  *  could not be listed. */
 export async function browseLinked(personDid: string): Promise<BrowseEntry[] | null> {
 	const dids = await linkedGroups(personDid).catch((e) => {
-		console.error(`[groups] ${personDid}'s linked groups could not be listed:`, e);
+		console.error(`[groups] the linked groups could not be listed: ${errorKind(e)}`);
 		return null;
 	});
 	if (dids === null) return null;
 	if (dids.length === 0) return [];
 	const labels = await readGroupLabels(dids).catch((e) => {
-		console.error('[groups] the linked groups could not be named from the database:', e);
+		console.error(
+			`[groups] the linked groups could not be named from the database: ${errorKind(e)}`
+		);
 		return new Map<string, never>();
 	});
 	return Promise.all(
@@ -262,7 +264,7 @@ export async function yourGroups(
 	const deadline = Date.now() + YOUR_GROUPS_LIMIT_MS;
 	const [here, confirmed, held] = await Promise.all([
 		canList && preferred
-			? inTime(actorGroups(caller, preferred), deadline, `the list at ${preferred}`)
+			? inTime(actorGroups(caller, preferred), deadline, "the preferred host's list")
 			: null,
 		canConfirm ? inTime(confirmedGroups(caller), deadline, 'the confirmed groups') : null,
 		// Which of the groups they confirmed in are at the preferred host, whose whole list then

@@ -506,6 +506,11 @@
 							upcoming ones may be missing here.
 						</p>
 					{/if}
+					{#if data.membersOnly.membersPartial && !data.membersOnly.unread}
+						<p class="text-base-600 dark:text-base-400 mb-4 text-sm" role="status">
+							Some events members posted themselves may be missing here.
+						</p>
+					{/if}
 					{#if data.membersOnly.unread}
 						<p class="text-base-600 dark:text-base-400 mb-4 text-sm" role="status">
 							Members-only events couldn't be loaded right now. Try again shortly.
@@ -515,9 +520,24 @@
 				{#if upcoming.length > 0}
 					<ul class="space-y-5">
 						{#each upcoming as { event, membersOnly } (event.uri)}
-							{@const editable = membersOnly ? postsMembersOnly : Boolean(group.linked?.can.post)}
+							<!-- A member's own event in the calendar: answered here, edited in atmo.garden. -->
+							{@const byMember = membersOnly && event.did !== group.did}
+							{@const editable = byMember
+								? false
+								: membersOnly
+									? postsMembersOnly
+									: Boolean(group.linked?.can.post)}
 							<li data-testid={membersOnly ? 'members-only-event' : 'event'}>
-								{#if membersOnly}
+								{#if byMember}
+									<EventCard
+										{event}
+										href={resolve('/(app)/groups/[actor]/events/[author]/[rkey]', {
+											actor: group.did,
+											author: event.did,
+											rkey: event.rkey
+										})}
+									/>
+								{:else if membersOnly}
 									<EventCard
 										{event}
 										href={resolve('/(app)/groups/[actor]/events/[rkey]', {
@@ -528,10 +548,15 @@
 								{:else}
 									<EventCard {event} actor={group.did} />
 								{/if}
-								{#if (membersOnly && membersAlone) || editable}
+								{#if (membersOnly && membersAlone) || editable || byMember}
 									<p class="mt-1 flex items-center gap-3 text-xs">
 										{#if membersOnly && membersAlone}
 											<Badge><Icon img={LockKeyhole} size={12} class="mr-1" />Members only</Badge>
+										{/if}
+										{#if byMember}
+											<span class="text-base-600 dark:text-base-400" data-testid="posted-by">
+												Posted by {data.membersOnly?.postedBy[event.did] ?? 'a member'}
+											</span>
 										{/if}
 										{#if editable}
 											<a

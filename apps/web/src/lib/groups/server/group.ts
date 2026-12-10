@@ -35,7 +35,7 @@ import {
 	type UpcomingPage
 } from './declared';
 import { ttlCache } from './limits';
-import { isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
+import { errorKind, isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
 
 export interface ResolvedGroup {
 	did: string;
@@ -144,7 +144,7 @@ export async function heldAtGroupHost(): Promise<string[] | null> {
 		reading = read;
 	}
 	return reading.catch((e) => {
-		console.warn('[groups] the group host did not say which groups it holds:', e);
+		console.warn(`[groups] the group host did not say which groups it holds: ${errorKind(e)}`);
 		return null;
 	});
 }
@@ -395,10 +395,10 @@ export async function notifyIndex(uri: string): Promise<void> {
 			input: { uris: [uri as ResourceUri] }
 		});
 		if (!res.ok || res.data.errors?.length) {
-			console.error(`[groups] the index did not take ${uri}`);
+			console.error('[groups] the index did not take a record');
 		}
 	} catch (e) {
-		console.error(`[groups] could not tell the index about ${uri}:`, e);
+		console.error(`[groups] could not tell the index about a record: ${errorKind(e)}`);
 	}
 }
 
@@ -413,7 +413,7 @@ export async function syncDeclarationIndex(groupDid: string, inRepo: boolean): P
 		if ((await isDeclared(groupDid)) === inRepo) return;
 		await notifyIndex(declarationUri(groupDid));
 	} catch (e) {
-		console.warn(`[groups] ${groupDid}: the index could not be asked for the declaration:`, e);
+		console.warn(`[groups] the index could not be asked for the declaration: ${errorKind(e)}`);
 	}
 }
 
@@ -434,7 +434,7 @@ export async function readCachedProfiles(dids: string[]): Promise<Map<string, Ca
 	try {
 		return await cachedProfiles(await groupsDatabase(), dids);
 	} catch (e) {
-		console.warn('[groups] the cached profiles could not be read:', e);
+		console.warn(`[groups] the cached profiles could not be read: ${errorKind(e)}`);
 		return new Map();
 	}
 }
