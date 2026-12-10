@@ -4,7 +4,17 @@
 import { P256Keypair } from '@atproto/crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
-import { ATMO, EVENT, PDS, authorize, createPerson, records, signIn, type Person } from './network';
+import {
+	ATMO,
+	EVENT,
+	PDS,
+	PDS2,
+	authorize,
+	createPerson,
+	records,
+	signIn,
+	type Person
+} from './network';
 
 const run = Date.now().toString(36);
 const eventName = `Secret dinner ${run}`;
@@ -14,7 +24,9 @@ let browser: Browser;
 /** Each person's browser, closed at the end whatever happened. */
 const contexts: BrowserContext[] = [];
 beforeAll(async () => {
-	browser = await chromium.launch();
+	// E2E_CHROMIUM_ARGS, split on |, e.g. --host-resolver-rules for a network on another loopback address.
+	const args = process.env.E2E_CHROMIUM_ARGS?.split('|').filter(Boolean) ?? [];
+	browser = await chromium.launch({ args });
 });
 afterAll(async () => {
 	await Promise.all(contexts.map((context) => context.close().catch(() => {})));
@@ -28,8 +40,8 @@ async function signedIn(who: Person, options?: Parameters<typeof signIn>[2]) {
 	return page;
 }
 
-async function xrpc(path: string, init: { token?: string; body?: unknown } = {}) {
-	const response = await fetch(new URL(`/xrpc/${path}`, PDS), {
+async function xrpc(path: string, init: { token?: string; body?: unknown; pds?: string } = {}) {
+	const response = await fetch(new URL(`/xrpc/${path}`, init.pds ?? PDS), {
 		method: init.body ? 'POST' : 'GET',
 		headers: {
 			...(init.token ? { authorization: `Bearer ${init.token}` } : {}),
@@ -45,7 +57,7 @@ async function xrpc(path: string, init: { token?: string; body?: unknown } = {})
 async function askToRead(who: Person, space: string) {
 	const delegated = await xrpc(
 		`com.atproto.space.getDelegationToken?${new URLSearchParams({ space })}`,
-		{ token: who.token }
+		{ token: who.token, pds: who.pds }
 	);
 	expect(delegated.status).toBe(200);
 	const key = await P256Keypair.create();
@@ -80,7 +92,8 @@ describe('a private event on a PDS with spaces', () => {
 
 	it('is made by its host, in a space on their PDS and not in their public repo', async () => {
 		host = await createPerson(`phost${run}`);
-		guest = await createPerson(`pguest${run}`);
+		// On the second PDS when there is one, so reads cross servers as a real guest's do.
+		guest = await createPerson(`pguest${run}`, PDS2);
 		outsider = await createPerson(`pout${run}`);
 
 		// Private events are asked for at login, by default, so hosting needs no further step.

@@ -11,7 +11,8 @@ import type { Capability } from '@svelte-atproto/oauth/permissions';
 import { HOST_SCOPES } from '../private-events/scopes.ts';
 
 // Shared with Vite: import only framework-free helpers, types and icon data.
-export const DEV_PORT = 5454;
+// ATMO_DEV_PORT moves it, so a second local network's atmo can run beside another's.
+export const DEV_PORT = Number(globalThis.process?.env?.ATMO_DEV_PORT) || 5454;
 
 // Writable calendar collections for the server-side record allowlist.
 // OAuth access is granted by community.lexicon.calendar.authFull below.

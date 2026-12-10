@@ -87,6 +87,7 @@
 		"@atcute/jetstream": "^3.0.0",
 		"@atcute/password-session": "^2.0.0",
 		"@atmo-dev/contrail": "0.41.0",
+		"@atmo-dev/contrail-spaces": "0.1.0",
 		"@atmo-dev/groups": "0.6.0",
 		"@atmo-dev/kit": "0.46.1",
 		"@internationalized/date": "^3.12.4",
