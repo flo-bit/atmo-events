@@ -1,7 +1,7 @@
 // How a page names a person it knows only by DID.
 import { env, waitUntil } from 'cloudflare:workers';
 import { profilesOf } from '#lib/contrail/index.js';
-import { spaceIdentity } from '#lib/spaces/server/space-credential.js';
+import { spaceIdentity } from '#lib/spaces/server/space-read.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
 
 export interface PublicProfile {

@@ -8,6 +8,7 @@ import * as v from '@atcute/lexicons/validations';
 import {
 	isCid,
 	isGroupsError,
+	type GroupAt,
 	parsePublishedPolicy,
 	type RefusalReason,
 	type SpaceReader,
@@ -22,8 +23,9 @@ import { mainSchema as eventSchema } from '../../../lexicon-types/types/communit
 import { calendarSpaceUri, eventCalendarSpace, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
 import type { GroupWriter } from './context';
-import { personAt } from './host';
-import { isPermissionRefusal, type PinnedGroup } from './person';
+import { groups } from './groups';
+import { isPermissionRefusal } from './person';
+import { within } from './limits';
 import { errorKind } from './xrpc';
 
 /** A refusal by the reader's own server of what their sign-in grants this site, or by the group
@@ -167,9 +169,9 @@ export interface MembersOnlyList {
 /** The group's records of the event collection in the space, and its published policy there: with
  *  a member's own access, each record checked against its CID, at the group's host as already
  *  checked; or as the group, its own records through its session. */
-function calendarReads(holder: GroupWriter | CallerSession, group: PinnedGroup, space: string) {
+function calendarReads(holder: GroupWriter | CallerSession, group: GroupAt, space: string) {
 	if ('scope' in holder) {
-		const reader = personAt(holder).reader(group);
+		const reader = groups().person(holder).reader(group);
 		return {
 			list: () =>
 				reader.list({
@@ -194,7 +196,7 @@ function calendarReads(holder: GroupWriter | CallerSession, group: PinnedGroup, 
  *  for "none". */
 export async function listMembersOnlyEvents(
 	holder: GroupWriter | CallerSession,
-	group: PinnedGroup
+	group: GroupAt
 ): Promise<MembersOnlyList | null> {
 	const space = calendarSpaceUri(group.did);
 	const reads = calendarReads(holder, group, space);
@@ -389,18 +391,10 @@ export async function readEventAnswers(
 		};
 		await Promise.all(Array.from({ length: Math.min(atOnce, waiting.length) }, readNext));
 	})();
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const deadline = new Promise<'late'>((resolve) => {
-		timer = setTimeout(() => resolve('late'), waitMs);
-	});
-	try {
-		if ((await Promise.race([reading, deadline])) === 'late') {
-			late = true;
-			partial = true;
-			console.info("[groups] a calendar's answers too slow to read them all");
-		}
-	} finally {
-		clearTimeout(timer);
+	if ((await within(reading, waitMs, () => 'late' as const)) === 'late') {
+		late = true;
+		partial = true;
+		console.info("[groups] a calendar's answers too slow to read them all");
 	}
 	// A copy: reads still running past the wait change nothing already shown.
 	return { byMember: new Map(byMember), partial };

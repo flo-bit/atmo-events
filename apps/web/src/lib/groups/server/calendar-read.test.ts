@@ -12,7 +12,7 @@ import {
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
-import { forgetGroups } from './groups';
+import { forgetGroups, groups } from './groups';
 
 const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>() }));
 vi.mock('#lib/atproto/network.js', () => ({
@@ -31,7 +31,6 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import { personAt } from './host';
 import {
 	isUngranted,
 	listMembersOnlyEvents,
@@ -45,7 +44,7 @@ const BOB = 'did:plc:bob';
 let calendar: ReturnType<typeof fakeCalendar>;
 const bob = () => ({ did: BOB, scope: 'atproto', handle: calendar.personHandle(BOB) });
 /** Bob's reader, at the group's host as pinned. */
-const reader = () => personAt(bob()).reader(PINNED);
+const reader = () => groups().person(bob()).reader(PINNED);
 const asked = () => mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
 /** Bob's newest answer to `r1`. */
 const ownStatus = async () =>

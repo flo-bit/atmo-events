@@ -13,9 +13,10 @@ import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
 import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
-import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { isGroupsError } from '@atmo-dev/groups/space';
 import {
 	credentialSpaceReader,
+	isSpaceAccessDenied,
 	type SpaceReader,
 	type SpaceRecord
 } from '#lib/spaces/server/space-read.js';
@@ -421,10 +422,13 @@ export async function readPrivateEventPage(
 	if (!event) return null;
 
 	const space = eventSpace(address);
-	const writers = await reader.writers(space).catch((e) => {
-		console.error(`[private-events] writers unread: ${errorKind(e)}`);
-		return null;
-	});
+	const writers = await reader.writers(space).then(
+		(listed) => listed.map(({ did }) => did),
+		(e) => {
+			console.error(`[private-events] writers unread: ${errorKind(e)}`);
+			return null;
+		}
+	);
 	const unread = new Set<string>();
 	const answers = new Map<string, RsvpStatus>();
 	const shown: { did: string; status: 'going' | 'interested' }[] = [];
@@ -528,7 +532,11 @@ export async function readPrivateEventPicture(
 	const picture = citedPicture((await readEvent(reader, address))?.media, cid);
 	if (!picture) return null;
 	const query = { space: eventSpace(address), repo: address.host, cid };
-	const bytes = await reader.blob(query, MAX_PICTURE_BYTES);
+	// One past the limit is not served, as one that is not there.
+	const bytes = await reader.blob(query, MAX_PICTURE_BYTES).catch((e) => {
+		if (isGroupsError(e, 'too-large')) return null;
+		throw e;
+	});
 	return bytes && { bytes, type: picture.content.mimeType };
 }
 

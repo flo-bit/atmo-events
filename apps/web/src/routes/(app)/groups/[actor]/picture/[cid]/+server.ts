@@ -8,7 +8,7 @@ import {
 	resolveGroup,
 	storeCachedProfile
 } from '#lib/groups/server/group.js';
-import { allowedHostOrigin } from '#lib/groups/server/host-api.js';
+import { groups } from '#lib/groups/server/groups.js';
 import { isSpaceRefused } from '#lib/groups/server/xrpc.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 
@@ -41,7 +41,7 @@ function unavailable(): Response {
 export async function GET({ params }) {
 	if (!groupsEnabled() || !isPictureCid(params.cid)) return notFound();
 	const group = await resolveGroup(params.actor);
-	const origin = group && allowedHostOrigin(group.pds);
+	const origin = group && groups().allowedOrigin(group.pds);
 	if (!group || !origin) return notFound();
 	const picture = (await readCachedProfiles([group.did])).get(group.did)?.avatar;
 	if (picture?.cid !== params.cid) return notFound();

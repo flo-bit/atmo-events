@@ -7,12 +7,12 @@
 // ahead when they point at a link to it. The note of a request turned down stays until a load of
 // the page, while they are not a member, finds it gone at the host, or for 90 days, so a
 // membership they come by in another way meanwhile, by an invite say, is confirmed by it too.
-// Deleted when they leave (./host.ts).
+// Deleted when they leave (../members.remote.ts).
 import { getRequestEvent } from '$app/server';
 import type { GroupAt as HostedGroup } from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { holdsConfirmationGrant } from '../scopes';
-import { personAt } from './host';
+import { groups } from './groups';
 import { groupsKV, listKeys } from './kv';
 import { errorKind } from './xrpc';
 
@@ -26,7 +26,7 @@ export async function writeConfirmation(
 	group: HostedGroup
 ): Promise<'written' | 'present' | 'skipped'> {
 	if (!holdsConfirmationGrant(member.scope, 'create', group.did)) return 'skipped';
-	return personAt(member).confirmMembership(group);
+	return groups().person(member).confirmMembership(group);
 }
 
 /** For a member's own act. A failure leaves them unconfirmed, and the group's page offers it. */
@@ -36,11 +36,6 @@ export async function confirmMembership(member: CallerSession, group: HostedGrou
 	} catch (e) {
 		console.warn(`[groups] ${member.did} has no confirmation in ${group.did} yet: ${errorKind(e)}`);
 	}
-}
-
-/** Whether the member's confirmation is in their repo, read at their own PDS. */
-export function hasConfirmation(member: CallerSession, group: HostedGroup): Promise<boolean> {
-	return personAt(member).hasConfirmation(group);
 }
 
 // A request to join made here, noted so the first load of the page after the host admits it writes

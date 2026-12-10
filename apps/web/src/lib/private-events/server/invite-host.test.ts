@@ -134,7 +134,13 @@ beforeEach(() => {
 describe('the host’s session, used for someone holding a link', () => {
 	it('reads exactly the link’s event record, from the host’s own repo', async () => {
 		const record = await readInvitedEvent(await link());
-		expect(record).toEqual({ uri: URI, cid: 'bafyevent', rkey: RKEY, value: RECORD });
+		expect(record).toEqual({
+			uri: URI,
+			cid: 'bafyevent',
+			collection: EVENT_COLLECTION,
+			rkey: RKEY,
+			value: RECORD
+		});
 		expect(mocks.restoreSession).toHaveBeenCalledExactlyOnceWith(HOST);
 		expect(sent).toEqual([
 			{

@@ -109,6 +109,9 @@ function identity(): IdentityResolver {
 	};
 }
 
+/** The groups read of a host's own list of a person's groups (`getGroups`), at most. */
+export const ACTOR_GROUPS_MAX = 500;
+
 let made: { trusted: string | null; groups: Groups } | undefined;
 
 /** One instance for the isolate, so the hosts it has checked are kept between requests; made again

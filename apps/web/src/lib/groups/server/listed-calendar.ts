@@ -8,6 +8,7 @@ import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { credentialSpaceReader } from '#lib/spaces/server/space-read.js';
 import { CALENDAR_SPACE_TYPE } from '../calendar';
 import { SELF_KEY } from '../ids';
+import { ttlCache } from './limits';
 import { errorKind } from './xrpc';
 
 /** `group`: its published policy is a group's. `not-group`: it is another kind, or not a calendar.
@@ -18,7 +19,7 @@ export type ListedCalendarKind = 'group' | 'not-group' | 'unknown';
 const KIND_TTL_MS = 60_000;
 /** Answers kept at most; the oldest goes first. */
 const KIND_MAX = 256;
-const kinds = new Map<string, { until: number; kind: Promise<ListedCalendarKind> }>();
+const kinds = ttlCache<Promise<ListedCalendarKind>>(KIND_TTL_MS, KIND_MAX);
 
 /** What a calendar space listed for `caller` is, read from the policy its authority publishes in
  *  it with the caller's own space credential. Never throws: a failed read is `unknown`, and is not
@@ -31,14 +32,12 @@ export function listedCalendarKind(
 	if (space.type !== CALENDAR_SPACE_TYPE) return Promise.resolve('not-group');
 	const key = `${caller.did}\n${spaceUri(space.authority, space.type, space.key)}`;
 	const kept = kinds.get(key);
-	if (kept && kept.until > Date.now()) return kept.kind;
+	if (kept) return kept;
 	const kind = readKind(caller, space).then((found) => {
-		if (found === 'unknown' && kinds.get(key)?.kind === kind) kinds.delete(key);
+		if (found === 'unknown' && kinds.get(key) === kind) kinds.delete(key);
 		return found;
 	});
-	kinds.delete(key);
-	kinds.set(key, { until: Date.now() + KIND_TTL_MS, kind });
-	while (kinds.size > KIND_MAX) kinds.delete(kinds.keys().next().value!);
+	kinds.set(key, kind);
 	return kind;
 }
 

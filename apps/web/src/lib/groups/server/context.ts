@@ -5,7 +5,7 @@
 import { waitUntil } from 'cloudflare:workers';
 import { error, redirect } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
-import { isRefusal } from '@atmo-dev/groups';
+import { isRefusal, type GroupAt } from '@atmo-dev/groups';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import {
 	ACTOR_GROUPS_NSID,
@@ -37,16 +37,15 @@ import {
 import { PROFILE_FRESH_MS } from './declared';
 import { groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
-import { allowedHostOrigin, groupHostCheck } from './host-api';
-import { confirmAdmitted, forgetJoinRequest, hasConfirmation, joinRequested } from './confirmation';
-import { actorGroups, hostLacksMethod, ownJoinRequest } from './host';
+import { ACTOR_GROUPS_MAX, groups } from './groups';
+import { groupHostCheck } from './host-api';
+import { within } from './limits';
+import { confirmAdmitted, forgetJoinRequest, joinRequested } from './confirmation';
 import {
 	isAmbiguousDenial,
-	isMemberAsPerson,
 	isPermissionRefusal,
 	readMetaAsPerson,
-	type PersonalMeta,
-	type PinnedGroup
+	type PersonalMeta
 } from './person';
 import {
 	groupHandle,
@@ -57,7 +56,14 @@ import {
 	unlinkGroup
 } from './sign-in';
 import { hasRoleDropNote, noteRoleDrop } from './role-note';
-import { errorKind, isLinkBroken, isRoleRefused, isSpaceRefused, type XrpcHandle } from './xrpc';
+import {
+	errorKind,
+	hostLacksMethod,
+	isLinkBroken,
+	isRoleRefused,
+	isSpaceRefused,
+	type XrpcHandle
+} from './xrpc';
 
 /** Byte for byte, so the causes cannot be told apart. */
 export const GROUP_NOT_FOUND = 'Group not found';
@@ -81,7 +87,7 @@ export interface GroupView {
 	home: string | null;
 	/** Its group host's own site: the origin of the PDS its DID document names. */
 	hostSite: GroupHostSite | null;
-	/** Whether this site acts at its group host at all, any host it asks (`allowedHostOrigin`) that
+	/** Whether this site acts at its group host at all, any host it asks (`allowedOrigin`) that
 	 *  passed the check of a group host (`groupHostCheck`): joining it, reading it with the caller's
 	 *  own access, and posting for it through a link. */
 	canAct: boolean;
@@ -162,18 +168,10 @@ async function linkedRead(
 	groupDid: string,
 	personDid: string
 ): Promise<LinkedRead> {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<'unreachable'>((resolve) => {
-		timer = setTimeout(() => {
-			console.warn(`[groups] ${groupDid}: ${personDid}'s link had no answer in time`);
-			resolve('unreachable');
-		}, LINKED_READ_LIMIT_MS);
+	return within(readLinked(session, groupDid, personDid), LINKED_READ_LIMIT_MS, () => {
+		console.warn(`[groups] ${groupDid}: ${personDid}'s link had no answer in time`);
+		return 'unreachable' as const;
 	});
-	try {
-		return await Promise.race([readLinked(session, groupDid, personDid), late]);
-	} finally {
-		clearTimeout(timer);
-	}
 }
 
 async function readLinked(
@@ -223,9 +221,10 @@ async function readLinked(
 	}
 }
 
-/** Whether the person's groups at the group's own host include it, by that host's own list; null
- *  when their sign-in can't ask for it, the host did not answer, or the list was cut off without
- *  it; `no-list` when the host has no such list, which is not the spec's. */
+/** Whether the person's groups at the group's own host include it, by that host's own list
+ *  (`org.atgrp.internal.getActorGroups`); null when their sign-in can't ask for it, the host did
+ *  not answer, or the list was cut off without it; `no-list` when the host has no such list, which
+ *  is not the spec's. */
 async function hostListsGroup(
 	caller: CallerSession,
 	groupDid: string,
@@ -233,8 +232,10 @@ async function hostListsGroup(
 ): Promise<boolean | null | 'no-list'> {
 	if (!holdsRpc(caller.scope, ACTOR_GROUPS_NSID)) return null;
 	try {
-		const { groups, cutOff } = await actorGroups(caller, hostOrigin);
-		if (groups.some((group) => group.did === groupDid)) return true;
+		const { groups: listed, cutOff } = await groups()
+			.person(caller)
+			.getGroups(hostOrigin, { max: ACTOR_GROUPS_MAX });
+		if (listed.some((group) => group.did === groupDid)) return true;
 		return cutOff ? null : false;
 	} catch (e) {
 		if (hostLacksMethod(e)) return 'no-list';
@@ -260,10 +261,10 @@ async function knowsGroup(
  *  could not tell, unless the list says they are not in it. */
 async function membershipOf(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: GroupAt
 ): Promise<boolean | null | 'no-permission'> {
 	try {
-		return await isMemberAsPerson(caller, group);
+		return await groups().person(caller).isMember(group);
 	} catch (e) {
 		if (isPermissionRefusal(e)) return 'no-permission';
 		if (isAmbiguousDenial(e)) {
@@ -298,17 +299,20 @@ interface PersonalRead {
  *  Otherwise only read, so the page can offer to confirm. */
 async function ownConfirmation(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: GroupAt
 ): Promise<boolean | null | 'admitted'> {
 	if (await joinRequested(caller.did, group.did)) {
 		return (await confirmAdmitted(caller, group)) ? 'admitted' : false;
 	}
-	return hasConfirmation(caller, group).catch((e) => {
-		console.warn(
-			`[groups] ${group.did}: ${caller.did}'s confirmation could not be read: ${errorKind(e)}`
-		);
-		return null;
-	});
+	return groups()
+		.person(caller)
+		.hasConfirmation(group)
+		.catch((e) => {
+			console.warn(
+				`[groups] ${group.did}: ${caller.did}'s confirmation could not be read: ${errorKind(e)}`
+			);
+			return null;
+		});
 }
 
 /** A request to join made here, for someone who is not a member: `waiting` by the note, unless the
@@ -317,18 +321,24 @@ async function ownConfirmation(
  *  stays, for the sign-ins that may not ask. */
 async function requestState(
 	caller: CallerSession,
-	group: ResolvedGroup
+	group: GroupAt
 ): Promise<'none' | 'waiting' | 'gone'> {
 	if (!(await joinRequested(caller.did, group.did))) return 'none';
 	if (!holdsRpc(caller.scope, JOIN_REQUEST_NSID)) return 'waiting';
-	const waiting = await ownJoinRequest(caller, group).catch((e) => {
-		// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
-		if (hostLacksMethod(e)) return null;
-		console.warn(
-			`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
-		);
-		return null;
-	});
+	// The host's own `org.atgrp.internal.getJoinRequest`, which answers with none once its admins
+	// decided the request, either way, or it was withdrawn, and never says which.
+	const waiting = await groups()
+		.person(caller)
+		.getJoinRequest(group)
+		.then((request) => request !== null)
+		.catch((e) => {
+			// The host cannot say, which is no failure: the note says alone, as for an older sign-in.
+			if (hostLacksMethod(e)) return null;
+			console.warn(
+				`[groups] ${caller.did}'s request to ${group.did} was not read back: ${errorKind(e)}`
+			);
+			return null;
+		});
 	if (waiting !== false) return 'waiting';
 	await forgetJoinRequest(caller.did, group.did);
 	return 'gone';
@@ -341,7 +351,7 @@ async function personalRead(
 	groupDid: string,
 	hostOrigin: string
 ): Promise<PersonalRead> {
-	const group: PinnedGroup = { did: groupDid, origin: hostOrigin };
+	const group: GroupAt = { did: groupDid, origin: hostOrigin };
 	let meta: PersonalMeta;
 	try {
 		meta = await readMetaAsPerson(caller, group);
@@ -415,15 +425,7 @@ async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicR
 		}
 	);
 	waitUntil(reading);
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<'no-answer'>((resolve) => {
-		timer = setTimeout(() => resolve('no-answer'), PUBLIC_READ_LIMIT_MS);
-	});
-	try {
-		return await Promise.race([reading, late]);
-	} finally {
-		clearTimeout(timer);
-	}
+	return within(reading, PUBLIC_READ_LIMIT_MS, () => 'no-answer' as const);
 }
 
 /** `person` is the caller's own session, for the page that reads the group as they may see it. */
@@ -438,7 +440,7 @@ export async function groupView(
 	/** Its group host, when it is one this site asks at all and not a server found to be no group
 	 *  host. Acts there are offered only once it passed the check; one down or slow is still read,
 	 *  as a stopped host is. */
-	const allowed = allowedHostOrigin(group.pds);
+	const allowed = groups().allowedOrigin(group.pds);
 	const checking = allowed === null ? null : groupHostCheck(allowed);
 
 	let linked: GroupView['linked'] = null;
@@ -549,8 +551,8 @@ export async function groupView(
 	}
 
 	const request =
-		personal.member === false && caller !== null
-			? await requestState(caller, group)
+		personal.member === false && caller !== null && hostOrigin !== null
+			? await requestState(caller, { did: group.did, origin: hostOrigin })
 			: ('none' as const);
 	const read = linked?.meta.profile ?? personal.meta?.profile;
 	const stored = read || bare ? null : (await readCachedProfiles([group.did])).get(group.did);
@@ -665,7 +667,7 @@ async function linkedWriter(
 	}
 	if (!session) error(404, GROUP_NOT_FOUND);
 	const group = await resolveGroup(groupDid);
-	const origin = group ? allowedHostOrigin(group.pds) : null;
+	const origin = group ? groups().allowedOrigin(group.pds) : null;
 	if (!group || !origin) error(404, GROUP_NOT_FOUND);
 	const stillAtHost = await linkStillAtHost(session, group);
 	if (stillAtHost === false) error(404, GROUP_NOT_FOUND);

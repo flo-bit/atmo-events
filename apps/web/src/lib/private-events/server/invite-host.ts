@@ -165,7 +165,13 @@ async function eventRecord(invite: VerifiedInvite, handle: XrpcHandle): Promise<
 		throw new InviteHostError('unavailable');
 	}
 	const value = found.value && typeof found.value === 'object' ? found.value : {};
-	return { uri, cid: found.cid, rkey: address.rkey, value: value as Record<string, unknown> };
+	return {
+		uri,
+		cid: found.cid,
+		collection: EVENT_COLLECTION,
+		rkey: address.rkey,
+		value: value as Record<string, unknown>
+	};
 }
 
 /** 1. The event's record, from the host's own repo in the event's own space. Throws

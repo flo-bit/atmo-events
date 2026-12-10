@@ -6,7 +6,6 @@ import {
 	confirmAdmitted,
 	confirmMembership,
 	forgetJoinRequest,
-	hasConfirmation,
 	joinRequested,
 	rememberJoinRequest,
 	requestedGroups,
@@ -93,25 +92,6 @@ describe('the requests to join noted for a person', () => {
 		await rememberJoinRequest('did:plc:alicea', 'did:plc:not-hers');
 		expect((await requestedGroups(ALICE)).sort()).toEqual(['did:plc:group', 'did:plc:other']);
 		expect(await requestedGroups('did:plc:bob')).toEqual([]);
-	});
-});
-
-describe('whether a member confirmed', () => {
-	it("reads their own confirmation in the group's members space, at their own PDS", async () => {
-		const person = member();
-		expect(await hasConfirmation(person, AT)).toBe(true);
-		const read = new URL(person.handle.mock.calls[0][0], 'https://pds.example');
-		expect(read.pathname).toBe('/xrpc/com.atproto.space.getRecord');
-		expect(Object.fromEntries(read.searchParams)).toEqual({
-			space: MEMBERS,
-			repo: ALICE,
-			collection: 'org.atgrp.confirmation',
-			rkey: 'self'
-		});
-		const none = member(undefined, () =>
-			Response.json({ error: 'RecordNotFound' }, { status: 400 })
-		);
-		expect(await hasConfirmation(none, AT)).toBe(false);
 	});
 });
 

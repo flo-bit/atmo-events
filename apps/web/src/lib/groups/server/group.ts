@@ -21,7 +21,6 @@ import {
 } from '../ids';
 import { groupHostUrl } from './enabled';
 import { groups, publicNamesNetwork } from './groups';
-import { allowedHostOrigin } from './host-api';
 import {
 	cachedProfiles,
 	cacheProfile,
@@ -36,6 +35,7 @@ import {
 	type GroupServer,
 	type UpcomingPage
 } from './declared';
+import { ttlCache, within } from './limits';
 import { isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
 
 export interface ResolvedGroup {
@@ -68,7 +68,7 @@ type LinkSession = Pick<OAuthSession, 'getTokenInfo'>;
 /** The host a link was approved at: the origin its token is for (`aud`), kept with the session, so
  *  read with no call to the host. Null when it is not a host this site asks. */
 export async function linkHost(session: LinkSession): Promise<string | null> {
-	return allowedHostOrigin((await session.getTokenInfo(false)).aud);
+	return groups().allowedOrigin((await session.getTokenInfo(false)).aud);
 }
 
 /** Whether the host a link was approved at is still the group's host today: the PDS its DID
@@ -79,7 +79,7 @@ export async function linkStillAtHost(
 	session: LinkSession,
 	group: Pick<ResolvedGroup, 'pds'>
 ): Promise<boolean | null> {
-	const host = allowedHostOrigin(group.pds);
+	const host = groups().allowedOrigin(group.pds);
 	if (host === null) return false;
 	let approvedAt: string | null;
 	try {
@@ -212,17 +212,13 @@ async function readHeld(origin: string): Promise<string[] | null> {
 	const kv = groupsKV();
 	const forgotten = heldForgotten;
 	const current = () => forgotten === heldForgotten;
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	const stop = new AbortController();
 	try {
-		const late = new Promise<never>((_, reject) => {
-			timer = setTimeout(() => {
-				const reason = new Error('listRepos had no answer in time');
-				stop.abort(reason);
-				reject(reason);
-			}, HELD_TIME_LIMIT_MS);
+		const dids = await within(listHeld(origin, stop.signal), HELD_TIME_LIMIT_MS, () => {
+			const reason = new Error('listRepos had no answer in time');
+			stop.abort(reason);
+			throw reason;
 		});
-		const dids = await Promise.race([listHeld(origin, stop.signal), late]);
 		if (current()) {
 			await kv
 				?.put(HELD_KEY, JSON.stringify({ origin, dids }), { expirationTtl: HELD_TTL_SECONDS })
@@ -242,8 +238,6 @@ async function readHeld(origin: string): Promise<string[] | null> {
 				.catch(() => {});
 		}
 		return null;
-	} finally {
-		clearTimeout(timer);
 	}
 }
 
@@ -260,16 +254,14 @@ async function home(): Promise<GroupHome | null> {
 const LISTED_TTL_MS = 60_000;
 /** Pages and server lists kept at most; the oldest goes first. */
 const LISTED_MAX = 32;
-const listed = new Map<string, { until: number; value: unknown }>();
+const listed = ttlCache<unknown>(LISTED_TTL_MS, LISTED_MAX);
 
 /** `read`'s answer under `key`, for LISTED_TTL_MS from when it was read. A failed read is not kept. */
 async function listedFor<T>(key: string, read: () => Promise<T>): Promise<T> {
 	const kept = listed.get(key);
-	if (kept && kept.until > Date.now()) return kept.value as T;
+	if (kept !== undefined) return kept as T;
 	const value = await read();
-	listed.delete(key);
-	listed.set(key, { until: Date.now() + LISTED_TTL_MS, value });
-	while (listed.size > LISTED_MAX) listed.delete(listed.keys().next().value!);
+	listed.set(key, value);
 	return value;
 }
 

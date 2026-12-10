@@ -1,7 +1,9 @@
-// A repo host's side of the record MAC (../space-mac.ts), for fakes: one KEM key that
-// every fake repo publishes as `#atproto_kem`, and a record read's answer as a host gives
-// it, computed by @atproto/space as on a real host. The reader's side is checked against
-// values computed outside the package in ../space-mac.test.ts.
+// A repo host's side of the record MAC, for fakes: one KEM key that every fake repo publishes
+// as `#atproto_kem`, and a record read's answer as a host gives it, computed by @atproto/space as
+// on a real host, so the reader (@atmo-dev/groups/space, on @atcute/space) is checked against
+// another implementation.
+import { encode } from '@atcute/cbor';
+import { CODEC_DCBOR, create, toString } from '@atcute/cid';
 import { P256Keypair } from '@atproto/crypto';
 import { parseCid } from '@atproto/lex-data';
 import {
@@ -12,7 +14,11 @@ import {
 	SpaceMacError
 } from '@atproto/space';
 
-import { MAC_REQUEST_HEADER, recordCid } from '../space-mac';
+/** The request header a reader asks for the MAC in. */
+const MAC_REQUEST_HEADER = 'accept-signature';
+
+/** The CID of a record's DRISL encoding. */
+const recordCid = async (value: unknown) => toString(await create(CODEC_DCBOR, encode(value)));
 
 type AtUriString = Parameters<typeof createRecordMacHeaders>[0];
 

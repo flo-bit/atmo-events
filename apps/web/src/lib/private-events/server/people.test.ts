@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitUntil } from 'cloudflare:workers';
-import { clearSpaceLookups } from '#lib/spaces/server/space-credential.js';
+import { clearSpaceLookups } from '#lib/spaces/server/space-read.js';
 import { HOST_SCOPE } from '../scopes';
 import { addGuest, namePeople, PrivateEventRefused } from './events';
 import { publicProfiles, verifiedHandle } from './people';

@@ -23,12 +23,6 @@ importers:
 
   apps/web:
     dependencies:
-      '@atcute/cbor':
-        specifier: ^2.3.8
-        version: 2.3.8(@atcute/cid@2.5.0)
-      '@atcute/cid':
-        specifier: ^2.5.0
-        version: 2.5.0
       '@atcute/jetstream':
         specifier: ^3.0.0
         version: 3.0.0(@atcute/cid@2.5.0)(@atcute/lexicons@3.0.0)(typescript@6.0.2)
@@ -44,15 +38,6 @@ importers:
       '@atmo-dev/kit':
         specifier: 0.38.0
         version: 0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
-      '@atproto/crypto':
-        specifier: 0.5.9
-        version: 0.5.9
-      '@atproto/lex-data':
-        specifier: 0.1.11
-        version: 0.1.11
-      '@atproto/space':
-        specifier: 0.1.0
-        version: 0.1.0
       '@internationalized/date':
         specifier: ^3.12.4
         version: 3.12.4
@@ -117,6 +102,12 @@ importers:
       '@atcute/bluesky':
         specifier: ^5.0.1
         version: 5.0.1(@atcute/lexicons@3.0.0)
+      '@atcute/cbor':
+        specifier: ^2.3.8
+        version: 2.3.8(@atcute/cid@2.5.0)
+      '@atcute/cid':
+        specifier: ^2.5.0
+        version: 2.5.0
       '@atcute/client':
         specifier: ^6.0.0
         version: 6.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2)
@@ -135,6 +126,15 @@ importers:
       '@atcute/tid':
         specifier: ^1.1.4
         version: 1.1.4
+      '@atproto/crypto':
+        specifier: 0.5.9
+        version: 0.5.9
+      '@atproto/lex-data':
+        specifier: 0.1.11
+        version: 0.1.11
+      '@atproto/space':
+        specifier: 0.1.0
+        version: 0.1.0
       '@cloudflare/workers-types':
         specifier: ^5.20261026.1
         version: 5.20261026.1

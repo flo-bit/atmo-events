@@ -11,9 +11,9 @@ import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
 import { SELF_KEY } from '../ids';
 import { readMembersOnlyEvent, readOwnAnswers } from './calendar-read';
 import { resolveGroup } from './group';
-import { allowedHostOrigin } from './host-api';
-import { personAt } from './host';
+import { groups } from './groups';
 import { groupHostName } from './known-group';
+import { within } from './limits';
 import { errorKind } from './xrpc';
 
 const ANSWERS: RsvpStatus[] = ['going', 'interested'];
@@ -57,11 +57,11 @@ async function inGroup(
 	const space = calendarSpaceUri(groupDid);
 	const group = await resolveGroup(groupDid);
 	// At a host this site does not ask, there is no event for anyone here, as on its page.
-	const origin = group ? allowedHostOrigin(group.pds) : null;
+	const origin = group ? groups().allowedOrigin(group.pds) : null;
 	if (!group || !origin) return NONE;
 	// One for the group, so its reads share one credential. A member taken out is refused it
 	// here, and this throws.
-	const reader = personAt(caller).reader({ did: groupDid, origin });
+	const reader = groups().person(caller).reader({ did: groupDid, origin });
 	// Each event they answered, by their newest answer to it, whichever app wrote it.
 	const own = await readOwnAnswers(reader, groupDid, caller.did, space);
 	const keys = [...own.byEvent]
@@ -126,19 +126,11 @@ export async function myGroupEvents(
 				return NONE;
 			});
 			if (!Number.isFinite(deadline)) return reading;
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			const late = new Promise<'late'>((resolve) => {
-				timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()));
-			});
-			try {
-				const events = await Promise.race([reading, late]);
-				if (events !== 'late') return events;
-				keepGoing(reading);
-				console.info("[groups] a group's calendar too slow for Your events");
-				return NONE;
-			} finally {
-				clearTimeout(timer);
-			}
+			const events = await within(reading, deadline - Date.now(), () => 'late' as const);
+			if (events !== 'late') return events;
+			keepGoing(reading);
+			console.info("[groups] a group's calendar too slow for Your events");
+			return NONE;
 		})
 	);
 	return {

@@ -11,6 +11,7 @@ import {
 	isGroupsError,
 	isRefusal,
 	parsePublishedPolicy,
+	type GroupAt,
 	type GroupRole,
 	type GroupsError,
 	type SpaceRecord
@@ -25,14 +26,8 @@ import { calendarPolicy, policyFitByDefaults, postingRolesOf } from './calendar-
 import { readCalendarPrivacy, readPublishedPolicy, type CalendarPrivacy } from './calendar-read';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
-import { personAt } from './host';
 import { pinnedGroup } from './member-rsvp';
-import {
-	defaultRolesAsPerson,
-	isPermissionRefusal,
-	readRolesAsPerson,
-	type PinnedGroup
-} from './person';
+import { defaultRolesAsPerson, isPermissionRefusal, readRolesAsPerson } from './person';
 import { errorKind, isLinkBroken, isRecordNotFound, isRoleRefused, xrpc } from './xrpc';
 
 const REFUSALS = {
@@ -196,11 +191,11 @@ export async function calendarSpaceState(writer: GroupWriter): Promise<CalendarS
  *  Throws when the calendar could not be read, as when it is not there or they may not read it. */
 export async function membersOnlyOnApproval(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: GroupAt
 ): Promise<'ready' | 'no-role' | null> {
 	const space = calendarSpaceUri(group.did);
 	const [published, roles] = await Promise.all([
-		readPublishedPolicy(personAt(caller).reader(group), group.did, space),
+		readPublishedPolicy(groups().person(caller).reader(group), group.did, space),
 		readRolesAsPerson(caller, group).catch((e) => {
 			console.info(`[groups] the person's roles unread for the calendar: ${errorKind(e)}`);
 			return null;

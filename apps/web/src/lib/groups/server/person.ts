@@ -20,7 +20,7 @@ import {
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { GroupJoinPolicy } from '../ids';
 import { shownMeta, type GroupMeta } from './group';
-import { personAt } from './host';
+import { groups } from './groups';
 import { errorKind } from './xrpc';
 
 export interface PersonalMeta extends GroupMeta {
@@ -29,16 +29,13 @@ export interface PersonalMeta extends GroupMeta {
 	joinPolicy: GroupJoinPolicy;
 }
 
-/** A group and the origin of its host, as already checked. */
-export type PinnedGroup = HostedGroup;
-
 /** The about record, the config and the published policy. Throws a refusal when the host does not
  *  let the person read the meta space. */
 export async function readMetaAsPerson(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: HostedGroup
 ): Promise<PersonalMeta> {
-	const meta = await personAt(caller).readMeta(group);
+	const meta = await groups().person(caller).readMeta(group);
 	return { ...shownMeta(meta), joinPolicy: meta.joinPolicy ?? 'approval' };
 }
 
@@ -53,24 +50,16 @@ export const isPermissionRefusal = (e: unknown): boolean =>
  *  reach the host: a reason to hide the space, never to act on it. */
 export const isAmbiguousDenial = (e: unknown): boolean => isRefusal(e, 'space-not-found');
 
-/** A member has a membership in the group's repo in its members space, keyed by their DID, which
- *  only members may read. A person the host does not let in is not a member; any other failure
- *  throws, a space their own PDS says is not there among them: it answers so for a refusal and
- *  also when it could not reach the host, so it says nothing either way. So does a refusal of the
- *  permission (`isPermissionRefusal`) or of the app. */
-export function isMemberAsPerson(caller: CallerSession, group: PinnedGroup): Promise<boolean> {
-	return personAt(caller).isMember(group);
-}
-
 /** The person's own roles, from their membership in the group's members space, read with their
- *  own access at the group's host as pinned, as `isMemberAsPerson` reads it; null when they hold
+ *  own access at the group's host as pinned, as the package's `isMember` reads it; null when they hold
  *  none. Throws when it could not be read, a refusal included. The package reads whether there is
  *  a membership, not its roles, so this reads the record itself. */
 export async function readRolesAsPerson(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: HostedGroup
 ): Promise<string[] | null> {
-	const found = await personAt(caller)
+	const found = await groups()
+		.person(caller)
 		.reader(group)
 		.get({
 			space: membersSpaceUri(group.did),
@@ -87,10 +76,11 @@ export async function readRolesAsPerson(
  *  they could not be read. */
 export async function defaultRolesAsPerson(
 	caller: CallerSession,
-	group: PinnedGroup
+	group: HostedGroup
 ): Promise<string[]> {
 	try {
-		const { records } = await personAt(caller)
+		const { records } = await groups()
+			.person(caller)
 			.reader(group)
 			.list({
 				space: membersSpaceUri(group.did),

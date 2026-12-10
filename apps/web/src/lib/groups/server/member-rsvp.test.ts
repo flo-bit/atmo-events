@@ -13,7 +13,7 @@ import {
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
-import { forgetGroups } from './groups';
+import { forgetGroups, groups } from './groups';
 
 const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>(), namePeople: vi.fn() }));
 // Names from what atmo's index already holds: here, Carol's alone.
@@ -40,7 +40,6 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 });
 
 import { readEventAnswers } from './calendar-read';
-import { personAt } from './host';
 import {
 	deleteMembersOnlyRsvp,
 	putMembersOnlyRsvp,
@@ -341,9 +340,15 @@ describe("who is going, on a members-only event's page", () => {
 			hangs(input) ? new Promise<Response>(() => {}) : calendar.fetch(input, init)
 		);
 		const started = Date.now();
-		const found = await readEventAnswers(personAt(bob()).reader(PINNED), GROUP, 'r1', CALENDAR, {
-			waitMs: 200
-		});
+		const found = await readEventAnswers(
+			groups().person(bob()).reader(PINNED),
+			GROUP,
+			'r1',
+			CALENDAR,
+			{
+				waitMs: 200
+			}
+		);
 		expect(Date.now() - started).toBeLessThan(2000);
 		expect([...found.byMember]).toEqual([[BOB, 'going']]);
 		expect(found.partial).toBe(true);
@@ -363,9 +368,15 @@ describe("who is going, on a members-only event's page", () => {
 				if (theirs) inFlight--;
 			}
 		});
-		const found = await readEventAnswers(personAt(bob()).reader(PINNED), GROUP, 'r1', CALENDAR, {
-			atOnce: 4
-		});
+		const found = await readEventAnswers(
+			groups().person(bob()).reader(PINNED),
+			GROUP,
+			'r1',
+			CALENDAR,
+			{
+				atOnce: 4
+			}
+		);
 		expect(found.byMember.size).toBe(20);
 		expect(found.partial).toBe(false);
 		expect(most).toBeLessThanOrEqual(4);

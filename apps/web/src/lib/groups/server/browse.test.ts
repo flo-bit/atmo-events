@@ -20,13 +20,19 @@ vi.mock('./group', () => ({
 	resolveGroup: mocks.resolveGroup,
 	groupHostOrigin: mocks.groupHostOrigin
 }));
-vi.mock('./host', async (actual) => ({
-	hostLacksMethod: (await actual<typeof import('./host')>()).hostLacksMethod,
-	actorGroups: mocks.actorGroups,
-	personAt: (caller: unknown) => ({
-		listConfirmedGroups: (options: unknown) => mocks.listConfirmedGroups(caller, options)
-	})
-}));
+vi.mock('./groups', async (actual) => {
+	const real = await actual<typeof import('./groups')>();
+	return {
+		...real,
+		groups: () => ({
+			...real.groups(),
+			person: (caller: unknown) => ({
+				getGroups: (origin: string) => mocks.actorGroups(caller, origin),
+				listConfirmedGroups: (options: unknown) => mocks.listConfirmedGroups(caller, options)
+			})
+		})
+	};
+});
 vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 vi.mock('./confirmation', () => ({ requestedGroups: mocks.requestedGroups }));
 
@@ -262,12 +268,14 @@ describe('yourGroups', () => {
 
 	it('names each group as the host shows it to a member, or by its handle', async () => {
 		listedAt[HERE] = [
-			{ did: 'did:plc:a', handle: 'a.groups.example', displayName: 'Knitters' },
-			{ did: 'did:plc:b', handle: 'b.groups.example', displayName: null }
+			{ did: 'did:plc:a', handle: 'a.groups.example', displayName: ' Knitters ' },
+			{ did: 'did:plc:b', handle: 'b.groups.example', displayName: null },
+			{ did: 'did:plc:c', handle: 'c.groups.example', displayName: '  ' }
 		];
 		expect((await listOf(person()))?.groups).toEqual([
 			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example' },
-			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' }
+			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' },
+			{ did: 'did:plc:c', name: 'c.groups.example', handle: 'c.groups.example' }
 		]);
 	});
 

@@ -5,7 +5,7 @@
 // given it one, else the event's) and the subject (the event's URI and CID, read with the member's
 // own access, which also proves the host lets them see it).
 import * as TID from '@atcute/tid';
-import { isGroupsError, isRefusal } from '@atmo-dev/groups';
+import { isGroupsError, isRefusal, type GroupAt } from '@atmo-dev/groups';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople } from '#lib/private-events/server/events.js';
@@ -23,9 +23,7 @@ import {
 	type CalendarPrivacy
 } from './calendar-read';
 import { resolveGroup } from './group';
-import { allowedHostOrigin } from './host-api';
-import { personAt } from './host';
-import type { PinnedGroup } from './person';
+import { groups } from './groups';
 import { errorKind } from './xrpc';
 
 const REFUSALS = {
@@ -57,9 +55,9 @@ function writeRefused(e: unknown): RsvpRefused {
 
 /** The group at its host, when that is a group host this site asks; null at any other, where it
  *  has no event for anyone here. */
-export async function pinnedGroup(groupDid: string): Promise<PinnedGroup | null> {
+export async function pinnedGroup(groupDid: string): Promise<GroupAt | null> {
 	const group = await resolveGroup(groupDid);
-	const origin = group ? allowedHostOrigin(group.pds) : null;
+	const origin = group ? groups().allowedOrigin(group.pds) : null;
 	return origin ? { did: groupDid, origin } : null;
 }
 
@@ -112,10 +110,10 @@ async function attendeesOf(answers: Map<string, RsvpStatus>): Promise<MembersOnl
  *  from their own repo in the calendar, with this member's own access. */
 export async function readMembersOnlyEventPage(
 	caller: CallerSession,
-	group: PinnedGroup,
+	group: GroupAt,
 	rkey: string
 ): Promise<MembersOnlyEventPage | null> {
-	const reader = personAt(caller).reader(group);
+	const reader = groups().person(caller).reader(group);
 	const space = calendarSpaceUri(group.did);
 	const event = await readMembersOnlyEvent(reader, group.did, rkey, space);
 	if (!event) return null;
@@ -157,7 +155,7 @@ export async function putMembersOnlyRsvp(
 	const space = calendarSpaceUri(groupDid);
 	// At a host this site does not ask: there is no event there for it to answer.
 	if (!group) throw new RsvpRefused('no-event');
-	const reader = personAt(caller).reader(group);
+	const reader = groups().person(caller).reader(group);
 	const event = await readMembersOnlyEvent(reader, groupDid, input.rkey, space).catch((e) => {
 		if (isUngranted(e)) throw new RsvpRefused('no-grant');
 		if (isGroupsError(e, 'not-a-group-host')) throw new RsvpRefused('no-event');
@@ -218,7 +216,12 @@ export async function deleteMembersOnlyRsvp(
 	const space = calendarSpaceUri(groupDid);
 	// Their answers to the event as read: only those are taken back. Kept out, which their own
 	// answers cannot be read past, the one under the event's key, as atmo writes it.
-	const keys = await readOwnAnswers(personAt(caller).reader(group), groupDid, caller.did, space)
+	const keys = await readOwnAnswers(
+		groups().person(caller).reader(group),
+		groupDid,
+		caller.did,
+		space
+	)
 		.then((found) => {
 			// Past the most read, an answer of theirs may be among those left, and would stay.
 			if (found.cutOff) throw new RsvpRefused('unchecked');

@@ -8,24 +8,23 @@ import { MEMBERSHIP_COLLECTION, membershipRkey, membersSpaceUri } from '@atmo-de
 
 const mocks = vi.hoisted(() => ({
 	readMeta: vi.fn(),
-	isMember: vi.fn(),
 	reader: vi.fn(),
 	get: vi.fn()
 }));
-vi.mock('./host', () => ({
-	personAt: () => ({
-		readMeta: mocks.readMeta,
-		isMember: mocks.isMember,
-		reader: (group: unknown) => {
-			mocks.reader(group);
-			return { get: mocks.get };
-		}
+vi.mock('./groups', () => ({
+	groups: () => ({
+		person: () => ({
+			readMeta: mocks.readMeta,
+			reader: (group: unknown) => {
+				mocks.reader(group);
+				return { get: mocks.get };
+			}
+		})
 	})
 }));
 
 import {
 	isAmbiguousDenial,
-	isMemberAsPerson,
 	isPermissionRefusal,
 	readMetaAsPerson,
 	readRolesAsPerson
@@ -93,14 +92,6 @@ describe('a group read with the person’s own access', () => {
 		const denied = new GroupsError('refused', 'no', { reason: 'no-permission' });
 		mocks.readMeta.mockRejectedValue(denied);
 		await expect(readMetaAsPerson(ALICE, GROUP)).rejects.toBe(denied);
-	});
-});
-
-describe('whether the person is a member', () => {
-	it("asks at the group's host, at the origin already checked", async () => {
-		mocks.isMember.mockResolvedValue(true);
-		expect(await isMemberAsPerson(ALICE, GROUP)).toBe(true);
-		expect(mocks.isMember).toHaveBeenCalledWith(GROUP);
 	});
 });
 
