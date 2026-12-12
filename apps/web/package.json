@@ -92,7 +92,7 @@
 		"@internationalized/date": "^3.12.4",
 		"@number-flow/svelte": "^0.4.2",
 		"@sketchyicons/svelte": "^0.5.0",
-		"@svelte-atproto/oauth": "^0.9.0",
+		"@svelte-atproto/oauth": "^0.10.0",
 		"@tailwindcss/typography": "^0.5.20",
 		"@takumi-rs/helpers": "2.18.2",
 		"@takumi-rs/wasm": "2.18.2",

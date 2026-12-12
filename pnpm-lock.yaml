@@ -48,8 +48,8 @@ importers:
         specifier: ^0.5.0
         version: 0.5.0(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@svelte-atproto/oauth':
-        specifier: ^0.9.0
-        version: 0.9.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)
+        specifier: ^0.10.0
+        version: 0.10.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)
       '@tailwindcss/typography':
         specifier: ^0.5.20
         version: 0.5.20(tailwindcss@4.3.3)
@@ -1321,8 +1321,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@svelte-atproto/oauth@0.9.0':
-    resolution: {integrity: sha512-ZsUpMNYvkjKe73eyG1ug+HYDjDo/HGwMvsF2Xb7Vo4Ut0FMaCFnGoR6doeV3YwSaD+KEHFBKMIT6tpPw8DBJBQ==}
+  '@svelte-atproto/oauth@0.10.0':
+    resolution: {integrity: sha512-FD0sWmyL5a2cyedqkcuAaeF5z4hQGLqqpliX1CEWjuZoSBhsbvEJScS02aDK2CRWs79i5ID2BEyXx1FWINPpIw==}
     hasBin: true
     peerDependencies:
       '@sveltejs/kit': ^2.63.0 || ^3.0.0
@@ -4578,7 +4578,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@svelte-atproto/oauth@0.9.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)':
+  '@svelte-atproto/oauth@0.10.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)':
     dependencies:
       '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
       '@atcute/bluesky': 5.0.1(@atcute/lexicons@3.0.0)
@@ -4587,6 +4587,7 @@ snapshots:
       '@atcute/lexicons': 3.0.0
       '@atcute/oauth-browser-client': 6.0.0(@atcute/identity-resolver@3.0.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2)
       '@atcute/oauth-node-client': 3.0.0(@atcute/identity-resolver@3.0.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2)
+      '@atcute/oauth-types': 1.1.0(typescript@6.0.2)
       '@atcute/tid': 1.1.4
       '@sveltejs/kit': 3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.57.3(@typescript-eslint/types@8.72.1)
