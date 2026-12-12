@@ -48,7 +48,10 @@ describe("a person's sign-in permissions, with groups", () => {
 			'include:org.atgrp.authParticipate',
 			'rpc:org.atgrp.internal.getActorGroups?aud=*',
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
-			'space:org.atgrp.members?authority=*&action=read_self'
+			'space:org.atgrp.members?authority=*&action=read_self',
+			// A group's calendar in one listing at its host: declared from the start, so no one who
+			// joins a group is asked a second time for it.
+			'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
 		];
 		// Private events declare the guest scope already, which groups ask for too: it is declared once.
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([

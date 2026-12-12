@@ -46,6 +46,7 @@ vi.mock('#lib/server/profile-counts.js', () => ({ getProfileCounts: mocks.getPro
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 
 import {
+	CALENDAR_LISTING_SCOPE,
 	CONFIRMED_GROUPS_SCOPE,
 	JOIN_REQUEST_SCOPE,
 	YOUR_GROUPS_SCOPE
@@ -215,7 +216,12 @@ describe('a group page', () => {
 		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', askAccess: false });
 		mocks.callerSession.mockResolvedValue(granted(before));
 		expect(await load(request('', ALICE))).toMatchObject({ access: null, joinAsks: true });
+		// Nor of one granted before the calendar's listing at the group's host was asked.
 		mocks.callerSession.mockResolvedValue(granted([...before, CONFIRMED_GROUPS_SCOPE]));
+		expect((await load(request('', ALICE))).joinAsks).toBe(true);
+		mocks.callerSession.mockResolvedValue(
+			granted([...before, CONFIRMED_GROUPS_SCOPE, CALENDAR_LISTING_SCOPE])
+		);
 		expect((await load(request('', ALICE))).joinAsks).toBe(false);
 	});
 });

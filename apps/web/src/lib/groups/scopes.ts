@@ -17,9 +17,10 @@ import {
 	holdsSpace,
 	JOIN_REQUEST_SCOPE,
 	MY_GROUPS_SCOPE,
-	PARTICIPATE_SET_SCOPE
+	PARTICIPATE_SET_SCOPE,
+	SPACE_RECORDS_SCOPE
 } from '@atmo-dev/groups';
-import { GET_ACTOR_GROUPS, GET_JOIN_REQUEST } from '@atmo-dev/groups/ids';
+import { GET_ACTOR_GROUPS, GET_JOIN_REQUEST, LIST_SPACE_RECORDS } from '@atmo-dev/groups/ids';
 import { GUEST_SCOPE, GUEST_SCOPES, holdsGuestGrant } from '../private-events/scopes.ts';
 import { CALENDAR_SPACE_TYPE } from './calendar.ts';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from './ids.ts';
@@ -65,9 +66,27 @@ export const PARTICIPATE_SCOPES: readonly string[] = [
 	CONFIRMED_GROUPS_SCOPE
 ];
 
+/** The group host's own method listing the records in one of a group's spaces from its index of
+ *  it, every member's in one answer, to whoever the space's policy lets read it; not the spec's
+ *  (`org.atgrp.internal.listSpaceRecords`). */
+export const CALENDAR_LISTING_NSID = LIST_SPACE_RECORDS;
+
+/** A group's calendar read in one listing at its host (`CALENDAR_LISTING_NSID`). Not in the
+ *  spec's set, so asked for by name. */
+export const CALENDAR_LISTING_SCOPE = SPACE_RECORDS_SCOPE;
+
+/** Whether the person's sign-in lets a calendar be read in one listing at the group's host. One
+ *  granted before it was asked does not, and reads each member's repo instead. */
+export const holdsCalendarListing = (scope: string): boolean =>
+	holdsRpc(scope, CALENDAR_LISTING_NSID);
+
 /** A member reads the group's members-only events, and RSVPs to them in their own repo in its
- *  calendar space, with private events' guest scope: the calendar space has their type. */
-export const MEMBERS_ONLY_PERSON_SCOPES: readonly string[] = GUEST_SCOPES;
+ *  calendar space, with private events' guest scope: the calendar space has their type. With the
+ *  host's listing, everyone's events and answers there are one read. */
+export const MEMBERS_ONLY_PERSON_SCOPES: readonly string[] = [
+	...GUEST_SCOPES,
+	CALENDAR_LISTING_SCOPE
+];
 
 /** What joining a group asks for: the participate grants, and what seeing the group's members-only
  *  events takes. */
@@ -79,13 +98,18 @@ export const JOIN_SCOPES: readonly string[] = [
 /** Declared in the person's client metadata while groups are on; each asked for only when they
  *  first act in a group, never at sign-in. Private events declare the guest scope too: the OAuth
  *  config declares it once. */
-export const GROUP_PERSON_SCOPES: readonly string[] = [...PARTICIPATE_SCOPES, GUEST_SCOPE];
+export const GROUP_PERSON_SCOPES: readonly string[] = [
+	...PARTICIPATE_SCOPES,
+	GUEST_SCOPE,
+	CALENDAR_LISTING_SCOPE
+];
 
 /** Whether the person's sign-in holds all a group page asks of it: the spec's set as a PDS hands it
  *  back expanded, or the same grants one by one, with "your groups" and their own request read
  *  back. Their PDS's list of the groups they confirmed in is left out, so a sign-in granted before
  *  it was asked is not sent back to their server for it: "Your groups" goes by the hosts' lists,
- *  and the next ask brings it. */
+ *  and the next ask brings it. The calendar's listing is left out the same way: without it a
+ *  calendar is read from each member's repo. */
 export function holdsParticipate(scope: string): boolean {
 	return (
 		holdsJoinAndLeave(scope) &&
@@ -98,7 +122,12 @@ export function holdsParticipate(scope: string): boolean {
  *  `holdsParticipate` leaves out too: a sign-in granted before some of it was asked is sent to their
  *  server for all of it when they next press Join, and joins with whatever it then holds. */
 export function holdsJoin(scope: string): boolean {
-	return holdsParticipate(scope) && holdsGuestGrant(scope) && holdsConfirmedGroups(scope);
+	return (
+		holdsParticipate(scope) &&
+		holdsGuestGrant(scope) &&
+		holdsConfirmedGroups(scope) &&
+		holdsCalendarListing(scope)
+	);
 }
 
 // A group session's read of the group's meta space is `GROUP_META_READ_SCOPE`, its own scope so
