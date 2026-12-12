@@ -6,6 +6,7 @@ import { GROUP_POLICY_TYPE } from '@atmo-dev/groups/ids';
 import { calendarSpaceUri } from '#lib/groups/calendar.js';
 import { EVENT_COLLECTION, privateEventSpace, RSVP_COLLECTION } from '../ids';
 import type { CallerSession } from './caller';
+import { packageValidator } from './__fixtures__/package-validation';
 
 /** The package, as atmo's access check sees it; its error classes are its own. */
 const runtime = {
@@ -72,6 +73,96 @@ describe('the package’s worker', () => {
 		expect(made.options?.prepareRecord).not.toHaveProperty(RSVP_COLLECTION);
 		// Still checked against the lexicon after cleaning.
 		expect(made.options?.projection.collections.event).toMatchObject({ validate: true });
+	});
+
+	describe('keeps, by its own check, an event the cleaner mended', () => {
+		const RECORD = {
+			$type: EVENT_COLLECTION,
+			name: 'Dinner',
+			createdAt: '2026-11-04T00:00:00.000Z',
+			startsAt: '2026-11-07T00:00:00.000Z'
+		};
+		const blob = {
+			$type: 'blob',
+			ref: { $link: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku' },
+			mimeType: 'image/webp',
+			size: 1234
+		};
+		const good = { role: 'header', content: blob, aspect_ratio: { width: 800, height: 600 } };
+		const menu = { name: 'Menu', uri: 'https://example.com/menu' };
+		const flyer = { name: 'Event Image', uri: 'https://images.example.com/flyer.jpg' };
+		const poster = { url: 'https://images.example.com/poster.jpg' };
+
+		/** The package's check and atmo's hook, from what atmo made its worker with. */
+		async function made_with() {
+			projection();
+			const options = made.options!;
+			return {
+				kept: await packageValidator(options.lexicons!, EVENT_COLLECTION),
+				clean: options.prepareRecord![EVENT_COLLECTION]
+			};
+		}
+
+		it('takes an event with nothing wrong as it is', async () => {
+			const { kept, clean } = await made_with();
+			const record = { ...RECORD, poster, uris: [flyer, menu], media: [good] };
+			expect(kept(record)).toBe(true);
+			expect(clean(structuredClone(record))).toEqual(record);
+		});
+
+		it.each([
+			[
+				'an image link that is no link',
+				{ uris: [{ name: 'Event Image', uri: 'not a link' }, menu] }
+			],
+			['an image link with no address', { uris: [{ name: 'Event Image' }, menu] }],
+			[
+				'an image link whose scheme only the package refuses',
+				{ uris: [{ name: 'Event Image', uri: '9p://images.example.com/a.jpg' }, flyer] }
+			],
+			[
+				'a size and alt text in a shape the lexicon refuses',
+				{ media: [{ ...good, aspect_ratio: '4:3', alt: 12 }] }
+			],
+			[
+				'a blob in the old form',
+				{
+					media: [
+						{ role: 'thumbnail', content: { cid: blob.ref.$link, mimeType: 'image/jpeg' } },
+						good
+					]
+				}
+			],
+			[
+				'a blob that is no image',
+				{ media: [{ role: 'thumbnail', content: { ...blob, mimeType: 'video/mp4' } }, good] }
+			],
+			[
+				'a blob too large',
+				{ media: [{ role: 'thumbnail', content: { ...blob, size: 12_000_000 } }, good] }
+			],
+			['a picture that is a link', { media: ['https://images.example.com/a.jpg', good] }],
+			['more pictures than sixteen', { media: Array.from({ length: 18 }, () => good) }]
+		])('refused whole as stored, kept once cleaned: %s', async (_, wrong) => {
+			const { kept, clean } = await made_with();
+			const record = { ...RECORD, poster, ...wrong };
+			expect(kept(record)).toBe(false);
+			const result = clean(structuredClone(record));
+			expect(result).not.toBeNull();
+			expect(kept(result!)).toBe(true);
+			expect(result).toMatchObject({ name: 'Dinner', poster });
+		});
+
+		it('still leaves out an event that is wrong elsewhere', async () => {
+			const { kept, clean } = await made_with();
+			for (const wrong of [
+				{ startsAt: 'next Friday' },
+				{ uris: [{ name: 'Menu', uri: 'not a link' }] }
+			]) {
+				const result = clean(structuredClone({ ...RECORD, ...wrong }));
+				expect(kept(result!)).toBe(false);
+			}
+		});
 	});
 });
 

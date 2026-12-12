@@ -42,7 +42,7 @@ import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { publicProfiles, verifiedHandle } from './people';
 import { readPrivateEventPageFromProjection } from './event-page-projection';
-import { MAX_MEDIA, shownPicture } from './projection-record';
+import { isEventImage, MAX_MEDIA, shownPicture } from './projection-record';
 import {
 	eventFromProjection,
 	eventPictureFromProjection,
@@ -168,11 +168,6 @@ async function ensurePrivateSpace(caller: CallerSession, spaceKey: string): Prom
 	return checkPrivateSpace(caller, spaceKey, 'refused');
 }
 
-/** A link the kit would load as the event's picture by itself. */
-function isEventImage(link: unknown): boolean {
-	return (link as { name?: unknown } | null)?.name === 'Event Image';
-}
-
 /** What `flatEvent` leaves out of every page's copy, put back from the stored record, so an edit
  *  made from that copy keeps it. Not `media`: the edit page shows the pictures, so what it sends is
  *  what the host left there, and a picture they removed stays removed. */
@@ -254,7 +249,7 @@ export function flatEvent(
 	const value = { ...record.value };
 	// A picture the lexicon refuses, or one too many, is left out rather than the event.
 	const pictures = (Array.isArray(value.media) ? value.media.filter(isPicture) : [])
-		.map(shownPicture)
+		.map((picture) => shownPicture(picture))
 		.filter((picture) => picture !== null)
 		.slice(0, MAX_MEDIA);
 	delete value.media;

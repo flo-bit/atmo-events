@@ -75,13 +75,18 @@ describe('eventForProjection', () => {
 		expect(passes(result)).toBe(true);
 	});
 
-	it('mends an event another app wrote, whose links are not what the lexicon takes', () => {
+	it('mends an event another app wrote, whose image links are not what the lexicon takes', () => {
 		const record = {
 			...RECORD,
 			somethingElse: { kept: true },
-			uris: [{ name: 'Event Image' }, 'https://example.com/a-string', menu]
+			uris: [
+				{ name: 'Event Image' },
+				{ name: 'Event Image', uri: 12 },
+				// A scheme the package's validator refuses, though the one used here takes it.
+				{ name: 'Event Image', uri: '9p://images.example.com/a.jpg' },
+				menu
+			]
 		};
-		expect(passes(record)).toBe(false);
 		const result = cleaned(record);
 		expect(result).toEqual({ ...RECORD, somethingElse: { kept: true }, uris: [menu] });
 		expect(passes(result)).toBe(true);
@@ -109,14 +114,30 @@ describe('eventForProjection', () => {
 		expect(passes(result)).toBe(true);
 	});
 
+	it('leaves out what the package checks strictly: a blob in the old form, one that is no image, one too large', () => {
+		const good = picture({ role: 'header' });
+		const oldForm = { role: 'thumbnail', content: { cid: CID, mimeType: 'image/jpeg' } };
+		const video = picture({ content: { ...good.content, mimeType: 'video/mp4' } });
+		const large = picture({ content: { ...good.content, size: 12_000_000 } });
+		const result = cleaned({ ...RECORD, media: [oldForm, video, good, large] });
+		expect(result.media).toEqual([good]);
+	});
+
 	it('removes every picture when none is taken, and the event still passes', () => {
-		const record = { ...RECORD, uris: [{ uri: 'nope' }], media: ['nope'] };
+		const record = {
+			...RECORD,
+			uris: [{ name: 'Event Image', uri: 'nope' }],
+			media: ['nope', null]
+		};
 		const result = cleaned(record);
 		expect(result).toEqual({ ...RECORD, uris: [], media: [] });
 		expect(passes(result)).toBe(true);
 	});
 
-	it('leaves an event that is refused for another reason as it is, for the package to leave out', () => {
+	it('leaves an event that is refused for another reason as it is, as its page shows none', () => {
+		// A link that is no picture's: the page reading the PDS shows no such event either.
+		const badLink = { ...RECORD, uris: [{ name: 'Menu', uri: 'not a link' }, flyer] };
+		expect(eventForProjection(badLink)).toBe(badLink);
 		const record = { ...RECORD, startsAt: 'next Friday', uris: 'not a list', media: { a: 1 } };
 		expect(eventForProjection(record)).toBe(record);
 		expect(passes(record)).toBe(false);
