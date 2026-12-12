@@ -36,8 +36,8 @@ importers:
         specifier: 0.6.0
         version: 0.6.0(@atcute/lexicons@3.0.0)
       '@atmo-dev/kit':
-        specifier: 0.38.0
-        version: 0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
+        specifier: 0.46.1
+        version: 0.46.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@takumi-rs/wasm@2.18.2)(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
       '@internationalized/date':
         specifier: ^3.12.4
         version: 3.12.4
@@ -366,6 +366,11 @@ packages:
       '@atcute/crypto': ^3.0.0
       '@atcute/lexicons': ^3.0.0
 
+  '@atcute/standard-site@3.0.0':
+    resolution: {integrity: sha512-nRe8WDi5WN18InOz1wp6WxcGt3xWly32vF+4MtR0knXa009eLqkCsr1GlAtPGWubpIN5l1BC8u/qgIGiruRv/w==}
+    peerDependencies:
+      '@atcute/lexicons': ^3.0.0
+
   '@atcute/star@0.2.1':
     resolution: {integrity: sha512-rgNUBJIr8hiPBm2dU0dChAUyzbflzzr1pBCon7LXXyxzsJsrPz1zS5sNVBIi3edfwB6gCYGfKK4Vlidfyd7Wnw==}
     peerDependencies:
@@ -414,14 +419,17 @@ packages:
     resolution: {integrity: sha512-Lv5JtoKODesSSujwFIuroXZ5s77rgg41tE8D55RN9Ahs4SPBFmnOP+QfXgeCdfUKW2RDyGcA5v1Nhp+gh/s9wA==}
     engines: {node: '>=22'}
 
-  '@atmo-dev/kit@0.38.0':
-    resolution: {integrity: sha512-Tq1IPGvhsusgfYmcooPW/KXfA6f8Iu4i/tMNPKmhB4FB0g1grXahpGY42E4qGEzK2HX7B00Wr5pWhH4TpcpL7A==}
+  '@atmo-dev/kit@0.46.1':
+    resolution: {integrity: sha512-PVY+py5hNVSfYoOotlR2/zdRyiyLI3IvrnRPWlwVCpkNNu1RpHzGyp4ucguJiII7YcSXkqgjrg0B7DMQnNGttg==}
     peerDependencies:
+      '@takumi-rs/wasm': 2.18.2
       maplibre-gl: ^6.16.0
       svelte: '>=5.48.0 <6'
       svelte-maplibre-gl: ^2.2.1
       tailwindcss: ^4.0.0
     peerDependenciesMeta:
+      '@takumi-rs/wasm':
+        optional: true
       maplibre-gl:
         optional: true
       svelte-maplibre-gl:
@@ -1092,6 +1100,10 @@ packages:
 
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
+    engines: {node: ^14.21.3 || >=16}
+
+  '@noble/hashes@1.8.2':
+    resolution: {integrity: sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA==}
     engines: {node: ^14.21.3 || >=16}
 
   '@noble/secp256k1@3.2.0':
@@ -2616,6 +2628,9 @@ packages:
     resolution: {integrity: sha512-mnvGdvOrIvJOBGUEdGkrVXjN8E/VkIJCkf2eS1DH2yv82ORUlLttmDt0rWY38yYZmVwciZwBUvHM20qxBZf40w==}
     hasBin: true
 
+  perfect-freehand@1.2.3:
+    resolution: {integrity: sha512-bHZSfqDHGNlPpgH2yxXgPHlQSPpEbo+qg7li0M78J9vNAi2yjwLeA4x79BEQhX44lEWpCLSFCeRZwpw0niiXPA==}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -3610,6 +3625,11 @@ snapshots:
       '@atcute/star': 0.2.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))
       '@atcute/uint8array': 1.2.1
 
+  '@atcute/standard-site@3.0.0(@atcute/lexicons@3.0.0)':
+    dependencies:
+      '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
+      '@atcute/lexicons': 3.0.0
+
   '@atcute/star@0.2.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))':
     dependencies:
       '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)
@@ -3686,10 +3706,13 @@ snapshots:
     transitivePeerDependencies:
       - '@atcute/lexicons'
 
-  '@atmo-dev/kit@0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)':
+  '@atmo-dev/kit@0.46.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@takumi-rs/wasm@2.18.2)(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)':
     dependencies:
+      '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
+      '@atcute/bluesky': 5.0.1(@atcute/lexicons@3.0.0)
       '@atcute/bluesky-richtext-parser': 2.1.3
       '@atcute/lexicons': 3.0.0
+      '@atcute/standard-site': 3.0.0(@atcute/lexicons@3.0.0)
       '@atcute/tid': 1.1.4
       '@dasl/tile-lexicon': 4.1.0
       '@dasl/tile-loader': 5.1.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))
@@ -3700,6 +3723,7 @@ snapshots:
       '@fontsource-variable/nunito': 5.3.1
       '@fontsource-variable/source-serif-4': 5.3.2
       '@internationalized/date': 3.12.4
+      '@noble/hashes': 1.8.2
       '@number-flow/svelte': 0.4.2(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@sketchyicons/svelte': 0.5.0(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@tiptap/core': 3.35.2(@tiptap/pm@3.35.2)
@@ -3729,12 +3753,14 @@ snapshots:
       hls.js: 1.7.5
       i18n-iso-countries: 7.14.0
       lowlight: 3.3.0
+      perfect-freehand: 1.2.3
       svelte: 5.57.3(@typescript-eslint/types@8.72.1)
       svelte-boring-avatars: 1.2.6
       tailwind-merge: 3.7.3
       tailwindcss: 4.3.3
       valibot: 1.6.0(typescript@6.0.2)
     optionalDependencies:
+      '@takumi-rs/wasm': 2.18.2
       maplibre-gl: 6.16.0
       svelte-maplibre-gl: 2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1))
     transitivePeerDependencies:
@@ -4338,6 +4364,8 @@ snapshots:
       '@noble/hashes': 1.8.0
 
   '@noble/hashes@1.8.0': {}
+
+  '@noble/hashes@1.8.2': {}
 
   '@noble/secp256k1@3.2.0': {}
 
@@ -5797,6 +5825,8 @@ snapshots:
   pbf@5.1.2:
     dependencies:
       resolve-protobuf-schema: 2.1.0
+
+  perfect-freehand@1.2.3: {}
 
   picocolors@1.1.1: {}
 
