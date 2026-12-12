@@ -37,6 +37,25 @@ export interface Row {
  *  answered without atmo. atmo's own writes are synced as they are made. */
 export const STALE_MS = 60_000;
 
+/** Only wait for the package to queue the refresh. The current response uses the stored event. */
+export async function refreshIfStale(
+	runtime: IntegratedSpacesRuntime,
+	userDid: string,
+	space: string,
+	lastSyncedAt?: string | null,
+	budget?: { remaining: number }
+) {
+	const synced = lastSyncedAt ? Date.parse(lastSyncedAt) : 0;
+	if (Date.now() - synced <= STALE_MS) return;
+	if (budget) {
+		if (budget.remaining <= 0) return;
+		budget.remaining--;
+	}
+	await runtime.syncSpace({ userDid, space }).catch((e) => {
+		console.info(`[private-events] background sync not started: ${errorKind(e)}`);
+	});
+}
+
 /** The most a page reads at once (the package's own limit), and how many such pages: past that,
  *  the page says some answers may be missing. */
 const RSVP_PAGE = 200;
@@ -153,13 +172,7 @@ export async function readPrivateEventPageFromProjection(
 	if (!event) return null;
 
 	const runtime = projection();
-	const synced = read.state.lastSyncedAt ? Date.parse(read.state.lastSyncedAt) : 0;
-	if (Date.now() - synced > STALE_MS) {
-		// Not awaited: this page shows the copy as it is, the next one the newer.
-		runtime.syncSpace({ userDid: caller.did, space }).catch((e) => {
-			console.info(`[private-events] background sync not started: ${errorKind(e)}`);
-		});
-	}
+	await refreshIfStale(runtime, caller.did, space, read.state.lastSyncedAt);
 
 	const answers = new Map<string, RsvpStatus>();
 	const shown: { did: string; status: 'going' | 'interested' }[] = [];

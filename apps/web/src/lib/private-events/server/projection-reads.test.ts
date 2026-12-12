@@ -12,6 +12,7 @@ import {
 	RSVP_COLLECTION,
 	singleEvent
 } from '../ids';
+import { GUEST_SCOPE, HOST_SCOPE } from '../scopes';
 import { MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
 import type { Row } from './event-page-projection';
@@ -69,7 +70,8 @@ const record = (name = 'Dinner', extra: Record<string, unknown> = {}) => ({
 	...extra
 });
 
-const as = (did: string) => ({ did, scope: '', handle: vi.fn() }) as unknown as CallerSession;
+const as = (did: string) =>
+	({ did, scope: GUEST_SCOPE, handle: vi.fn() }) as unknown as CallerSession;
 const someone = (i: number) => `did:plc:${String(i).padStart(24, 'a')}`;
 const member = (did: string) => ({ did, read: true, write: true });
 
@@ -339,6 +341,30 @@ describe('eventsInSpaces', () => {
 		truncated: false
 	});
 
+	it('checks current scopes before using a lease from a previous session', async () => {
+		holds([event()]);
+		const foreign = privateEventSpace(OTHER, OTHER_KEY);
+		runtime.listSpaces.mockResolvedValue(projected(SPACE, foreign));
+		const { found } = await eventsInSpaces(
+			{ ...as(HOST), scope: HOST_SCOPE },
+			{ spaces: [SPACE], cutOff: false }
+		);
+		expect(found.map((f) => f.address)).toEqual([EVENT]);
+		expect(letIn).toHaveBeenCalledTimes(1);
+		expect(letIn).toHaveBeenCalledWith(HOST, SPACE);
+	});
+	it('queues only stale events and keeps them visible if scheduling fails', async () => {
+		holds([event(), event(record('Lunch'), OTHER_KEY)]);
+		runtime.listSpaces.mockResolvedValue(projected(SPACE, OTHER_SPACE));
+		runtime.getSpaceState.mockImplementation(async ({ space }) => ({
+			lastSyncedAt: new Date(space === SPACE ? 0 : Date.now()).toISOString()
+		}));
+		runtime.syncSpace.mockRejectedValue(new Error('busy'));
+		const { found } = await eventsInSpaces(guest, { spaces: [], cutOff: false });
+		expect(found).toHaveLength(2);
+		expect(runtime.syncSpace).toHaveBeenCalledTimes(1);
+		expect(runtime.syncSpace).toHaveBeenCalledWith({ userDid: GUEST, space: SPACE });
+	});
 	it('lists what the PDS lists and what the projection knows them in, once each', async () => {
 		holds([event(), event(record('Lunch'), OTHER_KEY)]);
 		runtime.listSpaces
@@ -405,6 +431,7 @@ describe('eventsInSpaces', () => {
 
 	it('reads only a few spaces at once, and every one in the end', async () => {
 		const keys = Array.from({ length: 20 }, (_, i) => `3l${String(i).padStart(11, 'a')}`);
+		runtime.getSpaceState.mockResolvedValue({ lastSyncedAt: null });
 		holds(keys.map((key) => event(record(key), key)));
 		const read = runtime.getSpaceRecord.getMockImplementation()!;
 		let open = 0;
@@ -419,6 +446,7 @@ describe('eventsInSpaces', () => {
 		const spaces = keys.map((key) => privateEventSpace(HOST, key));
 		const { found } = await eventsInSpaces(guest, { spaces, cutOff: false });
 		expect(found).toHaveLength(20);
+		expect(runtime.syncSpace).toHaveBeenCalledTimes(6);
 		expect(most).toBeGreaterThan(1);
 		expect(most).toBeLessThanOrEqual(6);
 	});

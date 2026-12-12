@@ -8,7 +8,8 @@ import { parseSpaceUri } from '#lib/spaces/uri.js';
 import { eventSpace, PRIVATE_CALENDAR_TYPE, singleEvent, type EventAddress } from '../ids';
 import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
-import { eventRow } from './event-page-projection';
+import { holdsGuestGrant, holdsHostGrant } from '../scopes';
+import { eventRow, refreshIfStale } from './event-page-projection';
 import { flatEvent } from './events';
 import { inSpace, NotLetIn, projection } from './projection';
 
@@ -122,6 +123,10 @@ export async function eventsInSpaces(
 ): Promise<{ found: { address: EventAddress; event: FlatEventRecord }[]; incomplete: boolean }> {
 	const fromProjection = await projectedSpaces(caller);
 	const spaces = [...new Set([...listed.spaces, ...fromProjection.spaces])];
+	const guest = holdsGuestGrant(caller.scope);
+	const host = holdsHostGrant(caller.scope, caller.did);
+	// The package queues work beyond the request, so bound the total as well as concurrent reads.
+	const refreshBudget = { remaining: READS_AT_ONCE };
 	let unread = 0;
 	const found = await inTurns(spaces, READS_AT_ONCE, async (uri) => {
 		// Not a private calendar's address: skip it.
@@ -131,13 +136,23 @@ export async function eventsInSpaces(
 		// letting anyone in, so it is left out as one they may not read. If that policy can't be read,
 		// nothing is read and the space counts as unread. Its members-only events are read live, by the
 		// groups code.
+		if (parsed.authority === caller.did ? !host : !guest) return null;
 		const address = singleEvent(parsed.authority, parsed.key);
 		const event = await eventFromProjection(caller, address).catch((e) => {
 			console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
 			unread++;
 			return null;
 		});
-		return event ? { address, event } : null;
+		if (!event) return null;
+		// Keep state reads and refresh requests within the list's concurrency limit.
+		try {
+			const runtime = projection();
+			const state = await runtime.getSpaceState({ userDid: caller.did, space: uri });
+			await refreshIfStale(runtime, caller.did, uri, state.lastSyncedAt, refreshBudget);
+		} catch (e) {
+			console.info(`[private-events] freshness unavailable: ${errorKind(e)}`);
+		}
+		return { address, event };
 	});
 	return {
 		found: found.filter((f) => f !== null),
