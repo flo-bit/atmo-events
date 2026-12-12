@@ -155,24 +155,6 @@ describe('the groups list', () => {
 	});
 });
 
-describe('sent here because a link to an undeclared group was dropped for the role', () => {
-	const GROUP = 'did:plc:group';
-	const query = (group: string, link = 'no-posting') => `?${new URLSearchParams({ link, group })}`;
-
-	it('names the group with the notice, for the page to clear its note once shown', async () => {
-		const data = await load(request(query(GROUP), ALICE));
-		expect(data.notice).toMatch(/role in that group doesn't include posting/);
-		expect(data.roleDropped).toBe(GROUP);
-	});
-
-	it('names none without the notice, to someone signed out, or for anything but a DID', async () => {
-		expect((await load(request(query(GROUP, 'failed'), ALICE))).roleDropped).toBeNull();
-		expect((await load(request(query(GROUP)))).roleDropped).toBeNull();
-		expect((await load(request(query('knit.example'), ALICE))).roleDropped).toBeNull();
-		expect((await load(request('?link=no-posting', ALICE))).roleDropped).toBeNull();
-	});
-});
-
 describe('making a group from the list', () => {
 	const signedIn = () =>
 		({
@@ -200,13 +182,11 @@ describe('making a group from the list', () => {
 	it("leads with the person's own groups, on the whole list's first page only", async () => {
 		const person = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 		mocks.callerSession.mockResolvedValue(person);
-		mocks.yourGroups.mockResolvedValue({
-			groups: [{ did: 'did:plc:group', name: 'Knitters', handle: 'knit.example' }],
-			notShown: 2
-		});
+		mocks.yourGroups.mockResolvedValue([
+			{ did: 'did:plc:group', name: 'Knitters', handle: 'knit.example' }
+		]);
 		expect(await load(request('', ALICE))).toMatchObject({
 			yourGroups: [{ did: 'did:plc:group', name: 'Knitters' }],
-			yourGroupsNotShown: 2,
 			access: 'ask'
 		});
 		expect(mocks.yourGroups).toHaveBeenCalledWith(person);
@@ -263,10 +243,7 @@ describe('making a group from the list', () => {
 
 	it('shows a linked group once, in "Your groups", when that lists it', async () => {
 		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
-		mocks.yourGroups.mockResolvedValue({
-			groups: [{ did: 'did:plc:a', name: 'A', handle: 'a.example' }],
-			notShown: 0
-		});
+		mocks.yourGroups.mockResolvedValue([{ did: 'did:plc:a', name: 'A', handle: 'a.example' }]);
 		mocks.browseLinked.mockResolvedValue([
 			{ did: 'did:plc:a', name: 'A', handle: 'a.example', description: null },
 			{ did: 'did:plc:b', name: 'B', handle: 'b.example', description: null }

@@ -10,20 +10,20 @@ import {
 	type FlatEventRecord
 } from '#lib/contrail.js';
 import { actorToDid } from '#lib/actor.js';
+import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
+import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
-import { isSpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { isGroupsError } from '@atmo-dev/groups/space';
 import {
 	credentialSpaceReader,
+	isSpaceAccessDenied,
 	type SpaceReader,
 	type SpaceRecord
 } from '#lib/spaces/server/space-read.js';
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
 import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace-data';
-import {
-	mainSchema as eventSchema,
-	mediaSchema
-} from '../../../lexicon-types/types/community/lexicon/calendar/event';
+import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
 	eventSpace,
@@ -41,6 +41,30 @@ import { citedPicture, isPicture, MAX_PICTURE_BYTES } from '../pictures';
 import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { publicProfiles, verifiedHandle } from './people';
+import { readPrivateEventPageFromProjection } from './event-page-projection';
+import { isEventImage, MAX_MEDIA, shownPicture } from './projection-record';
+import {
+	eventFromProjection,
+	eventPictureFromProjection,
+	eventsInSpaces
+} from './projection-reads';
+import {
+	forgetSpace,
+	projectionOn,
+	refreshMembers,
+	revokeGuest,
+	syncInBackground,
+	syncOwnWrite
+} from './projection';
+
+/** After a write that went through, brings the projection up to date, when it is on. A failure here
+ *  is not the write's: the next page view catches up. */
+async function afterWrite(what: string, work: () => Promise<void>): Promise<void> {
+	if (!projectionOn()) return;
+	await work().catch((e) => {
+		console.info(`[private-events] projection not updated after ${what}: ${errorKind(e)}`);
+	});
+}
 
 const REFUSALS = {
 	'no-grant': "atmo doesn't have your permission for this yet, so nothing changed.",
@@ -144,11 +168,6 @@ async function ensurePrivateSpace(caller: CallerSession, spaceKey: string): Prom
 	return checkPrivateSpace(caller, spaceKey, 'refused');
 }
 
-/** A link the kit would load as the event's picture by itself. */
-function isEventImage(link: unknown): boolean {
-	return (link as { name?: unknown } | null)?.name === 'Event Image';
-}
-
 /** What `flatEvent` leaves out of every page's copy, put back from the stored record, so an edit
  *  made from that copy keeps it. Not `media`: the edit page shows the pictures, so what it sends is
  *  what the host left there, and a picture they removed stays removed. */
@@ -182,6 +201,8 @@ export async function savePrivateEvent(
 	const reader = credentialSpaceReader(caller);
 	try {
 		const space = await ensurePrivateSpace(caller, address.spaceKey);
+		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
+		// must be what is stored now.
 		const stored = await reader.get({
 			space,
 			repo: caller.did,
@@ -198,6 +219,7 @@ export async function savePrivateEvent(
 				record
 			}
 		});
+		await afterWrite('an event save', () => syncOwnWrite(caller, space));
 		return { uri: eventUri(address), cid: String(saved.cid) };
 	} catch (e) {
 		if (e instanceof PrivateEventRefused) throw e;
@@ -212,20 +234,7 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
 	requireHost(caller);
 	const space = await ownPrivateSpace(caller, rkey, 'no-event');
 	await write(caller, 'com.atproto.space.deleteSpace', { space }, 'event not cancelled');
-}
-
-/** As many pictures as the event's lexicon takes. */
-const MAX_MEDIA = 16;
-
-/** A picture as the event's lexicon takes one: as stored, or else without its optional size and
- *  alt text, which events saved before the lexicon checked them may carry in a shape it refuses.
- *  Null when even that is refused. */
-function shownPicture<T extends Record<string, unknown>>(picture: T): T | null {
-	if (v.safeParse(mediaSchema, picture).ok) return picture;
-	const plain: Record<string, unknown> = { ...picture };
-	delete plain.aspect_ratio;
-	delete plain.alt;
-	return v.safeParse(mediaSchema, plain).ok ? (plain as T) : null;
+	await afterWrite('a cancel', () => forgetSpace(space));
 }
 
 /** As the event components take it: the record whole, its address beside it, and only the pictures
@@ -233,11 +242,14 @@ function shownPicture<T extends Record<string, unknown>>(picture: T): T | null {
  *  would load a poster or an "Event Image" link from wherever it points without a click. Null for
  *  what isn't an event, since a PDS doesn't validate a space record and any host could write one
  *  that breaks their guests' pages, and with no start, which every page needs. */
-export function flatEvent(host: string, record: SpaceRecord): FlatEventRecord | null {
+export function flatEvent(
+	host: string,
+	record: Omit<SpaceRecord, 'collection'>
+): FlatEventRecord | null {
 	const value = { ...record.value };
 	// A picture the lexicon refuses, or one too many, is left out rather than the event.
 	const pictures = (Array.isArray(value.media) ? value.media.filter(isPicture) : [])
-		.map(shownPicture)
+		.map((picture) => shownPicture(picture))
 		.filter((picture) => picture !== null)
 		.slice(0, MAX_MEDIA);
 	delete value.media;
@@ -308,7 +320,11 @@ async function readEvent(
 	}
 }
 
-function rsvpStatus(address: EventAddress, value: Record<string, unknown>): RsvpStatus | null {
+/** What an answer's record says, when it answers this event; null otherwise. */
+export function rsvpStatus(
+	address: EventAddress,
+	value: Record<string, unknown>
+): RsvpStatus | null {
 	const subject = value.subject as { uri?: unknown } | undefined;
 	if (subject?.uri !== eventUri(address)) return null;
 	return RSVP_STATUSES.find((s) => value.status === `${RSVP_COLLECTION}#${s}`) ?? null;
@@ -352,11 +368,15 @@ export interface Person {
 	value?: { displayName?: string; avatar?: unknown };
 }
 
-/** Everyone a page shows, from one lookup of public profiles for all of them. */
-export async function namePeople(dids: string[]): Promise<Map<string, Person>> {
+/** Everyone a page shows, from one lookup of public profiles for all of them. `indexedOnly`: from
+ *  what atmo's index already holds, which learns nothing of who was asked about. */
+export async function namePeople(
+	dids: string[],
+	options: { indexedOnly?: boolean } = {}
+): Promise<Map<string, Person>> {
 	const unique = [...new Set(dids)];
 	const [profiles, handles] = await Promise.all([
-		publicProfiles(unique),
+		publicProfiles(unique, options),
 		Promise.all(unique.map((did) => verifiedHandle(did)))
 	]);
 	return new Map(
@@ -402,10 +422,20 @@ async function memberPages(
 	return { dids, capped: true };
 }
 
-/** Null when the caller may not see it. An answer counts only from someone the PDS tracks as a
- *  writer: a person taken off the list is no longer tracked, and someone let back in isn't until
- *  they answer again, so they see no answer of theirs until they do. */
+/** Null when the caller may not see it. From the projection when it is on, else live. */
 export async function readPrivateEventPage(
+	caller: CallerSession,
+	address: EventAddress
+): Promise<PrivateEventPage | null> {
+	return projectionOn()
+		? readPrivateEventPageFromProjection(caller, address)
+		: readLivePage(caller, address);
+}
+
+/** Live from each PDS. An answer counts only from someone the PDS tracks as a writer: a person
+ *  taken off the list is no longer tracked, and someone let back in isn't until they answer again,
+ *  so they see no answer of theirs until they do. */
+async function readLivePage(
 	caller: CallerSession,
 	address: EventAddress
 ): Promise<PrivateEventPage | null> {
@@ -415,10 +445,13 @@ export async function readPrivateEventPage(
 	if (!event) return null;
 
 	const space = eventSpace(address);
-	const writers = await reader.writers(space).catch((e) => {
-		console.error(`[private-events] writers unread: ${errorKind(e)}`);
-		return null;
-	});
+	const writers = await reader.writers(space).then(
+		(listed) => listed.map(({ did }) => did),
+		(e) => {
+			console.error(`[private-events] writers unread: ${errorKind(e)}`);
+			return null;
+		}
+	);
 	const unread = new Set<string>();
 	const answers = new Map<string, RsvpStatus>();
 	const shown: { did: string; status: 'going' | 'interested' }[] = [];
@@ -485,15 +518,20 @@ export async function readPrivateEventPage(
 	};
 }
 
-/** The event alone, read with the caller's own access; null when it isn't there for them. */
+/** The event alone, read with the caller's own access, from the projection when it is on, else
+ *  live; null when it isn't there for them. */
 export async function readPrivateEvent(
 	caller: CallerSession,
 	address: EventAddress
 ): Promise<FlatEventRecord | null> {
-	return readEvent(credentialSpaceReader(caller), address);
+	return projectionOn()
+		? eventFromProjection(caller, address)
+		: readEvent(credentialSpaceReader(caller), address);
 }
 
-/** The caller's own event as stored, for its edit page; null when absent. */
+/** The caller's own event as stored, for its edit page; null when absent. From the PDS even with
+ *  the projection on: an edit saves what the page was filled with, so a copy that is behind would
+ *  put back what was changed since. */
 export async function readPrivateEventForEdit(
 	caller: CallerSession,
 	rkey: string
@@ -518,11 +556,16 @@ export async function readPrivateEventPicture(
 	cid: string
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null> {
 	requireAccess(caller, address.host);
+	if (projectionOn()) return eventPictureFromProjection(caller, address, cid);
 	const reader = credentialSpaceReader(caller);
 	const picture = citedPicture((await readEvent(reader, address))?.media, cid);
 	if (!picture) return null;
 	const query = { space: eventSpace(address), repo: address.host, cid };
-	const bytes = await reader.blob(query, MAX_PICTURE_BYTES);
+	// One past the limit is not served, as one that is not there.
+	const bytes = await reader.blob(query, MAX_PICTURE_BYTES).catch((e) => {
+		if (isGroupsError(e, 'too-large')) return null;
+		throw e;
+	});
 	return bytes && { bytes, type: picture.content.mimeType };
 }
 
@@ -538,7 +581,8 @@ function ownRsvp(caller: CallerSession, address: EventAddress) {
 /** Written with a put, into the person's own repo in the space, never their public repo. The server
  *  picks the space, the key (the event's) and the subject (read with their own access, which also
  *  proves they are let in). `cid` is the event's as the page showed it, so no one answers a version
- *  they never saw. */
+ *  they never saw. The event is read from the PDS even with the projection on, whose copy can be
+ *  behind it. */
 export async function putPrivateRsvp(
 	caller: CallerSession,
 	address: EventAddress,
@@ -550,7 +594,11 @@ export async function putPrivateRsvp(
 		throw new PrivateEventRefused('unchecked');
 	});
 	if (!event?.cid) throw new PrivateEventRefused('no-event');
-	if (input.cid !== event.cid) throw new PrivateEventRefused('changed');
+	if (input.cid !== event.cid) {
+		// The page showed the projection's copy, which is behind: so that a reload shows this version.
+		if (projectionOn()) syncInBackground(caller, eventSpace(address), address.host);
+		throw new PrivateEventRefused('changed');
+	}
 	const record = {
 		$type: RSVP_COLLECTION,
 		status: `${RSVP_COLLECTION}#${input.status}`,
@@ -559,6 +607,7 @@ export async function putPrivateRsvp(
 	};
 	const body = { ...ownRsvp(caller, address), record };
 	await write(caller, 'com.atproto.space.putRecord', body, 'answer not saved');
+	await afterWrite('an answer', () => syncOwnWrite(caller, eventSpace(address)));
 }
 
 export async function deletePrivateRsvp(
@@ -571,10 +620,12 @@ export async function deletePrivateRsvp(
 			body: ownRsvp(caller, address)
 		});
 	} catch (e) {
-		if (isRecordNotFound(e)) return;
-		console.error(`[private-events] answer not deleted: ${errorKind(e)}`);
-		throw new PrivateEventRefused('refused');
+		if (!isRecordNotFound(e)) {
+			console.error(`[private-events] answer not deleted: ${errorKind(e)}`);
+			throw new PrivateEventRefused('refused');
+		}
 	}
+	await afterWrite('an answer deleted', () => syncOwnWrite(caller, eventSpace(address)));
 }
 
 /** A private space of the caller's own, checked before anything is written to it: one that was never
@@ -606,6 +657,7 @@ export async function addGuest(
 	const space = await ownPrivateSpace(caller, input.rkey, 'no-event');
 	const body = { space, members: [{ did, read: true, write: true }] };
 	await write(caller, 'com.atproto.memberspace.putMembers', body, 'guest not added');
+	await afterWrite('a guest added', () => refreshMembers(caller, space));
 	// The page is read again after this, which names them; the handle stands in until then.
 	const handle = await verifiedHandle(did);
 	return { did, handle, name: handle ?? did, answer: null, answerUnread: false };
@@ -616,8 +668,14 @@ export async function removeGuest(
 	input: { rkey: string; did: string }
 ): Promise<void> {
 	requireHost(caller);
-	const body = { space: await ownPrivateSpace(caller, input.rkey, 'no-event'), dids: [input.did] };
+	const space = await ownPrivateSpace(caller, input.rkey, 'no-event');
+	const body = { space, dids: [input.did] };
 	await write(caller, 'com.atproto.memberspace.removeMembers', body, 'guest not removed');
+	// Their grant on the projection ends now, and their answer leaves it at the next sync.
+	await afterWrite('a guest removed', async () => {
+		await revokeGuest(space, input.did);
+		await refreshMembers(caller, space);
+	});
 }
 
 /** The spaces the caller's own PDS lists for them: all they own or have written in, or with `own`,
@@ -648,9 +706,16 @@ async function listedSpaces(
 	return { spaces, cutOff: true };
 }
 
+function byStart(events: MyPrivateEvent[]): MyPrivateEvent[] {
+	return events.sort((a, b) => Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt));
+}
+
 export interface MyPrivateEvent {
 	event: FlatEventRecord;
 	href: string;
+	/** For a group's members-only event: the group, by its public name, else its handle,
+	 *  else its DID. */
+	group?: { name: string };
 }
 
 interface MyPrivateEvents {
@@ -659,12 +724,59 @@ interface MyPrivateEvents {
 	incomplete: boolean;
 }
 
-/** Events they host or have answered, by their own PDS. It keeps spaces they were taken off or never
- *  let into, and misses ones they haven't written in, so each is read before it is listed. */
-export async function myPrivateEvents(caller: CallerSession): Promise<MyPrivateEvents> {
-	// Without a guest's grant, the PDS answers only for their own spaces.
-	const { spaces, cutOff } = await listedSpaces(caller, !holdsGuestGrant(caller.scope));
+/** What to read beside their private events: the members-only events of their groups. A group not
+ *  read by `groupsBy` is left out; `keepGoing` gets its read. */
+export interface Wanted {
+	groups: boolean;
+	groupsBy?: number;
+	keepGoing?: (reading: Promise<unknown>) => void;
+}
 
+/** Events they host or have answered, by their own PDS, and with the projection on, also those it
+ *  knows them in. The PDS keeps spaces they were taken off or never let into, and misses ones they
+ *  haven't written in, so each is read before it is listed. With `groups`, also the members-only
+ *  events they are going to or interested in, from the calendar spaces of groups it lists;
+ *  `incomplete` says nothing of a group that could not be read, which is left out alone, only of
+ *  one that held more of their answers than are read. */
+export async function myPrivateEvents(
+	caller: CallerSession,
+	wanted: Wanted = { groups: false }
+): Promise<MyPrivateEvents> {
+	// Without a guest's grant, the PDS answers only for their own spaces.
+	const listed = await listedSpaces(caller, !holdsGuestGrant(caller.scope));
+	const [own, inGroups] = await Promise.all([
+		projectionOn() ? projectedPrivateEvents(caller, listed) : livePrivateEvents(caller, listed),
+		wanted.groups && holdsGuestGrant(caller.scope)
+			? myGroupEvents(caller, listed.spaces, wanted.groupsBy ?? Infinity, wanted.keepGoing)
+			: { events: [], cutOff: false }
+	]);
+	return {
+		events: byStart([...own.events, ...inGroups.events]),
+		incomplete: own.incomplete || inGroups.cutOff
+	};
+}
+
+/** The PDS's list and the projection's together: the projection also knows the events someone was
+ *  added to and hasn't answered, which their own PDS can't list. */
+async function projectedPrivateEvents(
+	caller: CallerSession,
+	listed: { spaces: string[]; cutOff: boolean }
+): Promise<MyPrivateEvents> {
+	const { found, incomplete } = await eventsInSpaces(caller, listed);
+	const events = await Promise.all(
+		found.map(async ({ address, event }) => {
+			const hostHandle = await verifiedHandle(address.host);
+			return { event, href: privateEventPath(hostHandle ?? address.host, address.rkey) };
+		})
+	);
+	return { events, incomplete };
+}
+
+/** Each listed space read live from its PDS. */
+async function livePrivateEvents(
+	caller: CallerSession,
+	{ spaces, cutOff }: { spaces: string[]; cutOff: boolean }
+): Promise<MyPrivateEvents> {
 	const reader = credentialSpaceReader(caller);
 	let unread = 0;
 	const events = await Promise.all(
@@ -673,9 +785,10 @@ export async function myPrivateEvents(caller: CallerSession): Promise<MyPrivateE
 			const parsed = parseSpaceUri(uri);
 			if (parsed?.type !== PRIVATE_CALENDAR_TYPE) return null;
 			const address = singleEvent(parsed.authority, parsed.key);
-			const event = await readEvent(reader, address).catch((e) => {
+			const event = await readEvent(reader, address).catch(async (e) => {
 				console.info(`[private-events] a space unread for the list: ${errorKind(e)}`);
-				unread++;
+				// A space shown to be a group's calendar holds no private event: nothing is missed.
+				if ((await listedCalendarKind(caller, parsed)) !== 'group') unread++;
 				return null;
 			});
 			if (!event) return null;
@@ -684,9 +797,7 @@ export async function myPrivateEvents(caller: CallerSession): Promise<MyPrivateE
 		})
 	);
 	return {
-		events: events
-			.filter((event): event is MyPrivateEvent => event !== null)
-			.sort((a, b) => Date.parse(a.event.startsAt) - Date.parse(b.event.startsAt)),
+		events: events.filter((event): event is MyPrivateEvent => event !== null),
 		incomplete: cutOff || unread > 0
 	};
 }

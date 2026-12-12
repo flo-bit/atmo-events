@@ -1,6 +1,6 @@
 // The caller's own session at their PDS, which every read and write of a private event goes out on.
 import type { OAuthSession } from '@atcute/oauth-node-client';
-import type { SpaceHolder } from '#lib/spaces/server/space-credential.js';
+import type { SpaceHolder } from '#lib/spaces/server/space-read.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
 
 export interface CallerSession extends SpaceHolder {

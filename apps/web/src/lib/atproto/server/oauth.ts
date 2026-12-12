@@ -25,7 +25,10 @@ export function getAuth(): AtprotoAuth {
 			...HOST_SCOPES,
 			LEGACY_BETA_SCOPE,
 			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.
-			...(groupsEnabled() ? GROUP_PERSON_SCOPES : [])
+			// Private events' guest scope, which groups also ask for, once.
+			...(groupsEnabled()
+				? GROUP_PERSON_SCOPES.filter((scope) => !HOST_SCOPES.includes(scope))
+				: [])
 		],
 		signupPDS: ALLOW_SIGNUP
 			? (PUBLIC_SIGNUP_PDS_URL ?? signUpPDS[dev ? 'development' : 'production'])

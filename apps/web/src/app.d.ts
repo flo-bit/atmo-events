@@ -51,6 +51,13 @@ declare global {
 			CRON_SECRET: string;
 			/** A PDS with spaces support, to point people at when theirs can't do private events. */
 			SPACES_PDS_URL?: string;
+			/** Private events and answers as @atmo-dev/contrail-spaces projects them, and nothing
+			 *  else. Never DB, which is public and gets replaced. */
+			SPACES_DB?: D1Database;
+			/** 32 random bytes, base64 (`wrangler secret put`); encrypts the stored space credentials. */
+			SPACES_CREDENTIAL_ENCRYPTION_KEY?: string;
+			/** "on": private events are read from SPACES_DB; anything else, live from each PDS. */
+			PRIVATE_EVENTS_PROJECTION?: string;
 			/** Handle or DID of the reply bot, e.g. `going.atmo.rsvp`. */
 			BOT_IDENTIFIER?: string;
 			/** App password for the bot account (set via `wrangler secret put`). */
@@ -78,10 +85,6 @@ declare global {
 			GROUP_HOSTS_BLOCKED?: string;
 			/** How many servers the groups list names; 50 unset. */
 			GROUP_SERVERS_SHOWN?: string;
-			/** How many of the group host's accounts count as its groups; 10000 unset, 20000 at most. */
-			GROUP_HOST_ACCOUNTS_READ?: string;
-			/** Seconds the group host's groups don't count after it fails to answer; 60 unset. */
-			GROUP_HOST_RETRY_SECONDS?: string;
 		}
 	}
 }

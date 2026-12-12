@@ -8,7 +8,7 @@ import {
 	resolveGroup,
 	storeCachedProfile
 } from '#lib/groups/server/group.js';
-import { allowedHostOrigin } from '#lib/groups/server/host-api.js';
+import { groups } from '#lib/groups/server/groups.js';
 import { isSpaceRefused } from '#lib/groups/server/xrpc.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 
@@ -41,7 +41,7 @@ function unavailable(): Response {
 export async function GET({ params }) {
 	if (!groupsEnabled() || !isPictureCid(params.cid)) return notFound();
 	const group = await resolveGroup(params.actor);
-	const origin = group && allowedHostOrigin(group.pds);
+	const origin = group && groups().allowedOrigin(group.pds);
 	if (!group || !origin) return notFound();
 	const picture = (await readCachedProfiles([group.did])).get(group.did)?.avatar;
 	if (picture?.cid !== params.cid) return notFound();
@@ -50,7 +50,7 @@ export async function GET({ params }) {
 	try {
 		declared = await isDeclared(group.did);
 	} catch (e) {
-		console.error(`[groups] ${group.did}: the declaration could not be read:`, e);
+		console.error(`[groups] the declaration could not be read for a picture: ${describeError(e)}`);
 		return unavailable();
 	}
 	if (!declared) return notFound();
@@ -66,7 +66,7 @@ export async function GET({ params }) {
 	} catch (e) {
 		// A refusal of this site, which trying again would not change.
 		if (isSpaceRefused(e)) return notFound();
-		console.error(`[groups] ${group.did}: its picture could not be read: ${describeError(e)}`);
+		console.error(`[groups] a group's picture could not be read: ${describeError(e)}`);
 		return unavailable();
 	}
 	if (current === 'closed' || bytes === 'closed' || current.profile?.avatar?.cid !== params.cid) {
@@ -75,7 +75,7 @@ export async function GET({ params }) {
 		const now =
 			current === 'closed' || bytes === 'closed' ? { profile: null, public: false } : current;
 		await storeCachedProfile(group, now).catch((e) => {
-			console.warn(`[groups] ${group.did}: the cached profile could not be replaced:`, e);
+			console.warn(`[groups] the cached profile could not be replaced: ${describeError(e)}`);
 		});
 		return notFound();
 	}

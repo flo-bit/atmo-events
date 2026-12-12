@@ -9,7 +9,7 @@ import type { Browser, Page } from 'playwright';
 import { localD1File, localDatabaseId } from '../scripts/backfill-local.mjs';
 
 /** atmo's dev server. Its loopback OAuth client returns here (DEV_PORT in src/lib/atproto/settings.ts). */
-export const ATMO = 'http://127.0.0.1:5454';
+export const ATMO = process.env.E2E_ATMO || 'http://127.0.0.1:5454';
 
 export const EVENT = 'community.lexicon.calendar.event';
 export const RSVP = 'community.lexicon.calendar.rsvp';
@@ -24,6 +24,8 @@ function required(name: string) {
 }
 
 export const PDS = required('E2E_PDS');
+/** A second PDS, when the network has one (E2E_PDS2), for a guest on another server. */
+export const PDS2 = process.env.E2E_PDS2?.trim() || PDS;
 export const BOT_HANDLE = required('E2E_BOT_HANDLE');
 /** The network's image CDN, which atmo's PUBLIC_CDN_URL names. */
 export const CDN = required('E2E_CDN');
@@ -94,9 +96,9 @@ export async function restartAtmo(restartUrl: string) {
 
 async function xrpc<T>(
 	nsid: string,
-	init: { params?: Record<string, string>; body?: unknown; token?: string } = {}
+	init: { params?: Record<string, string>; body?: unknown; token?: string; pds?: string } = {}
 ): Promise<T> {
-	const url = new URL(`/xrpc/${nsid}`, PDS);
+	const url = new URL(`/xrpc/${nsid}`, init.pds ?? PDS);
 	for (const [key, value] of Object.entries(init.params ?? {})) url.searchParams.set(key, value);
 	const response = await fetch(url, {
 		method: init.body ? 'POST' : 'GET',
@@ -125,9 +127,10 @@ export async function records<T = Record<string, unknown>>(repo: string, collect
 }
 
 /** A handle the PDS gives out, for a name (3 to 18 letters, digits or hyphens). */
-export async function handleFor(name: string) {
+export async function handleFor(name: string, pds = PDS) {
 	const { availableUserDomains } = await xrpc<{ availableUserDomains: string[] }>(
-		'com.atproto.server.describeServer'
+		'com.atproto.server.describeServer',
+		{ pds }
 	);
 	return `${name}${availableUserDomains[0]}`;
 }
@@ -137,17 +140,18 @@ export interface Person {
 	password: string;
 	did: string;
 	token: string;
+	pds: string;
 }
 
 /** A new account on the PDS, made directly: someone who is already on the network. */
-export async function createPerson(name: string): Promise<Person> {
-	const handle = await handleFor(name);
+export async function createPerson(name: string, pds = PDS): Promise<Person> {
+	const handle = await handleFor(name, pds);
 	const password = crypto.randomUUID();
 	const { did, accessJwt } = await xrpc<{ did: string; accessJwt: string }>(
 		'com.atproto.server.createAccount',
-		{ body: { handle, email: `${name}@example.com`, password } }
+		{ body: { handle, email: `${name}@example.com`, password }, pds }
 	);
-	return { handle, password, did, token: accessJwt };
+	return { handle, password, did, token: accessJwt, pds };
 }
 
 /** Writes a record to the person's repo without atmo. */

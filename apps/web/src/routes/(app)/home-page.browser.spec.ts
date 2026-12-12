@@ -31,7 +31,7 @@ const PICNIC = event('at://did:plc:host/community.lexicon.calendar.event/3lpicni
 
 /** The page once their private events have arrived. */
 async function markup(
-	privateLinks: Record<string, { href: string }>,
+	privateLinks: Record<string, { href: string; group?: { name: string } }>,
 	{ incomplete = false, mine = [DINNER, PICNIC] } = {}
 ) {
 	document.body.innerHTML = '';
@@ -44,7 +44,7 @@ async function markup(
 				myUpcoming: mine.filter((e) => !privateLinks[e.uri]),
 				myPast: [],
 				privateEvents: Promise.resolve({
-					events: privateOnes.map((event) => ({ event, href: privateLinks[event.uri].href })),
+					events: privateOnes.map((event) => ({ event, ...privateLinks[event.uri] })),
 					incomplete
 				})
 			} as never
@@ -177,5 +177,32 @@ describe('Your events on the home page', () => {
 		expect(sources).toContain('/p/did%3Aplc%3Ahost/private/3ldinner/picture/bafkreidinner');
 		expect(sources.filter((src) => src.includes('bafkreidinner'))).toHaveLength(1);
 		expect(sources.find((src) => src.includes('bafkreipicnic'))).toMatch(/^https:\/\/cdn\./);
+	});
+
+	it('links a members-only event of their group to its page, named for the group, with no picture', async () => {
+		const thumbnail = {
+			role: 'thumbnail',
+			content: {
+				$type: 'blob' as const,
+				ref: { $link: 'bafkreisup' },
+				mimeType: 'image/png',
+				size: 1
+			}
+		};
+		const supper = { ...DINNER, media: [thumbnail] } as FlatEventRecord;
+		const href = '/groups/did:plc:group/events/3ldinner';
+		const body = await markup(
+			{ [DINNER.uri]: { href, group: { name: 'Knitters' } } },
+			{ mine: [supper] }
+		);
+		const card = document.querySelector('[data-testid="your-members-only-event"]')!;
+		const link = card.querySelector('a')!;
+		expect(link.getAttribute('href')).toBe(href);
+		expect(body).not.toContain('your-private-event');
+		expect(body).not.toContain('/private/3ldinner/picture/');
+		// The note is the link's description, and names the group.
+		const note = document.getElementById(link.getAttribute('aria-describedby') ?? '')!;
+		expect(note.id).toBe(privateNoteId(DINNER.uri));
+		expect(note.textContent?.replace(/\s+/g, ' ')).toMatch(/Members-only event · Knitters/);
 	});
 });

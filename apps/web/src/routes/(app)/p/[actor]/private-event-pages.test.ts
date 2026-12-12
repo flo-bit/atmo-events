@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { notLetIn } from '#lib/spaces/server/__fixtures__/denied.js';
 import { EVENT_COLLECTION, privateEventSpace } from '#lib/private-events/ids.js';
 import { GUEST_SCOPE, HOST_SCOPE } from '#lib/private-events/scopes.js';
 
@@ -10,7 +10,10 @@ const RKEY = '3levent';
 
 const setHeaders = vi.fn();
 const reader = { get: vi.fn(), writers: vi.fn() };
-vi.mock('#lib/spaces/server/space-read.js', () => ({ credentialSpaceReader: () => reader }));
+vi.mock('#lib/spaces/server/space-read.js', async (actual) => ({
+	...(await actual<typeof import('#lib/spaces/server/space-read.js')>()),
+	credentialSpaceReader: () => reader
+}));
 vi.mock('#lib/actor.js', () => ({
 	getActor: async (actor: string) => (actor === 'no-one.example.com' ? null : actor),
 	actorToDid: vi.fn()
@@ -60,10 +63,8 @@ function ownEventToo() {
 		event({ ...q, space: q.space.replace(GUEST, HOST), repo: HOST })
 	);
 }
-const keptOut = () =>
-	reader.get.mockRejectedValue(new SpaceAccessDenied('at://x', '403 NotMember'));
-const gone = () =>
-	reader.get.mockRejectedValue(new SpaceAccessDenied('at://x', '400 SpaceNotFound'));
+const keptOut = () => reader.get.mockRejectedValue(notLetIn('no-permission'));
+const gone = () => reader.get.mockRejectedValue(notLetIn());
 const empty = () => reader.get.mockResolvedValue(null);
 const unreachable = () =>
 	reader.get.mockRejectedValue(new Error(`fetch failed: ${privateEventSpace(HOST, RKEY)}/${RKEY}`));

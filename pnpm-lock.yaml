@@ -23,12 +23,6 @@ importers:
 
   apps/web:
     dependencies:
-      '@atcute/cbor':
-        specifier: ^2.3.8
-        version: 2.3.8(@atcute/cid@2.5.0)
-      '@atcute/cid':
-        specifier: ^2.5.0
-        version: 2.5.0
       '@atcute/jetstream':
         specifier: ^3.0.0
         version: 3.0.0(@atcute/cid@2.5.0)(@atcute/lexicons@3.0.0)(typescript@6.0.2)
@@ -38,21 +32,15 @@ importers:
       '@atmo-dev/contrail':
         specifier: 0.41.0
         version: 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
+      '@atmo-dev/contrail-spaces':
+        specifier: 0.5.1
+        version: 0.5.1(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))
       '@atmo-dev/groups':
-        specifier: 0.3.0
-        version: 0.3.0(@atcute/lexicons@3.0.0)
+        specifier: 0.6.0
+        version: 0.6.0(@atcute/lexicons@3.0.0)
       '@atmo-dev/kit':
-        specifier: 0.38.0
-        version: 0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
-      '@atproto/crypto':
-        specifier: 0.5.9
-        version: 0.5.9
-      '@atproto/lex-data':
-        specifier: 0.1.11
-        version: 0.1.11
-      '@atproto/space':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.46.1
+        version: 0.46.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@takumi-rs/wasm@2.18.2)(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)
       '@internationalized/date':
         specifier: ^3.12.4
         version: 3.12.4
@@ -63,8 +51,8 @@ importers:
         specifier: ^0.5.0
         version: 0.5.0(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@svelte-atproto/oauth':
-        specifier: ^0.8.0
-        version: 0.8.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)
+        specifier: ^0.10.0
+        version: 0.10.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)
       '@tailwindcss/typography':
         specifier: ^0.5.20
         version: 0.5.20(tailwindcss@4.3.3)
@@ -117,6 +105,12 @@ importers:
       '@atcute/bluesky':
         specifier: ^5.0.1
         version: 5.0.1(@atcute/lexicons@3.0.0)
+      '@atcute/cbor':
+        specifier: ^2.3.8
+        version: 2.3.8(@atcute/cid@2.5.0)
+      '@atcute/cid':
+        specifier: ^2.5.0
+        version: 2.5.0
       '@atcute/client':
         specifier: ^6.0.0
         version: 6.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2)
@@ -135,6 +129,15 @@ importers:
       '@atcute/tid':
         specifier: ^1.1.4
         version: 1.1.4
+      '@atproto/crypto':
+        specifier: 0.5.9
+        version: 0.5.9
+      '@atproto/lex-data':
+        specifier: 0.1.11
+        version: 0.1.11
+      '@atproto/space':
+        specifier: 0.1.0
+        version: 0.1.0
       '@cloudflare/workers-types':
         specifier: ^5.20261026.1
         version: 5.20261026.1
@@ -366,6 +369,11 @@ packages:
       '@atcute/crypto': ^3.0.0
       '@atcute/lexicons': ^3.0.0
 
+  '@atcute/standard-site@3.0.0':
+    resolution: {integrity: sha512-nRe8WDi5WN18InOz1wp6WxcGt3xWly32vF+4MtR0knXa009eLqkCsr1GlAtPGWubpIN5l1BC8u/qgIGiruRv/w==}
+    peerDependencies:
+      '@atcute/lexicons': ^3.0.0
+
   '@atcute/star@0.2.1':
     resolution: {integrity: sha512-rgNUBJIr8hiPBm2dU0dChAUyzbflzzr1pBCon7LXXyxzsJsrPz1zS5sNVBIi3edfwB6gCYGfKK4Vlidfyd7Wnw==}
     peerDependencies:
@@ -394,6 +402,11 @@ packages:
     peerDependencies:
       '@atcute/lexicons': ^3.0.0
 
+  '@atmo-dev/contrail-spaces@0.5.1':
+    resolution: {integrity: sha512-LCh4ytkYAWbOvHzm7C/+ogEwGXBmE2tgUVE6T0cL4DC1d85EbKzVWlJe267H34CeJyUGJHN681HkEPA0yxYWcQ==}
+    peerDependencies:
+      '@atmo-dev/contrail': '>=0.40.1'
+
   '@atmo-dev/contrail@0.41.0':
     resolution: {integrity: sha512-Im4xnQSM8CjE32FNmaHRfDRZsfpFzw/55cgYoePR6Nq7huqbjnuZlsaTzEvxFrJfbEH51mu60f8LWxQ3S07XPg==}
     engines: {node: '>=22.15.0'}
@@ -410,18 +423,21 @@ packages:
       wrangler:
         optional: true
 
-  '@atmo-dev/groups@0.3.0':
-    resolution: {integrity: sha512-5NwFe6PCQtwjTMangNYefn8Qq1tFkw/7P66btDW+o4NrvT0e9QbthDHeuFMaEBHHWnEeqb0BYrCIxSayAgB9ew==}
+  '@atmo-dev/groups@0.6.0':
+    resolution: {integrity: sha512-Lv5JtoKODesSSujwFIuroXZ5s77rgg41tE8D55RN9Ahs4SPBFmnOP+QfXgeCdfUKW2RDyGcA5v1Nhp+gh/s9wA==}
     engines: {node: '>=22'}
 
-  '@atmo-dev/kit@0.38.0':
-    resolution: {integrity: sha512-Tq1IPGvhsusgfYmcooPW/KXfA6f8Iu4i/tMNPKmhB4FB0g1grXahpGY42E4qGEzK2HX7B00Wr5pWhH4TpcpL7A==}
+  '@atmo-dev/kit@0.46.1':
+    resolution: {integrity: sha512-PVY+py5hNVSfYoOotlR2/zdRyiyLI3IvrnRPWlwVCpkNNu1RpHzGyp4ucguJiII7YcSXkqgjrg0B7DMQnNGttg==}
     peerDependencies:
+      '@takumi-rs/wasm': 2.18.2
       maplibre-gl: ^6.16.0
       svelte: '>=5.48.0 <6'
       svelte-maplibre-gl: ^2.2.1
       tailwindcss: ^4.0.0
     peerDependenciesMeta:
+      '@takumi-rs/wasm':
+        optional: true
       maplibre-gl:
         optional: true
       svelte-maplibre-gl:
@@ -447,8 +463,8 @@ packages:
     resolution: {integrity: sha512-vfvoDhu6ds6BT3Pqe+d2/LBU1WpDRtt69y6zltlfMCoucPm82m1j50/Wb6xTvv+oZ+2j0JyZVXsmXQ12SWYQJg==}
     engines: {node: '>=22'}
 
-  '@atproto/common-web@0.5.15':
-    resolution: {integrity: sha512-1u/30RbRtF8h69soQFldCiYmvv90KIG38MvZyFYBnUn8ygQxE3TRL2SDU87hJeU5mSXySgAMcJc4GE7m/kZK/A==}
+  '@atproto/common-web@0.5.21':
+    resolution: {integrity: sha512-UGzcv/xPvvCF2skE+Hg4He9hr2cC3nhpVoZBP3EJmprg0yfd9caIkxmNiVsKnACYPwggF8ycROlaBO8UCQuGUQ==}
     engines: {node: '>=22'}
 
   '@atproto/common@0.8.6':
@@ -484,12 +500,16 @@ packages:
     resolution: {integrity: sha512-snXkPN3oPaX7bw6brKlfME/15hQbbN4eFP3WN+0HeeklC4LXF+JZS2q+/Bi+acyj9VCcuvklI33xf0nmQmlIaQ==}
     engines: {node: '>=22'}
 
+  '@atproto/lex-document@0.2.0':
+    resolution: {integrity: sha512-6amAXnpxWC7v0PE7rbb8wu1T/6IS0tCjOpfA6BXdbco0+2SQ/kPbOeoG2xhJzSr/vpJUqqmp3zn/gM2y3reZAA==}
+    engines: {node: '>=22'}
+
   '@atproto/lex-installer@0.1.23':
     resolution: {integrity: sha512-7ZSzrJwfBQ8Jkg7e8wtdyxHX9xvmtu8tNxxycgYJNkWX7C0RtttP4S/wXoTe+KoI1kBZ9Nc7wZ79Y3RhVrDgTg==}
     engines: {node: '>=22'}
 
-  '@atproto/lex-json@0.1.7':
-    resolution: {integrity: sha512-4ABSfAkv+zLiPHvexZ7n/xR8wCLShbpEqcGxvniejZGsFrms980nl+BOaWPuU+OgLRNzpicMwSVOYDF6X62IHg==}
+  '@atproto/lex-json@0.1.11':
+    resolution: {integrity: sha512-ZsU6qtE0eM5P+gzdZseHwRjOAXIt8K5Q+5Q+clMo6y0VV72ieTUK5WcffNFkj6+NUJIBKGy3QmlbnI6eu4xBZA==}
     engines: {node: '>=22'}
 
   '@atproto/lex-resolver@0.3.2':
@@ -1094,6 +1114,10 @@ packages:
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
     engines: {node: ^14.21.3 || >=16}
 
+  '@noble/hashes@1.8.2':
+    resolution: {integrity: sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA==}
+    engines: {node: ^14.21.3 || >=16}
+
   '@noble/secp256k1@3.2.0':
     resolution: {integrity: sha512-Z3ZAWOTxJ0EuTuZTi7Y69iK7GgrLHh8sgm45lVDhg/b3Nk1TpAiKhick2KkZisHuupeepSkyIydN/J459SdX1w==}
 
@@ -1309,8 +1333,8 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@svelte-atproto/oauth@0.8.0':
-    resolution: {integrity: sha512-hH74ovFswWXYHJszrq0BSVz/x5TebUnmY8oQK+Hj7O489eNn21y8/mY7EMDfLVf+NGrtKSeFwbb1dYst7OJoiw==}
+  '@svelte-atproto/oauth@0.10.0':
+    resolution: {integrity: sha512-FD0sWmyL5a2cyedqkcuAaeF5z4hQGLqqpliX1CEWjuZoSBhsbvEJScS02aDK2CRWs79i5ID2BEyXx1FWINPpIw==}
     hasBin: true
     peerDependencies:
       '@sveltejs/kit': ^2.63.0 || ^3.0.0
@@ -2616,6 +2640,9 @@ packages:
     resolution: {integrity: sha512-mnvGdvOrIvJOBGUEdGkrVXjN8E/VkIJCkf2eS1DH2yv82ORUlLttmDt0rWY38yYZmVwciZwBUvHM20qxBZf40w==}
     hasBin: true
 
+  perfect-freehand@1.2.3:
+    resolution: {integrity: sha512-bHZSfqDHGNlPpgH2yxXgPHlQSPpEbo+qg7li0M78J9vNAi2yjwLeA4x79BEQhX44lEWpCLSFCeRZwpw0niiXPA==}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -3610,6 +3637,11 @@ snapshots:
       '@atcute/star': 0.2.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))
       '@atcute/uint8array': 1.2.1
 
+  '@atcute/standard-site@3.0.0(@atcute/lexicons@3.0.0)':
+    dependencies:
+      '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
+      '@atcute/lexicons': 3.0.0
+
   '@atcute/star@0.2.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))':
     dependencies:
       '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)
@@ -3651,6 +3683,18 @@ snapshots:
       - '@atcute/cid'
       - typescript
 
+  '@atmo-dev/contrail-spaces@0.5.1(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))':
+    dependencies:
+      '@atmo-dev/contrail': 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
+      '@atproto/common-web': 0.5.21
+      '@atproto/crypto': 0.5.9
+      '@atproto/lex-data': 0.1.11
+      '@atproto/lex-document': 0.2.0
+      '@atproto/lex-json': 0.1.11
+      '@atproto/lex-schema': 0.4.0
+      '@atproto/space': 0.1.0
+      '@atproto/syntax': 0.8.0
+
   '@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))':
     dependencies:
       '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
@@ -3677,7 +3721,7 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@atmo-dev/groups@0.3.0(@atcute/lexicons@3.0.0)':
+  '@atmo-dev/groups@0.6.0(@atcute/lexicons@3.0.0)':
     dependencies:
       '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)
       '@atcute/cid': 2.5.0
@@ -3686,10 +3730,13 @@ snapshots:
     transitivePeerDependencies:
       - '@atcute/lexicons'
 
-  '@atmo-dev/kit@0.38.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)':
+  '@atmo-dev/kit@0.46.1(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(@takumi-rs/wasm@2.18.2)(@tiptap/extensions@3.35.2(@tiptap/core@3.35.2(@tiptap/pm@3.35.2))(@tiptap/pm@3.35.2))(maplibre-gl@6.16.0)(svelte-maplibre-gl@2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(tailwindcss@4.3.3)(typescript@6.0.2)':
     dependencies:
+      '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
+      '@atcute/bluesky': 5.0.1(@atcute/lexicons@3.0.0)
       '@atcute/bluesky-richtext-parser': 2.1.3
       '@atcute/lexicons': 3.0.0
+      '@atcute/standard-site': 3.0.0(@atcute/lexicons@3.0.0)
       '@atcute/tid': 1.1.4
       '@dasl/tile-lexicon': 4.1.0
       '@dasl/tile-loader': 5.1.0(@atcute/cbor@2.3.8(@atcute/cid@2.5.0))
@@ -3700,6 +3747,7 @@ snapshots:
       '@fontsource-variable/nunito': 5.3.1
       '@fontsource-variable/source-serif-4': 5.3.2
       '@internationalized/date': 3.12.4
+      '@noble/hashes': 1.8.2
       '@number-flow/svelte': 0.4.2(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@sketchyicons/svelte': 0.5.0(svelte@5.57.3(@typescript-eslint/types@8.72.1))
       '@tiptap/core': 3.35.2(@tiptap/pm@3.35.2)
@@ -3729,12 +3777,14 @@ snapshots:
       hls.js: 1.7.5
       i18n-iso-countries: 7.14.0
       lowlight: 3.3.0
+      perfect-freehand: 1.2.3
       svelte: 5.57.3(@typescript-eslint/types@8.72.1)
       svelte-boring-avatars: 1.2.6
       tailwind-merge: 3.7.3
       tailwindcss: 4.3.3
       valibot: 1.6.0(typescript@6.0.2)
     optionalDependencies:
+      '@takumi-rs/wasm': 2.18.2
       maplibre-gl: 6.16.0
       svelte-maplibre-gl: 2.2.1(maplibre-gl@6.16.0)(svelte@5.57.3(@typescript-eslint/types@8.72.1))
     transitivePeerDependencies:
@@ -3765,16 +3815,16 @@ snapshots:
 
   '@atproto-labs/simple-store@0.5.1': {}
 
-  '@atproto/common-web@0.5.15':
+  '@atproto/common-web@0.5.21':
     dependencies:
       '@atproto/lex-data': 0.1.11
-      '@atproto/lex-json': 0.1.7
-      '@atproto/syntax': 0.7.7
+      '@atproto/lex-json': 0.1.11
+      '@atproto/syntax': 0.8.0
       zod: 3.25.76
 
   '@atproto/common@0.8.6':
     dependencies:
-      '@atproto/common-web': 0.5.15
+      '@atproto/common-web': 0.5.21
       '@atproto/lex-cbor': 0.1.11
       '@atproto/lex-data': 0.1.11
       multiformats: 13.4.2
@@ -3808,7 +3858,7 @@ snapshots:
   '@atproto/lex-client@0.3.7':
     dependencies:
       '@atproto/lex-data': 0.1.11
-      '@atproto/lex-json': 0.1.7
+      '@atproto/lex-json': 0.1.11
       '@atproto/lex-schema': 0.2.9
       tslib: 2.8.1
 
@@ -3824,6 +3874,12 @@ snapshots:
       core-js: 3.51.0
       tslib: 2.8.1
 
+  '@atproto/lex-document@0.2.0':
+    dependencies:
+      '@atproto/lex-data': 0.1.11
+      '@atproto/lex-schema': 0.4.0
+      tslib: 2.8.1
+
   '@atproto/lex-installer@0.1.23':
     dependencies:
       '@atproto/lex-builder': 0.1.18
@@ -3835,7 +3891,7 @@ snapshots:
       '@atproto/syntax': 0.7.7
       tslib: 2.8.1
 
-  '@atproto/lex-json@0.1.7':
+  '@atproto/lex-json@0.1.11':
     dependencies:
       '@atproto/lex-data': 0.1.11
       tslib: 2.8.1
@@ -3872,7 +3928,7 @@ snapshots:
       '@atproto/lex-client': 0.3.7
       '@atproto/lex-data': 0.1.11
       '@atproto/lex-installer': 0.1.23
-      '@atproto/lex-json': 0.1.7
+      '@atproto/lex-json': 0.1.11
       '@atproto/lex-schema': 0.2.9
       tslib: 2.8.1
       yargs: 18.2.0
@@ -3880,7 +3936,7 @@ snapshots:
   '@atproto/repo@0.11.1':
     dependencies:
       '@atproto/common': 0.8.6
-      '@atproto/common-web': 0.5.15
+      '@atproto/common-web': 0.5.21
       '@atproto/crypto': 0.5.9
       '@atproto/lex-cbor': 0.1.11
       '@atproto/lex-data': 0.1.11
@@ -4339,6 +4395,8 @@ snapshots:
 
   '@noble/hashes@1.8.0': {}
 
+  '@noble/hashes@1.8.2': {}
+
   '@noble/secp256k1@3.2.0': {}
 
   '@number-flow/svelte@0.4.2(svelte@5.57.3(@typescript-eslint/types@8.72.1))':
@@ -4550,7 +4608,7 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@svelte-atproto/oauth@0.8.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)':
+  '@svelte-atproto/oauth@0.10.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@sveltejs/kit@3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)':
     dependencies:
       '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
       '@atcute/bluesky': 5.0.1(@atcute/lexicons@3.0.0)
@@ -4559,6 +4617,7 @@ snapshots:
       '@atcute/lexicons': 3.0.0
       '@atcute/oauth-browser-client': 6.0.0(@atcute/identity-resolver@3.0.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2)
       '@atcute/oauth-node-client': 3.0.0(@atcute/identity-resolver@3.0.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2)
+      '@atcute/oauth-types': 1.1.0(typescript@6.0.2)
       '@atcute/tid': 1.1.4
       '@sveltejs/kit': 3.1.0(@sveltejs/vite-plugin-svelte@7.3.1(svelte@5.57.3(@typescript-eslint/types@8.72.1))(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.72.1))(typescript@6.0.2)(vite@8.3.5(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       svelte: 5.57.3(@typescript-eslint/types@8.72.1)
@@ -5797,6 +5856,8 @@ snapshots:
   pbf@5.1.2:
     dependencies:
       resolve-protobuf-schema: 2.1.0
+
+  perfect-freehand@1.2.3: {}
 
   picocolors@1.1.1: {}
 

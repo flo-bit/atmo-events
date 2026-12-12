@@ -1,5 +1,6 @@
 // One way to send an XRPC call and read its answer. A PDS's error message is
 // never kept, since it can carry what a user typed: callers match on the error's name.
+import { describeError, isGroupsError } from '@atmo-dev/groups/space';
 
 export type XrpcHandle = (pathname: string, init: RequestInit) => Promise<Response>;
 
@@ -20,8 +21,10 @@ export class XrpcError extends Error {
 const WORD = /^\w{1,64}$/;
 
 /** A failure as a log gives it: its kind, and for a call its name, status and the protocol's error
- *  name. Never a message, which can hold a DID, a space, a key or what someone typed. */
+ *  name. Never a message, which can hold a DID, a space, a key or what someone typed. A space read
+ *  (@atmo-dev/groups) fails as the package describes it. */
 export function errorKind(e: unknown): string {
+	if (isGroupsError(e)) return describeError(e);
 	if (e instanceof XrpcError) {
 		return `${e.nsid} ${e.status}${e.error && WORD.test(e.error) ? ` ${e.error}` : ''}`;
 	}
@@ -69,37 +72,18 @@ export class XrpcTooLong extends Error {
 	}
 }
 
-/** The most read of an answer from a server that is not the caller's own, such as a group host:
- *  any answer it gives is small, and one past this would only hold the page up. */
-export const ANSWER_LIMIT_BYTES = 1_000_000;
-
-export class AnswerTooLarge extends Error {
-	constructor(readonly limit: number) {
-		super(`the answer is too large: over ${limit} bytes`);
-		this.name = 'AnswerTooLarge';
-	}
-}
-
 /** For a caller that acts on the answer itself. A body that is not JSON reads as empty. With
  *  `maxBytes`, no more than that is read, and a longer body reads as null rather than as empty,
- *  which would pass for an answer. With `limit`, a longer body throws `AnswerTooLarge` instead. */
+ *  which would pass for an answer. */
 export async function readXrpc(res: Response): Promise<XrpcAnswer>;
 export async function readXrpc(res: Response, maxBytes: number): Promise<XrpcAnswer | null>;
-export async function readXrpc(res: Response, options: { limit?: number }): Promise<XrpcAnswer>;
-export async function readXrpc(
-	res: Response,
-	bound?: number | { limit?: number }
-): Promise<XrpcAnswer | null> {
-	const maxBytes = typeof bound === 'object' ? bound.limit : bound;
+export async function readXrpc(res: Response, maxBytes?: number): Promise<XrpcAnswer | null> {
 	let data: Record<string, unknown> | null;
 	if (maxBytes === undefined) {
 		data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
 	} else {
 		const bytes = await readUpTo(res, maxBytes);
-		if (!bytes) {
-			if (typeof bound === 'object') throw new AnswerTooLarge(maxBytes);
-			return null;
-		}
+		if (!bytes) return null;
 		try {
 			data = JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown> | null;
 		} catch {
@@ -140,11 +124,6 @@ export async function xrpc(
 	if (!answer) throw new XrpcTooLong(nsid);
 	if (answer.ok) return answer.data;
 	throw answerError(nsid, answer);
-}
-
-/** `isRecordNotFound` for an answer not yet thrown. */
-export function answerIsRecordNotFound(answer: XrpcAnswer): boolean {
-	return !answer.ok && answer.status === 400 && answer.error === 'RecordNotFound';
 }
 
 /** The only answer that proves a record absent; a 5xx is not "absent". */
