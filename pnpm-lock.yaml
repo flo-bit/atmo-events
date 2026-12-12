@@ -33,8 +33,8 @@ importers:
         specifier: 0.41.0
         version: 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
       '@atmo-dev/contrail-spaces':
-        specifier: 0.1.0
-        version: 0.1.0(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))
+        specifier: 0.5.0
+        version: 0.5.0(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))
       '@atmo-dev/groups':
         specifier: 0.6.0
         version: 0.6.0(@atcute/lexicons@3.0.0)
@@ -402,8 +402,8 @@ packages:
     peerDependencies:
       '@atcute/lexicons': ^3.0.0
 
-  '@atmo-dev/contrail-spaces@0.1.0':
-    resolution: {integrity: sha512-OWzMCbsqH5xe7ohxeDfgJCQ/NbxEEv9trTkaWVr2rHZ6seWefDBWU54ke7fxEYH7bakWTI6/QJGw/UYJClEbpw==}
+  '@atmo-dev/contrail-spaces@0.5.0':
+    resolution: {integrity: sha512-UGVJq5BDt8pJjL7tm3AgpkMVbiw0R30Hbxx8/vuqRb1dXpKTOrrRa/btMIsbrHXyeaHA/tG7JGJxLx92syNC5g==}
     peerDependencies:
       '@atmo-dev/contrail': '>=0.40.1'
 
@@ -463,10 +463,6 @@ packages:
     resolution: {integrity: sha512-vfvoDhu6ds6BT3Pqe+d2/LBU1WpDRtt69y6zltlfMCoucPm82m1j50/Wb6xTvv+oZ+2j0JyZVXsmXQ12SWYQJg==}
     engines: {node: '>=22'}
 
-  '@atproto/common-web@0.5.15':
-    resolution: {integrity: sha512-1u/30RbRtF8h69soQFldCiYmvv90KIG38MvZyFYBnUn8ygQxE3TRL2SDU87hJeU5mSXySgAMcJc4GE7m/kZK/A==}
-    engines: {node: '>=22'}
-
   '@atproto/common-web@0.5.21':
     resolution: {integrity: sha512-UGzcv/xPvvCF2skE+Hg4He9hr2cC3nhpVoZBP3EJmprg0yfd9caIkxmNiVsKnACYPwggF8ycROlaBO8UCQuGUQ==}
     engines: {node: '>=22'}
@@ -514,10 +510,6 @@ packages:
 
   '@atproto/lex-json@0.1.11':
     resolution: {integrity: sha512-ZsU6qtE0eM5P+gzdZseHwRjOAXIt8K5Q+5Q+clMo6y0VV72ieTUK5WcffNFkj6+NUJIBKGy3QmlbnI6eu4xBZA==}
-    engines: {node: '>=22'}
-
-  '@atproto/lex-json@0.1.7':
-    resolution: {integrity: sha512-4ABSfAkv+zLiPHvexZ7n/xR8wCLShbpEqcGxvniejZGsFrms980nl+BOaWPuU+OgLRNzpicMwSVOYDF6X62IHg==}
     engines: {node: '>=22'}
 
   '@atproto/lex-resolver@0.3.2':
@@ -3691,7 +3683,7 @@ snapshots:
       - '@atcute/cid'
       - typescript
 
-  '@atmo-dev/contrail-spaces@0.1.0(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))':
+  '@atmo-dev/contrail-spaces@0.5.0(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))':
     dependencies:
       '@atmo-dev/contrail': 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
       '@atproto/common-web': 0.5.21
@@ -3823,13 +3815,6 @@ snapshots:
 
   '@atproto-labs/simple-store@0.5.1': {}
 
-  '@atproto/common-web@0.5.15':
-    dependencies:
-      '@atproto/lex-data': 0.1.11
-      '@atproto/lex-json': 0.1.7
-      '@atproto/syntax': 0.7.7
-      zod: 3.25.76
-
   '@atproto/common-web@0.5.21':
     dependencies:
       '@atproto/lex-data': 0.1.11
@@ -3839,7 +3824,7 @@ snapshots:
 
   '@atproto/common@0.8.6':
     dependencies:
-      '@atproto/common-web': 0.5.15
+      '@atproto/common-web': 0.5.21
       '@atproto/lex-cbor': 0.1.11
       '@atproto/lex-data': 0.1.11
       multiformats: 13.4.2
@@ -3873,7 +3858,7 @@ snapshots:
   '@atproto/lex-client@0.3.7':
     dependencies:
       '@atproto/lex-data': 0.1.11
-      '@atproto/lex-json': 0.1.7
+      '@atproto/lex-json': 0.1.11
       '@atproto/lex-schema': 0.2.9
       tslib: 2.8.1
 
@@ -3911,11 +3896,6 @@ snapshots:
       '@atproto/lex-data': 0.1.11
       tslib: 2.8.1
 
-  '@atproto/lex-json@0.1.7':
-    dependencies:
-      '@atproto/lex-data': 0.1.11
-      tslib: 2.8.1
-
   '@atproto/lex-resolver@0.3.2':
     dependencies:
       '@atproto-labs/did-resolver': 0.3.11
@@ -3948,7 +3928,7 @@ snapshots:
       '@atproto/lex-client': 0.3.7
       '@atproto/lex-data': 0.1.11
       '@atproto/lex-installer': 0.1.23
-      '@atproto/lex-json': 0.1.7
+      '@atproto/lex-json': 0.1.11
       '@atproto/lex-schema': 0.2.9
       tslib: 2.8.1
       yargs: 18.2.0
@@ -3956,7 +3936,7 @@ snapshots:
   '@atproto/repo@0.11.1':
     dependencies:
       '@atproto/common': 0.8.6
-      '@atproto/common-web': 0.5.15
+      '@atproto/common-web': 0.5.21
       '@atproto/crypto': 0.5.9
       '@atproto/lex-cbor': 0.1.11
       '@atproto/lex-data': 0.1.11
