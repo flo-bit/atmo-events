@@ -10,18 +10,20 @@ import { getAuth } from '#lib/atproto/server/oauth.js';
 import { guardedSession } from '#lib/spaces/server/other-servers.js';
 import { groupsEnabled } from './enabled';
 import { forgetHeldAtGroupHost } from './group';
-import { groupsKV } from './kv';
 import type { LinkRejection } from './link-client';
-import { clearRoleDropNote } from './role-note';
-import type { XrpcHandle } from './xrpc';
+import { groupAbilities } from '../scopes';
+import { errorKind, type XrpcHandle } from './xrpc';
 
 export { GROUP_SESSION_SCOPE } from './link-client';
 
-/** Only for a deployed site, with a public address and a key: the client the library uses without
- *  them, in development, has not been tried at a group host. One client serves every group host:
+/** Only for a deployed site, with a public address and a key, and the namespace the library keeps
+ *  links in: the client the library uses without them, in development, has not been tried at a
+ *  group host. One client serves every group host:
  *  it finds each group's host from the group's DID. */
 export function groupSignInAvailable(): boolean {
-	return Boolean(env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && groupsKV() && groupsEnabled());
+	return Boolean(
+		env.OAUTH_PUBLIC_URL && env.CLIENT_ASSERTION_KEY && env.OAUTH_STATES && groupsEnabled()
+	);
 }
 
 const delegated = () => getAuth().delegated;
@@ -68,14 +70,15 @@ export type GroupLinkResult =
 			ok: true;
 			groupDid: string;
 			/** Where the link was started to go, with whether the approval lets atmo post events as
-			 *  the group, as the form for a new one asks. */
+			 *  the group, public or members-only, as the form for a new one asks. */
 			then?: LinkDestination;
 			canPost?: boolean;
-			/** The approval doesn't let atmo post events as the group, so it was revoked and never
-			 *  stored, and the person has no link to the group. */
+			/** The approval lets atmo neither post events as the group nor turn members-only events
+			 *  on, so it was revoked and never stored, and the person has no link to the group. */
 			dropped?: boolean;
-			/** The approval doesn't let atmo post events as the group, so it was revoked, and the
-			 *  link the person already had to the group is kept as it was. */
+			/** The approval lets atmo neither post events as the group nor turn members-only events
+			 *  on, so it was revoked, and the link the person already had to the group is kept as it
+			 *  was. */
 			kept?: boolean;
 	  }
 	| {
@@ -95,19 +98,6 @@ export type GroupLinkResult =
 			reason: string;
 	  };
 
-/** Approved afresh, so an earlier drop for the person's role is no longer news: this approval's
- *  own result says whether it can post. And a group just made at the host is in its list at once.
- *  Neither undoes the approval when it fails: a note left behind only makes a later page say it
- *  again. */
-async function approvedAfresh(groupDid: string, personDid: string): Promise<void> {
-	await forgetHeldAtGroupHost().catch((e) => {
-		console.warn(`[groups] the list of groups held at the host could not be forgotten:`, e);
-	});
-	await clearRoleDropNote(groupDid, personDid).catch((e) => {
-		console.warn(`[groups] ${groupDid}: the note of a dropped link could not be cleared:`, e);
-	});
-}
-
 /** Finishes an approval the group's host sent back, for the request it came back on. Only the
  *  person who started it finishes it, in the browser they started it in; a new approval is kept
  *  only when ./link-client.ts keeps it, and is revoked otherwise, with a link the person already
@@ -117,8 +107,12 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 	const destination = linkDestination((result.state as { then?: unknown } | undefined)?.then);
 	const then = destination ? { then: destination } : {};
 	if (result.ok) {
-		await approvedAfresh(result.account, result.owner);
-		return { ok: true, groupDid: result.account, ...then, canPost: true };
+		// A group just made at the host is in this isolate's lists at once.
+		forgetHeldAtGroupHost();
+		// Kept, so it may post events, public or members-only, or turn members-only events on
+		// (./link-client.ts): the form for a new event is only for one that may post.
+		const can = groupAbilities(result.scope.join(' '), result.account);
+		return { ok: true, groupDid: result.account, ...then, canPost: can.post || can.membersOnly };
 	}
 
 	const groupDid = result.account ?? null;
@@ -153,12 +147,12 @@ export async function finishGroupLink(params: URLSearchParams): Promise<GroupLin
 				return refused('the host did not say which member approved', { cause: 'no-approver' });
 			}
 			if (rejection === 'cannot-post' && groupDid && result.owner) {
-				await approvedAfresh(groupDid, result.owner);
+				forgetHeldAtGroupHost();
 				// A link that can't be read is taken as none: the page then says what to do next.
 				const kept = await delegated()
 					.has(groupDid as Did)
 					.catch((e) => {
-						console.warn(`[groups] ${groupDid}: whether a link is held could not be read:`, e);
+						console.warn(`[groups] whether a link is held could not be read: ${errorKind(e)}`);
 						return false;
 					});
 				return {
@@ -201,13 +195,13 @@ export async function groupSession(
 /** Sends as the group, with one log line per write, never the token. Like any stored session used
  *  on someone's behalf: a time limit on each request, and a redirect comes back as the 3xx it is,
  *  so a host cannot send a read anywhere else. */
-export function groupHandle(session: OAuthSession, personDid: string): XrpcHandle {
+export function groupHandle(session: OAuthSession): XrpcHandle {
 	const send = guardedSession(session);
 	return async (pathname, init) => {
 		const res = await send(pathname, init);
 		if ((init.method ?? 'GET').toUpperCase() !== 'GET') {
 			const nsid = pathname.replace(/^\/xrpc\//, '').split('?')[0];
-			console.info(`[groups] ${session.did} ${nsid} for ${personDid}: ${res.status}`);
+			console.info(`[groups] a write as the group: ${nsid} ${res.status}`);
 		}
 		return res;
 	};

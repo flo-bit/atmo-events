@@ -1,59 +1,39 @@
 // Reads records out of a space with the caller's own space credential, so the space's authority
-// decides what each person sees.
+// decides what each person sees. The credential, the signed requests, the record's MAC and CID
+// checks and the paging are @atmo-dev/groups/space's, the same reader group spaces are read with;
+// what is here is where each repo is, looked up as the rest of the site looks it up, and which
+// failure means "not let in".
+import type { Did } from '@atcute/lexicons';
 import {
-	didSpaceHosts,
-	exchangeSpaceCredential,
-	fetchWithCredential,
-	GET_RECORD,
-	spaceAuthority,
-	type SpaceCall,
-	type SpaceCredential,
+	AUTHORIZE_SPACE_SYNC,
+	createSpaceReader,
+	GET_DELEGATION_TOKEN,
+	isGroupsError,
+	Transport,
 	type SpaceHolder,
-	type SpaceHosts
-} from './space-credential';
-import { answerError, answerIsRecordNotFound, readUpTo, readXrpc } from './xrpc';
+	type SpaceHosts,
+	type SpaceReader
+} from '@atmo-dev/groups/space';
+import { createActorResolver, createDidDocumentResolver } from '@svelte-atproto/oauth/network';
+import { atprotoNetwork } from '#lib/atproto/network.js';
+import { TIME_LIMIT_MS, timeLimitedNetwork } from './other-servers';
 
-export interface SpaceRecord {
-	uri: string;
-	cid: string;
-	rkey: string;
-	value: Record<string, unknown>;
-}
+export type { SpaceHolder, SpaceHosts, SpaceReader, SpaceRecord } from '@atmo-dev/groups/space';
 
-export interface SpaceReader {
-	get(query: {
-		space: string;
-		repo: string;
-		collection: string;
-		rkey: string;
-	}): Promise<SpaceRecord | null>;
-	/** The repos the space's authority tracks as writers: on its list, and written since. A repo
-	 *  taken off the writer set is listed as removed, and left out here. Every page, or a throw. */
-	writers(space: string): Promise<string[]>;
-	/** A blob a record in the space cites, as bytes; null when the repo's host says it isn't there,
-	 *  or it is longer than `limit` bytes. The bytes are what the host sent: nothing checks them
-	 *  against the CID, and their type is the caller's to decide. */
-	blob(
-		query: { space: string; repo: string; cid: string },
-		limit: number
-	): Promise<Uint8Array<ArrayBuffer> | null>;
-}
+// Every request to a repo's host goes only where it was addressed, never on to a redirect, within
+// the time limit: https at a public name and its default port, as the package asks every host.
+const transport = new Transport({
+	// Taken out first: a built Worker throws "Illegal invocation" if the runtime's fetch runs as a
+	// method of the network.
+	fetch: (input, init) => {
+		const { fetch: send } = atprotoNetwork();
+		return send(input, init);
+	},
+	timeoutMs: TIME_LIMIT_MS
+});
 
-const LIST_WRITERS = 'com.atproto.space.listWriters';
-const GET_BLOB = 'com.atproto.space.getBlob';
-const LIST_WRITERS_LIMIT = 100;
-// Each entry is a repo's latest state, in the order of the space's revisions; the other kind,
-// `#repoRemoved`, is a repo taken off the writer set. A repo changed while the pages are read
-// shows up again on a later page, so its last entry wins, and only a write counts.
-const REPO_WRITE = 'com.atproto.space.defs#repoWrite';
-const MAX_WRITER_PAGES = 10;
-
-function asRecord(value: unknown): Record<string, unknown> {
-	return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
-}
-
-/** A space the holder may not read throws `SpaceAccessDenied`: no access, not an outage. With no
- *  holder, it reads as anyone, so only a space anyone may read.
+/** A space the holder may not read throws a `GroupsError` that `isSpaceAccessDenied` takes: no
+ *  access, not an outage. With no holder, it reads as anyone, so only a space anyone may read.
  *  Make one for each request, since it holds its credentials. Across requests a held one keeps
  *  reading for its remaining minutes after the authority takes someone off a list, which is too long
  *  where the list is the only thing that says who may read. */
@@ -61,80 +41,78 @@ export function credentialSpaceReader(
 	holder: SpaceHolder | null,
 	hosts: SpaceHosts = didSpaceHosts
 ): SpaceReader {
-	// By space, so reads that start together share one exchange and a refusal reaches them all.
-	const credentials = new Map<string, Promise<SpaceCredential>>();
-	const send = async (space: string, call: SpaceCall) => {
-		let credential = credentials.get(space);
-		if (!credential) {
-			credential = hosts
-				.repoHost(spaceAuthority(space))
-				.then((authorityHost) => exchangeSpaceCredential(holder, space, authorityHost));
-			credentials.set(space, credential);
-		}
-		return fetchWithCredential(await credential, hosts, call);
-	};
-	const ask = async (space: string, call: SpaceCall) => readXrpc(await send(space, call));
-
-	return {
-		async get(query) {
-			const answer = await ask(query.space, {
-				host: await hosts.repoHost(query.repo),
-				audience: query.repo,
-				nsid: GET_RECORD,
-				query
-			});
-			// RecordNotFound is the only 400 that means absent. Anything else throws, so a gate
-			// fails closed rather than read "no records".
-			if (answerIsRecordNotFound(answer)) return null;
-			if (!answer.ok) throw answerError(GET_RECORD, answer);
-			// `getRecord` returns `uri` without `collection` and `rkey`. The URI, MAC and CID are checked.
-			const { uri, cid, value } = answer.data;
-			return { uri: String(uri), cid: String(cid), rkey: query.rkey, value: asRecord(value) };
-		},
-		async writers(space) {
-			const authority = spaceAuthority(space);
-			const host = await hosts.repoHost(authority);
-			const dids = new Set<string>();
-			let cursor: string | undefined;
-			for (let page = 0; page < MAX_WRITER_PAGES; page++) {
-				const answer = await ask(space, {
-					host,
-					audience: authority,
-					nsid: LIST_WRITERS,
-					query: {
-						space,
-						limit: String(LIST_WRITERS_LIMIT),
-						...(cursor ? { cursor } : {})
-					}
-				});
-				if (!answer.ok) throw answerError(LIST_WRITERS, answer);
-				const repos = Array.isArray(answer.data.repos) ? answer.data.repos : [];
-				for (const entry of repos) {
-					const { $type, repo } = asRecord(entry);
-					if (typeof repo !== 'string') continue;
-					if ($type === REPO_WRITE) dids.add(repo);
-					else dids.delete(repo);
-				}
-				const next = typeof answer.data.cursor === 'string' ? answer.data.cursor : undefined;
-				if (!next || repos.length === 0) return [...dids];
-				cursor = next;
-			}
-			throw new Error(`${LIST_WRITERS} went past ${MAX_WRITER_PAGES} pages`);
-		},
-		async blob(query, limit) {
-			const res = await send(query.space, {
-				host: await hosts.repoHost(query.repo),
-				audience: query.repo,
-				nsid: GET_BLOB,
-				query
-			});
-			if (res.ok) return readUpTo(res, limit);
-			const answer = await readXrpc(res);
-			const error = answer.ok ? null : answer.error;
-			// Only these say the blob isn't there. Anything else throws, so an outage never reads as
-			// "no blob".
-			if (res.status === 404 || (res.status === 400 && error === 'BlobNotFound')) return null;
-			throw answerError(GET_BLOB, { status: res.status, error });
-		}
-	};
+	return createSpaceReader(transport, holder, hosts);
 }
+
+/** An answer, not an outage: the holder's PDS would not delegate the space, or its authority would
+ *  not give them a credential for it. A PDS answers `SpaceNotFound` for an account it refuses, so
+ *  as not to say whether the space exists: a reason to hide the space, never to act on it. A
+ *  deleted space has nothing to read. */
+export function isSpaceAccessDenied(e: unknown): boolean {
+	if (!isGroupsError(e) || (e.nsid !== GET_DELEGATION_TOKEN && e.nsid !== AUTHORIZE_SPACE_SYNC)) {
+		return false;
+	}
+	if (e.kind === 'reauthorize') return e.reason === 'no-permission';
+	return (
+		e.kind === 'refused' &&
+		(e.reason === 'no-permission' ||
+			e.reason === 'app-not-authorized' ||
+			e.reason === 'space-not-found' ||
+			e.reason === 'space-deleted')
+	);
+}
+
+const RESOLVED_TTL_MS = 10 * 60 * 1000;
+let actorResolver: ReturnType<typeof createActorResolver> | undefined;
+let didResolver: ReturnType<typeof createDidDocumentResolver> | undefined;
+const resolveDid = (did: string) =>
+	(didResolver ??= createDidDocumentResolver({ network: timeLimitedNetwork() })).resolve(
+		did as Did<'plc'> | Did<'web'>
+	);
+const identities = new Map<string, { value: SpaceIdentity; at: number }>();
+const resolved = new Map<string, { value: string; at: number }>();
+
+export function clearSpaceLookups() {
+	identities.clear();
+	resolved.clear();
+}
+
+interface SpaceIdentity {
+	pds: string;
+	/** `handle.invalid` unless the handle points back at the DID. */
+	handle: string;
+}
+
+export async function spaceIdentity(did: string): Promise<SpaceIdentity> {
+	const hit = identities.get(did);
+	if (hit && Date.now() - hit.at < RESOLVED_TTL_MS) return hit.value;
+
+	actorResolver ??= createActorResolver({ network: timeLimitedNetwork() });
+	const { pds, handle } = await actorResolver.resolve(did as Did<'plc'> | Did<'web'>);
+	const value = { pds, handle };
+	identities.set(did, { value, at: Date.now() });
+	return value;
+}
+
+async function kemKey(did: string, fresh = false): Promise<string> {
+	const cacheKey = `${did}|#atproto_kem`;
+	const hit = resolved.get(cacheKey);
+	if (!fresh && hit && Date.now() - hit.at < RESOLVED_TTL_MS) return hit.value;
+
+	const doc = await resolveDid(did);
+	const method = doc.verificationMethod?.find(
+		(m) => m.id === '#atproto_kem' || m.id === `${doc.id}#atproto_kem`
+	);
+	const multibase = method && 'publicKeyMultibase' in method ? method.publicKeyMultibase : null;
+	if (typeof multibase !== 'string') throw new Error(`${did} names no #atproto_kem key`);
+	const key = `did:key:${multibase}`;
+	resolved.set(cacheKey, { value: key, at: Date.now() });
+	return key;
+}
+
+/** Each repo at the PDS its DID document names, and its key from the same document, each kept ten
+ *  minutes in this isolate (a MAC that does not verify reads the key anew). */
+export const didSpaceHosts: SpaceHosts = {
+	repoHost: async (did) => (await spaceIdentity(did)).pds,
+	kemKey
+};

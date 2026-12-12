@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { spaceAuthority } from './server/space-credential';
 import { parseSpaceUri, spaceRecordUri, spaceUri } from './uri';
 
 const DID = 'did:plc:hosthosthosthosthosthost';
@@ -19,12 +18,10 @@ describe('space URIs', () => {
 	it('read back their authority, type and key', () => {
 		const space = spaceUri(DID, TYPE, '3lzzz');
 		expect(parseSpaceUri(space)).toEqual({ authority: DID, type: TYPE, key: '3lzzz' });
-		expect(spaceAuthority(space)).toBe(DID);
 	});
 
 	it('refuse the old form', () => {
 		const old = `at://${DID}/space/${TYPE}/3lzzz`;
 		expect(parseSpaceUri(old)).toBeNull();
-		expect(() => spaceAuthority(old)).toThrow();
 	});
 });

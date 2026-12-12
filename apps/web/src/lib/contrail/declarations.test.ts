@@ -1,6 +1,6 @@
 // The groups list's reads, against contrail's own tables and indexes as it makes them, so the
 // query plans checked here are the ones the Worker's database would use.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { Contrail, queryRecords, resolveConfig, type Database } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
@@ -18,7 +18,16 @@ import {
 	UPCOMING_PER_SERVER,
 	upcomingGroups
 } from '../groups/server/declared';
-import { memoryKV } from '../groups/server/__fixtures__/kv';
+
+/** What this site's group host answers to listRepos: the accounts it holds. */
+const host = vi.hoisted(() => ({ holds: [] as string[] }));
+vi.mock('#lib/atproto/network.js', () => ({
+	atprotoNetwork: () => ({
+		fetch: async () => Response.json({ repos: host.holds.map((did) => ({ did })) }),
+		isolated: false,
+		assertUrl: () => {}
+	})
+}));
 
 const DECLARATION = 'org.atgrp.declaration';
 const EVENT = 'community.lexicon.calendar.event';
@@ -641,9 +650,8 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			// An account whose DID document names the host, which the host does not hold.
 			await declare(db, `did:plc:x${String(i).padStart(3, '0')}`, { pds: HOME, time: 999 - 2 * i });
 		}
-		const kv = memoryKV();
-		await kv.put('groups:held-at-host', JSON.stringify({ origin: HOME, dids: held }));
-		Object.assign(env, { GROUP_HOST_URL: `${HOME}/`, OAUTH_STATES: kv });
+		host.holds = held;
+		Object.assign(env, { GROUP_HOST_URL: `${HOME}/` });
 		try {
 			const first = await listDeclared(db, { server: HOME });
 			expect(dids(first)).toEqual(held.slice(0, DECLARED_PAGE));
@@ -652,7 +660,6 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			expect(second.cursor).toBeUndefined();
 		} finally {
 			Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-			Reflect.deleteProperty(env, 'OAUTH_STATES');
 		}
 	});
 
@@ -743,7 +750,7 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 });
 
 describe('what a list shows of a group', () => {
-	it('names it by its cached profile, with the handle contrail holds, or the cached one', async () => {
+	it('names it by its cached profile, with the handle and server contrail holds, or the cached handle', async () => {
 		const db = await setup();
 		await declare(db, 'did:plc:a', { handle: 'a.example' });
 		await cacheProfile(db, 'did:plc:a', {
@@ -757,12 +764,14 @@ describe('what a list shows of a group', () => {
 			description: null,
 			handle: 'i.example'
 		});
-		await declare(db, 'did:plc:bare', { handle: null });
+		// Not resolved by contrail yet, so its server is not known.
+		await declare(db, 'did:plc:bare', { handle: null, pds: null });
+		const AT = 'https://a.example';
 		expect(await groupLabels(db, ['did:plc:a', 'did:plc:invalid', 'did:plc:bare'])).toEqual(
 			new Map([
-				['did:plc:a', { handle: 'a.example', name: 'A', description: 'About A' }],
-				['did:plc:invalid', { handle: 'i.example', name: 'I', description: null }],
-				['did:plc:bare', { handle: null, name: null, description: null }]
+				['did:plc:a', { handle: 'a.example', name: 'A', description: 'About A', pds: AT }],
+				['did:plc:invalid', { handle: 'i.example', name: 'I', description: null, pds: AT }],
+				['did:plc:bare', { handle: null, name: null, description: null, pds: null }]
 			])
 		);
 	});

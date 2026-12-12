@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+	CALENDAR_LISTING_SCOPE,
 	CONFIRMED_GROUPS_SCOPE,
 	grantsRepoWrites,
 	groupAbilities,
+	holdsCalendarListing,
 	holdsConfirmationGrant,
 	holdsConfirmedGroups,
 	holdsMetaRead,
 	holdsParticipate,
 	holdsRpc,
+	MEMBERS_ONLY_SCOPES,
+	JOIN_SCOPES,
 	PARTICIPATE_SCOPES,
 	YOUR_GROUPS_SCOPE,
-	JOIN_REQUEST_SCOPE
+	JOIN_REQUEST_SCOPE,
+	holdsJoin
 } from './scopes';
+import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
 const GROUP = 'did:plc:group';
 const META_READ = `space:org.atgrp.meta?authority=${GROUP}&skey=self&action=read`;
@@ -20,25 +26,115 @@ const REPO = 'repo?collection=community.lexicon.calendar.event';
 const WRITES = 'action=create&action=update&action=delete';
 const EVENT_WRITES = `repo:community.lexicon.calendar.event?${WRITES}`;
 const RSVP_WRITES = `repo:community.lexicon.calendar.rsvp?${WRITES}`;
+/** Members-only events' scopes, as the host gives them back once the calendar space is there. */
+const MEMBERS_ONLY = MEMBERS_ONLY_SCOPES.map((s) =>
+	s.replace('authority=self', `authority=${GROUP}`)
+);
 
 describe('what a group session may do, by the scope its host granted', () => {
 	it("lets an admin's session, which keeps every grant asked, post", () => {
-		const scope = ['atproto', META_READ, EVENT_WRITES, RSVP_WRITES, 'blob?accept=image/*'];
-		expect(groupAbilities(scope.join(' '))).toEqual({
-			post: true
+		const scope = [
+			'atproto',
+			META_READ,
+			EVENT_WRITES,
+			RSVP_WRITES,
+			'blob?accept=image/*',
+			...MEMBERS_ONLY
+		];
+		expect(groupAbilities(scope.join(' '), GROUP)).toEqual({
+			post: true,
+			turnOnMembersOnly: true,
+			membersOnly: true
+		});
+	});
+
+	it('lets a link approved while the members space was asked for too do all it did', () => {
+		const membersRead = `space:org.atgrp.members?authority=${GROUP}&skey=self&action=read`;
+		const before = ['atproto', META_READ, EVENT_WRITES, ...MEMBERS_ONLY, membersRead];
+		expect(groupAbilities(before.join(' '), GROUP)).toEqual({
+			post: true,
+			turnOnMembersOnly: true,
+			membersOnly: true
 		});
 	});
 
 	it('lets the session of a member whose role may post events, and no RSVPs, post', () => {
 		const scope = ['atproto', META_READ, EVENT_WRITES, 'blob?accept=image/*'];
-		expect(groupAbilities(scope.join(' '))).toEqual({ post: true });
-		expect(groupAbilities(`atproto ${META_READ} ${RSVP_WRITES}`)).toEqual({ post: false });
+		expect(groupAbilities(scope.join(' '), GROUP)).toMatchObject({ post: true });
+		expect(groupAbilities(`atproto ${META_READ} ${RSVP_WRITES}`, GROUP)).toMatchObject({
+			post: false
+		});
 	});
 
 	it("lets a member's session, which keeps only reads, do none of it", () => {
-		expect(groupAbilities(`atproto ${META_READ}`)).toEqual({
-			post: false
+		// The host keeps of the calendar grant only what the space's policy gives a member: a read.
+		const eventsRead = `space:community.lexicon.calendar.collection?authority=${GROUP}&skey=self&collection=community.lexicon.calendar.event&action=read`;
+		expect(groupAbilities(`atproto ${META_READ} ${eventsRead}`, GROUP)).toEqual({
+			post: false,
+			turnOnMembersOnly: false,
+			membersOnly: false
 		});
+	});
+
+	it("recognises the calendar's grants when the host names them to `self`, and not to another key", () => {
+		const keyedTo = (skey: string) =>
+			MEMBERS_ONLY.map((token) =>
+				token.startsWith('space:community.lexicon.calendar.collection?')
+					? token.replace('authority=', `skey=${skey}&authority=`)
+					: token
+			);
+		expect(
+			groupAbilities(['atproto', META_READ, ...keyedTo('self')].join(' '), GROUP)
+		).toMatchObject({ turnOnMembersOnly: true, membersOnly: true });
+		// Every control acts on `self`: a grant for another calendar enables none of them.
+		const other = keyedTo('3lwikicalendar');
+		expect(groupAbilities(['atproto', META_READ, ...other].join(' '), GROUP)).toMatchObject({
+			turnOnMembersOnly: false,
+			membersOnly: false
+		});
+		// Another group's calendar is still none of this group's.
+		const theirs = keyedTo('self').map((token) =>
+			token.replace(`authority=${GROUP}`, 'authority=did:plc:other')
+		);
+		expect(groupAbilities(['atproto', ...theirs].join(' '), GROUP)).toMatchObject({
+			turnOnMembersOnly: false,
+			membersOnly: false
+		});
+	});
+
+	const at = (skey: string, ...actions: string[]) =>
+		`space:community.lexicon.calendar.collection?authority=${GROUP}&skey=${skey}&collection=community.lexicon.calendar.event&${actions.map((a) => `action=${a}`).join('&')}`;
+	const ALL = ['read', 'create', 'update', 'delete'];
+
+	it.each<[string, string[], boolean]>([
+		['every action, in one grant at `self`', [at('self', ...ALL)], true],
+		// Each action is asked of the scope on its own, so grants that add up to all of them hold.
+		[
+			'every action, split across grants at `self`',
+			[at('self', 'read', 'create'), at('self', 'update', 'delete')],
+			true
+		],
+		[
+			'an action only at another key',
+			[at('self', 'read', 'create'), at('b', 'update', 'delete')],
+			false
+		],
+		...ALL.map((missing): [string, string[], boolean] => [
+			`all but ${missing}`,
+			[at('self', ...ALL.filter((a) => a !== missing))],
+			false
+		])
+	])('posts members-only events with %s: %s', (_, grants, posts) => {
+		expect(groupAbilities(grants.join(' '), GROUP).membersOnly).toBe(posts);
+	});
+
+	it('asks to make the calendar as the group and read it, and by that grant to write nothing there', () => {
+		const making = MEMBERS_ONLY_SCOPES.filter((s) => s.includes('manage='));
+		// Naming no action would ask to write as the group to every collection the calendar's type
+		// declares, members' RSVPs among them.
+		expect(making).toEqual([
+			'space:community.lexicon.calendar.collection?authority=self&action=read&manage=create'
+		]);
 	});
 
 	it('reads each form a repo grant takes', () => {
@@ -64,9 +160,11 @@ describe('what a group session may do, by the scope its host granted', () => {
 	it('counts a repo grant it cannot decode as none, and still reads the others', () => {
 		const event = 'community.lexicon.calendar.event';
 		expect(grantsRepoWrites('repo:%E0%A4%A', event)).toBe(false);
-		expect(groupAbilities(`atproto repo:%E0%A4%A ${META_READ}`)).toEqual({ post: false });
+		expect(groupAbilities(`atproto repo:%E0%A4%A ${META_READ}`, GROUP)).toMatchObject({
+			post: false
+		});
 		expect(grantsRepoWrites(`repo:%E0%A4%A repo:${event}`, event)).toBe(true);
-		expect(groupAbilities(`atproto repo:%E0%A4%A ${REPO}`)).toEqual({ post: true });
+		expect(groupAbilities(`atproto repo:%E0%A4%A ${REPO}`, GROUP)).toMatchObject({ post: true });
 	});
 
 	it('counts no other kind of grant', () => {
@@ -95,6 +193,11 @@ describe("a person's group permissions, as asked", () => {
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 			'space:org.atgrp.members?authority=*&action=read_self'
 		]);
+		expect(JOIN_SCOPES).toEqual([
+			...PARTICIPATE_SCOPES,
+			GUEST_SCOPE,
+			'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
+		]);
 		// A granted scope that still names the set is read as the grants the set lists
 		// (@atmo-dev/groups), though a PDS hands it back expanded.
 		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(true);
@@ -114,7 +217,7 @@ describe("a person's group permissions, as asked", () => {
 	});
 
 	it('are held without listing the groups they confirmed in, as granted before it was asked', () => {
-		const before = ['atproto', ...ONE_BY_ONE];
+		const before = ['atproto', ...ONE_BY_ONE, GUEST_SCOPE];
 		expect(holdsParticipate(before.join(' '))).toBe(true);
 		expect(holdsConfirmedGroups(before.join(' '))).toBe(false);
 		expect(holdsConfirmedGroups([...before, CONFIRMED_GROUPS_SCOPE].join(' '))).toBe(true);
@@ -179,4 +282,34 @@ describe("a person's group permissions, as their PDS granted them", () => {
 		expect(holdsRpc('rpc?lxm=org.atgrp.leaveGroup', 'org.atgrp.leaveGroup')).toBe(false);
 		expect(holdsRpc(YOUR_GROUPS_SCOPE, 'org.atgrp.requestJoin')).toBe(false);
 	});
+});
+
+describe("a calendar's listing at the group's host", () => {
+	it('is held only by a sign-in granted it by name: the participate set does not bring it', () => {
+		expect(holdsCalendarListing(PARTICIPATE_EXPANDED)).toBe(false);
+		expect(holdsCalendarListing(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(false);
+		expect(holdsCalendarListing(`${PARTICIPATE_EXPANDED} ${CALENDAR_LISTING_SCOPE}`)).toBe(true);
+		// A group page asks no one for it again: a sign-in granted before it was asked reads each
+		// member's repo.
+		expect(holdsParticipate(PARTICIPATE_EXPANDED)).toBe(true);
+	});
+});
+
+describe('what joining asks for', () => {
+	/** What it asks beyond the group permissions, which a sign-in granted before it was asked lacks. */
+	const LATER = [GUEST_SCOPE, CONFIRMED_GROUPS_SCOPE, CALENDAR_LISTING_SCOPE];
+
+	it('is held by a sign-in granted all of it, the group permissions one by one or as a PDS hands them back', () => {
+		expect(holdsJoin(['atproto', ...ONE_BY_ONE, ...LATER].join(' '))).toBe(true);
+		expect(holdsJoin([PARTICIPATE_EXPANDED, ...LATER].join(' '))).toBe(true);
+	});
+
+	it.each(LATER)(
+		'is not held without %s, by a sign-in the group page still counts as holding the group permissions',
+		(later) => {
+			const before = [PARTICIPATE_EXPANDED, ...LATER.filter((scope) => scope !== later)].join(' ');
+			expect(holdsParticipate(before)).toBe(true);
+			expect(holdsJoin(before)).toBe(false);
+		}
+	);
 });

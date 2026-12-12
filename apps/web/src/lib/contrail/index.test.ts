@@ -2,14 +2,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { waitUntil } from 'cloudflare:workers';
 
 const init = vi.hoisted(() => vi.fn<(db: unknown, options: unknown) => Promise<void>>());
+const resolveProfiles = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock('@atmo-dev/contrail', async (original) => ({
 	...(await original<typeof import('@atmo-dev/contrail')>()),
 	Contrail: class {
 		init = init;
-	}
+	},
+	resolveProfiles
 }));
 vi.mock('@atmo-dev/contrail/server', () => ({ createHandler: () => vi.fn() }));
-import { ensureInit } from './index';
+import { ensureInit, profilesOf } from './index';
 
 const database = () => ({}) as D1Database;
 beforeEach(() => {
@@ -47,5 +49,18 @@ describe('initializing contrail once per isolate', () => {
 		init.mockResolvedValue();
 		await ensureInit(db);
 		expect(init).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('profiles from the index', () => {
+	it('reads only what the index holds when asked to, so it learns nothing of who was asked about', async () => {
+		init.mockResolvedValue();
+		const db = database();
+		await profilesOf(db, ['did:plc:carol'], { indexedOnly: true });
+		expect(resolveProfiles).toHaveBeenLastCalledWith(db, undefined, ['did:plc:carol'], {
+			indexedOnly: true
+		});
+		await profilesOf(db, ['did:plc:carol']);
+		expect(resolveProfiles).toHaveBeenLastCalledWith(db, undefined, ['did:plc:carol'], {});
 	});
 });

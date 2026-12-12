@@ -23,6 +23,7 @@ import { load as list } from './+page.server';
 import { load as group } from './[actor]/+page.server';
 import { load as newEvent } from './[actor]/events/new/+page.server';
 import { load as editEvent } from './[actor]/events/[rkey]/edit/+page.server';
+import { load as membersOnlyEvent } from './[actor]/events/[rkey]/+page.server';
 import { load as rootLayout } from '../../+layout.server';
 
 /** The layout every page's data starts from, for someone signed out. */
@@ -70,7 +71,8 @@ describe('with groups off', () => {
 			['/groups?q=knit', list],
 			[`/groups/${GROUP}`, group],
 			[`/groups/${GROUP}/events/new`, newEvent],
-			[`/groups/${GROUP}/events/a/edit`, editEvent]
+			[`/groups/${GROUP}/events/a/edit`, editEvent],
+			[`/groups/${GROUP}/events/a`, membersOnlyEvent]
 		] as const) {
 			const { setHeaders, event } = request(path);
 			const thrown = await thrownBy((load as (e: never) => Promise<unknown>)(event));
