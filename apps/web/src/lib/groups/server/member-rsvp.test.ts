@@ -9,6 +9,7 @@ import {
 	fakeCalendar,
 	GROUP,
 	HOST,
+	LISTING_SCOPE,
 	MEMBER_PDS,
 	PINNED,
 	READY_POLICY
@@ -41,7 +42,7 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import { readEventAnswers } from './calendar-read';
+import { LISTED_ANSWERS_LIMIT, readEventAnswers, readListedEventAnswers } from './calendar-read';
 import {
 	deleteMembersOnlyRsvp,
 	putMembersOnlyRsvp,
@@ -531,5 +532,168 @@ describe("who is going, on a members-only event's page", () => {
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
 		expect(page?.event).toMatchObject({ name: 'Supper' });
 		expect(page?.answersPartial).toBe(true);
+	});
+});
+
+describe("who is going, read from the host's listing of the calendar", () => {
+	const LISTING = 'org.atgrp.internal.listSpaceRecords';
+	const RSVP = 'community.lexicon.calendar.rsvp';
+	/** Bob, with a sign-in that also holds the host's listing. */
+	const lister = () => bob(`${LISTING_SCOPE} ${GUEST_SCOPE}`);
+	const answer = (
+		did: string,
+		status: string,
+		{
+			to = 'r1',
+			key,
+			createdAt = '2026-11-01T00:00:00.000Z'
+		}: { to?: string; key?: string; createdAt?: string } = {}
+	) =>
+		calendar.state.rsvps.set(`${did}/${key ?? `3l${did.slice(8)}${to}`}`, {
+			$type: RSVP,
+			status: `${RSVP}#${status}`,
+			subject: {
+				uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/${to}`,
+				cid: ANSWER_CID
+			},
+			createdAt
+		});
+	const asked = () => mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
+	const pages = () => asked().filter((url) => url.pathname.endsWith(LISTING));
+	/** Other members' repos asked for their answers, and the authority's list of writers. */
+	const repoReads = () =>
+		asked().filter(
+			(url) =>
+				url.pathname.endsWith('listWriters') ||
+				(url.pathname.endsWith('listRecords') &&
+					url.searchParams.get('collection') === RSVP &&
+					url.searchParams.get('repo') !== BOB)
+		);
+
+	it("is every member's newest valid answer to the event in one read, the viewer's own from their repo", async () => {
+		answer(BOB, 'going');
+		answer(CAROL, 'going', { key: '3lold', createdAt: '2026-11-01T00:00:00.000Z' });
+		answer(CAROL, 'interested', { key: '3lnew', createdAt: '2026-11-02T00:00:00.000Z' });
+		answer(DAN, 'notgoing');
+		answer(DAN, 'going', { to: 'r2' });
+		// What another app may have written there: no answer of anyone's.
+		calendar.state.rsvps.set('did:plc:erin/3lbad', {
+			$type: RSVP,
+			status: 'com.example#maybe',
+			subject: { uri: EVENT_URI, cid: ANSWER_CID }
+		});
+		calendar.state.rsvps.set('did:plc:frank/3lnocid', {
+			$type: RSVP,
+			status: `${RSVP}#going`,
+			subject: { uri: EVENT_URI }
+		});
+		const page = await readMembersOnlyEventPage(lister(), PINNED, 'r1');
+		expect(page?.attendees).toMatchObject({
+			going: [{ did: BOB }],
+			interested: [{ did: CAROL, name: 'Carol' }],
+			goingCount: 1,
+			interestedCount: 1
+		});
+		expect(page).toMatchObject({ viewerStatus: 'going', answersPartial: false });
+		// One listing, of the answers that name this event; no writers, no other member's repo.
+		expect(pages().map((url) => Object.fromEntries(url.searchParams))).toEqual([
+			{
+				group: GROUP,
+				space: CALENDAR,
+				collection: RSVP,
+				limit: '100',
+				field: 'subject.uri',
+				equals: EVENT_URI
+			}
+		]);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it("shows the viewer's own answer before the host's listing has it", async () => {
+		answer(BOB, 'going');
+		const honest = calendar.fetch;
+		// The host's index has not read Bob's repo yet.
+		mocks.networkFetch.mockImplementation(async (input, init) =>
+			String(input).includes(LISTING) ? Response.json({ records: [] }) : honest(input, init)
+		);
+		expect(await readMembersOnlyEventPage(lister(), PINNED, 'r1')).toMatchObject({
+			viewerStatus: 'going',
+			attendees: { goingCount: 1 },
+			answersPartial: false
+		});
+	});
+
+	it.each([
+		['a sign-in granted before the listing was asked for', () => bob()],
+		[
+			'a person whose own server will not vouch for it',
+			() => {
+				calendar.state.noListingAuth.add(BOB);
+				return lister();
+			}
+		],
+		[
+			'a host that has no such method',
+			() => {
+				calendar.state.listing = false;
+				return lister();
+			}
+		]
+	])("reads each member's repo instead for %s", async (_, given) => {
+		answer(CAROL, 'interested');
+		const page = await readMembersOnlyEventPage(given(), PINNED, 'r1');
+		expect(page).toMatchObject({ attendees: { interestedCount: 1 }, answersPartial: false });
+		expect(repoReads().map((url) => url.searchParams.get('repo') ?? 'writers')).toEqual([
+			'writers',
+			CAROL
+		]);
+	});
+
+	it.each([
+		['refuses the listing', () => Response.json({ error: 'NotAuthorized' }, { status: 401 })],
+		['is down', () => new Response('', { status: 502 })]
+	])('says there may be more when the host %s, and reads no repo around it', async (_, fail) => {
+		answer(CAROL, 'interested');
+		const honest = calendar.fetch;
+		mocks.networkFetch.mockImplementation(async (input, init) =>
+			String(input).includes(LISTING) ? fail() : honest(input, init)
+		);
+		const page = await readMembersOnlyEventPage(lister(), PINNED, 'r1');
+		expect(page).toMatchObject({ attendees: { interestedCount: 0 }, answersPartial: true });
+		expect(repoReads()).toEqual([]);
+	});
+
+	it('reads a page at a time, and says there may be more past the most it reads', async () => {
+		for (let i = 0; i < 250; i++) answer(`did:plc:member${i}`, 'going');
+		const some = await readListedEventAnswers(lister(), PINNED, CALENDAR, { event: EVENT_URI });
+		expect(some?.byMember.size).toBe(250);
+		expect(some?.partial).toBe(false);
+		expect(pages().map((url) => url.searchParams.get('cursor'))).toEqual([null, '100', '200']);
+
+		for (let i = 250; i <= LISTED_ANSWERS_LIMIT; i++) answer(`did:plc:member${i}`, 'going');
+		const most = await readListedEventAnswers(lister(), PINNED, CALENDAR, {
+			event: EVENT_URI,
+			waitMs: 20_000
+		});
+		expect(most?.byMember.size).toBe(LISTED_ANSWERS_LIMIT);
+		expect(most?.partial).toBe(true);
+	}, 30_000);
+
+	it('shows the answers listed in time, and no longer waits on a host that hangs', async () => {
+		for (let i = 0; i < 150; i++) answer(`did:plc:member${i}`, 'going');
+		const honest = calendar.fetch;
+		mocks.networkFetch.mockImplementation((input, init) =>
+			String(input).includes(LISTING) && String(input).includes('cursor=')
+				? new Promise<Response>(() => {})
+				: honest(input, init)
+		);
+		const started = Date.now();
+		const found = await readListedEventAnswers(lister(), PINNED, CALENDAR, {
+			event: EVENT_URI,
+			waitMs: 300
+		});
+		expect(Date.now() - started).toBeLessThan(2000);
+		expect(found?.byMember.size).toBe(100);
+		expect(found?.partial).toBe(true);
 	});
 });

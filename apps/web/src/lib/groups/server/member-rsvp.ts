@@ -29,6 +29,7 @@ import {
 	readCalendarPrivacy,
 	readMembersOnlyEvent,
 	readEventAnswers,
+	readListedEventAnswers,
 	readOwnAnswers,
 	readWriters,
 	writesThere,
@@ -172,8 +173,9 @@ export async function defaultAnswerKey(
 
 /** Null when the member may not see it, or it is not there, alike: for a member's event, also
  *  when the calendar's authority does not list `author` as a writer there, before their repo is
- *  asked anything. Every member's answer is read from their own repo in the calendar, with this
- *  member's own access. */
+ *  asked anything. The event is read from its author's repo in the calendar, and the other
+ *  members' answers from the host's listing of it (or from each member's repo, without one), all
+ *  with this member's own access. */
 export async function readMembersOnlyEventPage(
 	caller: CallerSession,
 	group: GroupAt,
@@ -201,13 +203,19 @@ export async function readMembersOnlyEventPage(
 			}
 		),
 		readCalendarPrivacy(reader, group.did, space),
-		// Everyone else's. Theirs is read above even when the authority's list of writers does not
-		// have them yet, as just after their first answer. The list read for the author serves.
-		readEventAnswers(reader, group.did, space, {
-			event: event.uri,
-			except: caller.did,
-			...(writers ? { writers: Promise.resolve(writers) } : {})
-		})
+		// Everyone else's, from the host's listing of the calendar; where that is not to be had,
+		// from each writer's repo. Theirs is read above either way, so it shows before the host's
+		// index or the authority's list of writers has it, as just after their first answer. The
+		// list read for the author serves.
+		readListedEventAnswers(caller, group, space, { event: event.uri, except: caller.did }).then(
+			(listed) =>
+				listed ??
+				readEventAnswers(reader, group.did, space, {
+					event: event.uri,
+					except: caller.did,
+					...(writers ? { writers: Promise.resolve(writers) } : {})
+				})
+		)
 	]);
 	if (own) answers.byMember.set(caller.did, own.status);
 	const named = await attendeesOf(answers.byMember, author === group.did ? null : author);
