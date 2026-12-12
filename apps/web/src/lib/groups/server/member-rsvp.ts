@@ -163,8 +163,12 @@ export async function defaultAnswerKey(
 	rkey: string
 ): Promise<string> {
 	if (author === groupDid) return rkey;
+	return hashedAnswerKey(`${author} ${rkey}`);
+}
+
+async function hashedAnswerKey(seed: string): Promise<string> {
 	const digest = new Uint8Array(
-		await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${author} ${rkey}`))
+		await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed))
 	);
 	// 63 bits: 53 of time, 10 of clock, as a TID holds them.
 	const bits = new DataView(digest.buffer).getBigUint64(0) >> 1n;
@@ -230,10 +234,7 @@ export async function readMembersOnlyEventPage(
 	};
 }
 
-/** The key their answer goes under: `answer`, the key of their own answer the page showed, once
- *  read back as their answer to the event (`eventUri`), so they keep one answer, which both apps
- *  read as theirs; else `fallback` (`defaultAnswerKey`). A page that showed none while another app
- *  had one writes a second, and readers take the newest. */
+/** Reuse an answer only after checking its subject. A second deterministic key keeps repeated saves together when another client occupies the default. */
 async function answerKey(
 	reader: SpaceReader,
 	memberDid: string,
@@ -241,15 +242,22 @@ async function answerKey(
 	eventUri: string,
 	fallback: string,
 	answer: string | null | undefined
-): Promise<string> {
-	if (!answer || answer === fallback) return fallback;
-	const found = await reader.get({
-		space,
-		repo: memberDid,
-		collection: RSVP_COLLECTION,
-		rkey: answer
-	});
-	return found && answerEventUri(space, found.value) === eventUri ? answer : fallback;
+) {
+	const get = (rkey: string) =>
+		reader.get({ space, repo: memberDid, collection: RSVP_COLLECTION, rkey });
+	if (answer && answer !== fallback) {
+		const shown = await get(answer);
+		if (shown && answerEventUri(space, shown.value) === eventUri)
+			return { key: answer, create: false };
+	}
+	const current = await get(fallback);
+	if (!current || answerEventUri(space, current.value) === eventUri)
+		return { key: fallback, create: !current };
+	const key = await hashedAnswerKey(eventUri);
+	const alternate = await get(key);
+	if (alternate && answerEventUri(space, alternate.value) !== eventUri)
+		throw new RsvpRefused('unchecked');
+	return { key, create: !alternate };
 }
 
 /** `cid` is the event's as the page showed it, so no one answers a version they never saw. `author`
@@ -293,7 +301,7 @@ export async function putMembersOnlyRsvp(
 	const fallback = await defaultAnswerKey(groupDid, author, input.rkey);
 	// And the calendar's policy as published now: an answer goes in only while the calendar is for
 	// its members alone, since it says who is going to what to whoever may read it.
-	const [key, privacy] = await Promise.all([
+	const [{ key, create }, privacy] = await Promise.all([
 		answerKey(reader, caller.did, space, eventUri, fallback, input.answer).catch((e) => {
 			if (isUngranted(e)) throw new RsvpRefused('no-grant');
 			console.error(`[groups] a member's answer unread for an RSVP: ${errorKind(e)}`);
@@ -304,12 +312,15 @@ export async function putMembersOnlyRsvp(
 	if (privacy === 'public') throw new RsvpRefused('not-private');
 	if (privacy !== 'private') throw new RsvpRefused('unchecked');
 	try {
-		await createSpaceRepo(caller).put(space, RSVP_COLLECTION, key, {
+		const repo = createSpaceRepo(caller);
+		const record = {
 			$type: RSVP_COLLECTION,
 			status: `${RSVP_COLLECTION}#${input.status}`,
 			subject: { uri: eventUri, cid: event.cid },
 			createdAt: new Date().toISOString()
-		});
+		};
+		if (create) await repo.create(space, RSVP_COLLECTION, record, key);
+		else await repo.put(space, RSVP_COLLECTION, key, record);
 	} catch (e) {
 		console.error(`[groups] a members-only RSVP not saved: ${errorKind(e)}`);
 		throw writeRefused(e);
