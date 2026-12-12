@@ -88,6 +88,7 @@ describe('a private event on a PDS with spaces', () => {
 	let guest: Person;
 	let outsider: Person;
 	let hostPage: Page;
+	let guestPage: Page;
 	let eventPath: string;
 
 	it('is made by its host, in a space on their PDS and not in their public repo', async () => {
@@ -149,7 +150,7 @@ describe('a private event on a PDS with spaces', () => {
 	});
 
 	it('shows the guest the event, and takes their answer', async () => {
-		const page = await signedIn(guest);
+		const page = (guestPage = await signedIn(guest));
 		await page.goto(`${ATMO}${eventPath}`, { waitUntil: 'networkidle' });
 		await page.getByRole('heading', { name: eventName }).first().waitFor();
 
@@ -171,6 +172,56 @@ describe('a private event on a PDS with spaces', () => {
 			}, soon)
 			.toContain('Going');
 	});
+
+	it('still shows an event that another app rewrote with pictures the lexicon refuses', async () => {
+		const rkey = eventPath.split('/').pop()!;
+		const space = `at:space/${host.did}/community.lexicon.calendar.collection/${rkey}`;
+		const renamed = `${eventName}, moved`;
+		// As another app would write it: straight to the host's PDS, which checks nothing in a
+		// space record. An image link that is no link, and a picture that is no blob.
+		const put = await xrpc('com.atproto.space.putRecord', {
+			token: host.token,
+			body: {
+				space,
+				repo: host.did,
+				collection: EVENT,
+				rkey,
+				record: {
+					$type: EVENT,
+					name: renamed,
+					createdAt: new Date().toISOString(),
+					startsAt: new Date(Date.now() + 2 * 86_400_000).toISOString(),
+					uris: [
+						{ name: 'Event Image', uri: 'not a link' },
+						{ name: 'Menu', uri: 'https://example.com/menu' }
+					],
+					media: [{ role: 'thumbnail', content: 'https://images.example.com/a.jpg' }]
+				}
+			}
+		});
+		expect(put.status).toBe(200);
+
+		// Read live, the guest sees it at once. From the projection, once a view finds its copy a
+		// minute old and reads the host's repo again; never "not available" in between.
+		const seen = async () => {
+			await guestPage.reload({ waitUntil: 'networkidle' });
+			if ((await guestPage.getByText("This event isn't available").count()) > 0) return 'gone';
+			return (await guestPage.getByRole('heading', { name: renamed }).count()) > 0
+				? 'rewritten'
+				: 'as before';
+		};
+		const states: string[] = [];
+		await expect
+			.poll(
+				async () => {
+					states.push(await seen());
+					return states.at(-1);
+				},
+				{ timeout: 150_000, interval: 5000 }
+			)
+			.toBe('rewritten');
+		expect(states).not.toContain('gone');
+	}, 200_000);
 
 	it('keeps someone who was not added out, also once they allow private events', async () => {
 		// They untick private events at login, so the event's page asks first, and they allow it
