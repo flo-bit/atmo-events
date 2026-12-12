@@ -19,6 +19,7 @@ import {
 import { atprotoNetwork } from '#lib/atproto/network.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { groupHostUrl } from './enabled';
+import { ttlCache } from './limits';
 
 /** GROUP_HOSTS_BLOCKED: origins, split by commas or white space; a bare name is its https origin.
  *  An entry that is not an address is skipped. */
@@ -146,7 +147,13 @@ export function forgetPersonTokens(did: string): void {
 	made?.groups.forgetPerson(did);
 }
 
+/** Group hosts, by origin, that answered they have no listing of a space's records
+ *  (`org.atgrp.internal.listSpaceRecords`, this group host's own method, not the spec's): for ten
+ *  minutes in this isolate they are not asked for one again, and each member's repo is read. */
+export const hostsWithoutListing = ttlCache<true>(10 * 60 * 1000, 64);
+
 /** For tests, which change hosts and settings between them. */
 export function forgetGroups(): void {
 	made = undefined;
+	hostsWithoutListing.clear();
 }

@@ -279,7 +279,14 @@ export function fakeCalendar() {
 			if (!who || lxm !== LISTING) return fail(401, 'AuthMissing');
 			const space = q.get('space');
 			if (q.get('group') !== GROUP || !spaceAt(space)) return fail(400, 'NotFound');
-			if (!mayRead(who, space)) return fail(401, 'NotAuthorized');
+			// By the caller's roles in the group, as the calendar's policy grants them read; someone
+			// the test gave no membership, by the readers it names.
+			const roles = state.memberships.get(who);
+			const grants = ((state.policy as Body | null)?.grants ?? []) as Body[];
+			const reads = roles
+				? roles.some((role) => grants.some((grant) => grant.role === role && grant.read === true))
+				: mayRead(who, space);
+			if (!reads) return fail(401, 'NotAuthorized');
 			const of = (kept: Map<string, Body>, collection: string) =>
 				[...kept].map(([key, value]) => {
 					const [repo, rkey] = key.split('/');

@@ -1,11 +1,12 @@
 // A member's own members-only events for Your events: those they have answered going or interested,
 // in the calendar space of each group their own PDS lists among the calendar spaces they have
 // written in, the group's own and those members posted there. Each is read with their own access
-// at the group's host (their own answers from their repo there, the events from the host's
-// listing of the calendar, or one by one without it), so the host still decides; one they were taken out of, or that is gone, is
-// left out, and so is a member's event in a repo the calendar's authority does not list as a
-// writer there. Each group is read on its own, and one that fails or is slow is left out alone.
-// Nothing here is kept, and nothing reaches the index.
+// at the group's host, so the host still decides: their own answers from their repo there, and
+// the events from the host's listing of the calendar, or one by one from each author's repo
+// without it. One they were taken out of, or that is gone, is left out, and so is a member's
+// event in a repo the calendar's authority does not list as a writer there. Each group is read on
+// its own, and one that fails or is slow is left out alone. Nothing here is kept, and nothing
+// reaches the index.
 import type { SpaceWriter } from '@atmo-dev/groups';
 import { parseSpaceRecordUri, parseSpaceUri } from '@atmo-dev/groups/ids';
 import type { FlatEventRecord } from '#lib/contrail.js';
@@ -107,18 +108,21 @@ async function inGroup(
 	// one, each event from its author's repo.
 	const listed = await listCalendar(caller, { did: groupDid, origin }, space, {
 		collection: GROUP_EVENT_COLLECTION,
-		max: MEMBERS_ONLY_LIST_LIMIT
+		max: MEMBERS_ONLY_LIST_LIMIT,
+		until: deadline
 	});
+	const events: FlatEventRecord[] = [];
 	if (listed) {
 		const byUri = new Map(
 			listedEvents(groupDid, listed.records).map((event) => [event.uri, event])
 		);
-		const found = answered.flatMap(({ uri }) => byUri.get(uri) ?? []);
-		return {
-			events: await named(found),
-			// Past the most listed, one they answered may be among those left.
-			cutOff: own.cutOff || (listed.cutOff && found.length < answered.length)
-		};
+		const unlisted = answered.filter(({ uri }) => !byUri.has(uri));
+		events.push(...answered.flatMap(({ uri }) => byUri.get(uri) ?? []));
+		// All of them listed: one not among them is not there. Past the most listed, it may be
+		// among those left, and is read from its author's repo.
+		if (!listed.cutOff) return { events: await named(events), cutOff: own.cutOff };
+		answered.length = 0;
+		answered.push(...unlisted);
 	}
 	// A member's event is read only from a repo the authority lists as a writer: asked once, and
 	// only when they answered one.
@@ -126,10 +130,9 @@ async function inGroup(
 	const writes = async (author: string) => {
 		if (author === groupDid) return true;
 		writers ??= readWriters(reader, space);
-		const listed = await writers;
-		return listed !== null && writesThere(listed, author);
+		const tracked = await writers;
+		return tracked !== null && writesThere(tracked, author);
 	};
-	const events: FlatEventRecord[] = [];
 	const readNext = async () => {
 		for (
 			let next = answered.shift();

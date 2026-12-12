@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { isGroupsError } from '@atmo-dev/groups';
 import { createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
 import { memoryKV } from './__fixtures__/kv';
 import {
@@ -457,9 +458,15 @@ describe("a group's calendar, read in one listing at its host", () => {
 	it.each([
 		['someone who is not a member', () => calendar.state.readers.clear()],
 		[
+			// The host would hand them a credential, and its listing still says no.
 			'a member whose role the calendar gives no read',
+			() => calendar.state.memberships.set(BOB, ['helper'])
+		],
+		[
+			// The listing would answer them by their role; the host refuses them a credential.
+			'a member the host gives no credential for the calendar',
 			() => {
-				calendar.state.memberships.set(BOB, ['helper']);
+				calendar.state.memberships.set(BOB, ['member']);
 				calendar.state.readers.delete(BOB);
 			}
 		],
@@ -475,21 +482,54 @@ describe("a group's calendar, read in one listing at its host", () => {
 		expect(repoReads()).toEqual([]);
 	});
 
+	it("throws, as reading each repo does, when the reader's own server refuses what their sign-in grants", async () => {
+		calendar.state.refuse.set(
+			'com.atproto.space.getDelegationToken',
+			Response.json({ error: 'ScopeMissing' }, { status: 403 })
+		);
+		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toSatisfy(isUngranted);
+	});
+
+	it('lists them, though not as members-only, when only the policy could not be read', async () => {
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		failing('com.atproto.space.policy', () => new Response('', { status: 502 }));
+		expect(await listMembersOnlyEvents(lister(), PINNED)).toMatchObject({
+			events: [{ rkey: 'r1' }],
+			privacy: 'unknown'
+		});
+	});
+
 	it.each([
 		['an outage', () => new Response('', { status: 502 })],
 		[
 			'a host that does not know the caller',
 			() => Response.json({ error: 'AuthMissing' }, { status: 401 })
+		],
+		[
+			'a parameter the host does not take',
+			() => Response.json({ error: 'InvalidRequest' }, { status: 400 })
 		]
 	])('throws for %s, rather than reading each repo', async (_, answer) => {
 		failing(LISTING, answer);
 		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toSatisfy(
-			(e: unknown) => !isNoListing(e)
+			(e: unknown) => isGroupsError(e) && !isNoListing(e)
 		);
 		expect(repoReads()).toEqual([]);
 	});
 
-	it('throws for a record that is not what its CID says', async () => {
+	it.each([
+		['is down', () => new Response('', { status: 502 })],
+		['says their session is over', () => Response.json({ error: 'ExpiredToken' }, { status: 401 })]
+	])("throws when the person's own server %s, rather than reading each repo", async (_, answer) => {
+		calendar.state.refuse.set('com.atproto.server.getServiceAuth', answer());
+		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toSatisfy(
+			(e: unknown) => isGroupsError(e) && !isNoListing(e)
+		);
+		expect(pages()).toEqual([]);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it('throws for a record that is not what its CID says, as an answer not to be trusted', async () => {
 		const honest = calendar.fetch;
 		mocks.networkFetch.mockImplementation(async (input, init) => {
 			const answer = await honest(input, init);
@@ -498,7 +538,10 @@ describe("a group's calendar, read in one listing at its host", () => {
 			body.records[0].value.name = 'Changed on the way';
 			return Response.json(body);
 		});
-		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toThrow();
+		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toSatisfy(
+			(e: unknown) => isGroupsError(e, 'unavailable') && !isNoListing(e)
+		);
+		expect(repoReads()).toEqual([]);
 	});
 
 	describe('falls back to reading each repo', () => {
@@ -532,10 +575,37 @@ describe("a group's calendar, read in one listing at its host", () => {
 			expect(pages()).toEqual([]);
 		});
 
-		it('at a host that has no such method', async () => {
+		it('at a host that has no such method, which is not asked for one again for a while', async () => {
 			calendar.state.listing = false;
 			await fallenBack(lister());
 			expect(pages()).toHaveLength(1);
+			mocks.networkFetch.mockClear();
+			await fallenBack(lister());
+			expect(pages()).toEqual([]);
+		});
+
+		it.each([
+			['404 XRPCNotSupported', () => Response.json({ error: 'XRPCNotSupported' }, { status: 404 })],
+			['a bare 404', () => new Response('Not Found', { status: 404 })]
+		])('at a server that answers %s for it', async (_, answer) => {
+			failing(LISTING, answer);
+			await fallenBack(lister());
+		});
+
+		it('when the host stops having the method part way through, with nothing of the listing kept', async () => {
+			for (let i = 0; i < 120; i++)
+				calendar.state.others.set(`o${i}`, { collection: EVENT, value: event(`Other ${i}`) });
+			const honest = calendar.fetch;
+			mocks.networkFetch.mockImplementation(async (input, init) =>
+				String(input).includes(LISTING) && String(input).includes('cursor=')
+					? Response.json({ error: 'MethodNotImplemented' }, { status: 501 })
+					: honest(input, init)
+			);
+			const list = await listMembersOnlyEvents(lister(), PINNED);
+			expect(pages()).toHaveLength(2);
+			// Each repo's own read, whole: the group's 121 events and Alice's.
+			expect(list?.events).toHaveLength(122);
+			expect(memberLists()).toEqual([ALICE]);
 		});
 
 		it('and still keeps out whoever the host keeps out of the repos', async () => {
@@ -588,6 +658,61 @@ describe("a group's calendar, read in one listing at its host", () => {
 			expect(cut?.events).toHaveLength(MEMBERS_ONLY_LIST_LIMIT);
 			expect(cut?.cutOff).toBe(true);
 			expect(pages()).toHaveLength(MEMBERS_ONLY_LIST_LIMIT / 100 + 1);
+		});
+
+		it('ends at a page with nothing on it, though it names a further one', async () => {
+			many(3);
+			const honest = calendar.fetch;
+			let page = 0;
+			mocks.networkFetch.mockImplementation(async (input, init) => {
+				if (!String(input).includes(LISTING)) return honest(input, init);
+				const answer = (await (await honest(input, init)).json()) as { records: unknown[] };
+				return Response.json(
+					page++ === 0 ? { ...answer, cursor: 'more' } : { records: [], cursor: `more${page}` }
+				);
+			});
+			const listed = await listCalendar(lister(), PINNED, CALENDAR, {
+				collection: EVENT,
+				max: 500
+			});
+			expect(listed).toMatchObject({ cutOff: false });
+			expect(listed?.records).toHaveLength(3);
+			expect(pages()).toHaveLength(2);
+		});
+
+		it('follows a host that names a new page each time only so far, and takes no more than it asked for', async () => {
+			many(3);
+			const honest = calendar.fetch;
+			let page = 0;
+			mocks.networkFetch.mockImplementation(async (input, init) => {
+				if (!String(input).includes(LISTING)) return honest(input, init);
+				const url = new URL(String(input));
+				url.searchParams.delete('cursor');
+				url.searchParams.set('limit', '100');
+				const answer = (await (await honest(url, init)).json()) as object;
+				return Response.json({ ...answer, cursor: `page${page++}` });
+			});
+			// The same three records on every page.
+			const same = await listCalendar(lister(), PINNED, CALENDAR, { collection: EVENT, max: 200 });
+			expect(same?.records).toHaveLength(3);
+			expect(same?.cutOff).toBe(true);
+			expect(pages()).toHaveLength(4);
+			// And more on a page than was asked for.
+			const over = await listCalendar(lister(), PINNED, CALENDAR, { collection: EVENT, max: 2 });
+			expect(over?.records).toHaveLength(2);
+			expect(over?.cutOff).toBe(true);
+		});
+
+		it('asks for no further page once its time is up, and says there is more', async () => {
+			many(250);
+			const listed = await listCalendar(lister(), PINNED, CALENDAR, {
+				collection: EVENT,
+				max: 500,
+				until: Date.now() - 1
+			});
+			expect(listed?.records).toHaveLength(100);
+			expect(listed?.cutOff).toBe(true);
+			expect(pages()).toHaveLength(1);
 		});
 
 		it('stops at a cursor it has already followed, each record once', async () => {

@@ -265,6 +265,20 @@ describe("a member's own members-only events, from the host's listing of the cal
 		expect((await listed()).map(({ event }) => event.name)).toEqual(['Members picnic']);
 	});
 
+	it('reads one they answered from its repo when the calendar holds more events than are listed', async () => {
+		answersWalk();
+		// Newer than the three they answered, which the listing then stops short of.
+		for (let i = 0; i < 500; i++) calendar.state.events.set(`3lnew${i}`, event(`Newer ${i}`));
+		const found = await myGroupEvents(lister(), [CALENDAR], Infinity);
+		expect(found.events.map(({ event }) => event.name).sort()).toEqual([
+			'Members picnic',
+			'Members supper',
+			'Walk'
+		]);
+		expect(found.cutOff).toBe(false);
+		expect(repoReads().length).toBeGreaterThan(0);
+	});
+
 	it('are none once the host keeps them out, with no repo read instead', async () => {
 		// Their own answers are still theirs to read; the calendar's events are not.
 		const honest = calendar.fetch;
