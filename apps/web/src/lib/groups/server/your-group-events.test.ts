@@ -7,6 +7,7 @@ import {
 	event,
 	fakeCalendar,
 	GROUP,
+	LISTING_SCOPE,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
 import { memoryKV } from './__fixtures__/kv';
@@ -15,6 +16,8 @@ import { forgetGroups } from './groups';
 let calendar: ReturnType<typeof fakeCalendar>;
 /** A group whose host never answers. */
 const SLOW = 'did:plc:slowgroup';
+/** Every request sent, by its address. */
+const asked: URL[] = [];
 /** Awaited before each request is answered. */
 let beforeAnswer: (input: RequestInfo | URL) => Promise<void> = async () => {};
 
@@ -26,6 +29,7 @@ vi.mock('#lib/atproto/network.js', () => ({
 				String(init?.body ?? '').includes(SLOW)
 			)
 				return new Promise<Response>(() => {});
+			asked.push(new URL(String(input)));
 			await beforeAnswer(input);
 			return calendar.fetch(input, init);
 		},
@@ -76,6 +80,7 @@ const read = async (spaces = [CALENDAR], deadline = Infinity, keepGoing?: () => 
 
 beforeEach(() => {
 	publicName = 'Knitters';
+	asked.length = 0;
 	beforeAnswer = async () => {};
 	forgetGroups();
 	Object.assign(env, { OAUTH_STATES: memoryKV(), GROUP_HOST_URL: 'https://host.example' });
@@ -212,5 +217,79 @@ describe("a member's own members-only events, for Your events", () => {
 		await keepGoing.mock.calls[0]?.[0];
 		expect(most).toBe(4);
 		expect(started).toBeLessThan(26);
+	});
+});
+
+describe("a member's own members-only events, from the host's listing of the calendar", () => {
+	const LISTING = 'org.atgrp.internal.listSpaceRecords';
+	const ALICE = 'did:plc:alice';
+	const lister = () => ({ ...member(), scope: LISTING_SCOPE });
+	const listed = async () => (await myGroupEvents(lister(), [CALENDAR], Infinity)).events;
+	/** Events read one by one from a repo, and the authority's list of writers. */
+	const repoReads = () =>
+		asked.filter(
+			(url) =>
+				url.pathname.endsWith('listWriters') ||
+				(url.pathname.endsWith('getRecord') &&
+					url.searchParams.get('collection') === 'community.lexicon.calendar.event')
+		);
+	const answersWalk = () => {
+		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, event('Walk'));
+		calendar.state.rsvps.set(`${MEMBER}/3lwalkanswer`, {
+			$type: RSVP,
+			status: `${RSVP}#going`,
+			subject: { uri: membersOnlyEventUri(GROUP, '3lwalk', CALENDAR, ALICE), cid: ANSWER_CID }
+		});
+	};
+
+	it("are the group's and members' they answered, in one read of the calendar's events", async () => {
+		answersWalk();
+		const found = await listed();
+		expect(found.map(({ event }) => event.name).sort()).toEqual([
+			'Members picnic',
+			'Members supper',
+			'Walk'
+		]);
+		expect(found.find(({ event }) => event.did === ALICE)).toMatchObject({
+			href: `/groups/${GROUP}/events/${ALICE}/3lwalk`,
+			group: { name: 'Knitters' }
+		});
+		expect(asked.filter((url) => url.pathname.endsWith(LISTING))).toHaveLength(1);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it('leave out one taken down since, and one in a repo the calendar no longer lets write', async () => {
+		answersWalk();
+		calendar.state.events.delete('3lsupper');
+		calendar.state.offWriters.add(ALICE);
+		expect((await listed()).map(({ event }) => event.name)).toEqual(['Members picnic']);
+	});
+
+	it('are none once the host keeps them out, with no repo read instead', async () => {
+		// Their own answers are still theirs to read; the calendar's events are not.
+		const honest = calendar.fetch;
+		calendar.fetch = async (input, init) =>
+			String(input).includes(LISTING)
+				? Response.json({ error: 'NotAuthorized' }, { status: 401 })
+				: honest(input, init);
+		expect(await listed()).toEqual([]);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it.each([
+		['a host that has no such method', () => (calendar.state.listing = false)],
+		[
+			'a person whose own server will not vouch for it',
+			() => calendar.state.noListingAuth.add(MEMBER)
+		]
+	])('are read one by one instead for %s', async (_, given) => {
+		answersWalk();
+		given();
+		expect((await listed()).map(({ event }) => event.name).sort()).toEqual([
+			'Members picnic',
+			'Members supper',
+			'Walk'
+		]);
+		expect(repoReads().length).toBeGreaterThan(0);
 	});
 });

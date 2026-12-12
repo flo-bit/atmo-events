@@ -1,7 +1,8 @@
 // A member's own members-only events for Your events: those they have answered going or interested,
 // in the calendar space of each group their own PDS lists among the calendar spaces they have
 // written in, the group's own and those members posted there. Each is read with their own access
-// at the group's host, so the host still decides; one they were taken out of, or that is gone, is
+// at the group's host (their own answers from their repo there, the events from the host's
+// listing of the calendar, or one by one without it), so the host still decides; one they were taken out of, or that is gone, is
 // left out, and so is a member's event in a repo the calendar's authority does not list as a
 // writer there. Each group is read on its own, and one that fails or is slow is left out alone.
 // Nothing here is kept, and nothing reaches the index.
@@ -11,8 +12,16 @@ import type { FlatEventRecord } from '#lib/contrail.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import type { RsvpStatus } from '#lib/private-events/ids.js';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
-import { SELF_KEY } from '../ids';
-import { readMembersOnlyEvent, readOwnAnswers, readWriters, writesThere } from './calendar-read';
+import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
+import {
+	listCalendar,
+	listedEvents,
+	MEMBERS_ONLY_LIST_LIMIT,
+	readMembersOnlyEvent,
+	readOwnAnswers,
+	readWriters,
+	writesThere
+} from './calendar-read';
 import { groupPath } from './context';
 import { resolveGroup } from './group';
 import { groups } from './groups';
@@ -67,6 +76,21 @@ async function inGroup(
 	// One for the group, so its reads share one credential. A member taken out is refused it
 	// here, and this throws.
 	const reader = groups().person(caller).reader({ did: groupDid, origin });
+	/** Each with its page and the group's name. */
+	const named = async (events: FlatEventRecord[]): Promise<MyGroupEvent[]> => {
+		if (events.length === 0) return [];
+		// Named as the rest of the site names a group: the handle came with its host, just looked up.
+		const name = (await groupHostName(groupDid)) ?? group.handle ?? groupDid;
+		return events.map((event) => ({
+			event,
+			// The DIDs as they are, as the group page links the same event.
+			href: groupPath(
+				groupDid,
+				`events/${event.did === groupDid ? '' : `${event.did}/`}${encodeURIComponent(event.rkey)}`
+			),
+			group: { name }
+		}));
+	};
 	// Each event they answered, by their newest answer to it, whichever app wrote it.
 	const own = await readOwnAnswers(reader, caller.did, space);
 	const answered = [...own.byEventUri]
@@ -75,10 +99,27 @@ async function inGroup(
 			return status != null && ANSWERS.includes(status);
 		})
 		.flatMap(([uri]) => {
-			const named = parseSpaceRecordUri(uri);
-			return named ? [{ author: named.repo, rkey: named.rkey }] : [];
+			const ref = parseSpaceRecordUri(uri);
+			return ref ? [{ uri, author: ref.repo, rkey: ref.rkey }] : [];
 		});
 	if (answered.length === 0) return { events: [], cutOff: own.cutOff };
+	// The calendar's events in one listing at its host, the group's and members' alike; without
+	// one, each event from its author's repo.
+	const listed = await listCalendar(caller, { did: groupDid, origin }, space, {
+		collection: GROUP_EVENT_COLLECTION,
+		max: MEMBERS_ONLY_LIST_LIMIT
+	});
+	if (listed) {
+		const byUri = new Map(
+			listedEvents(groupDid, listed.records).map((event) => [event.uri, event])
+		);
+		const found = answered.flatMap(({ uri }) => byUri.get(uri) ?? []);
+		return {
+			events: await named(found),
+			// Past the most listed, one they answered may be among those left.
+			cutOff: own.cutOff || (listed.cutOff && found.length < answered.length)
+		};
+	}
 	// A member's event is read only from a repo the authority lists as a writer: asked once, and
 	// only when they answered one.
 	let writers: Promise<SpaceWriter[] | null> | undefined;
@@ -107,24 +148,10 @@ async function inGroup(
 			if (event) events.push(event);
 		}
 	};
-	const [, publicName] = await Promise.all([
-		Promise.all(Array.from({ length: Math.min(EVENT_READS_AT_ONCE, answered.length) }, readNext)),
-		groupHostName(groupDid)
-	]);
-	// Named as the rest of the site names a group: the handle came with its host, just looked up.
-	const name = publicName ?? group.handle ?? groupDid;
-	return {
-		events: events.map((event) => ({
-			event,
-			// The DIDs as they are, as the group page links the same event.
-			href: groupPath(
-				groupDid,
-				`events/${event.did === groupDid ? '' : `${event.did}/`}${encodeURIComponent(event.rkey)}`
-			),
-			group: { name }
-		})),
-		cutOff: own.cutOff
-	};
+	await Promise.all(
+		Array.from({ length: Math.min(EVENT_READS_AT_ONCE, answered.length) }, readNext)
+	);
+	return { events: await named(events), cutOff: own.cutOff };
 }
 
 /** The members-only events they are going to or interested in, from the listed `spaces` that are
