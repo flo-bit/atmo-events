@@ -132,7 +132,8 @@ describe("a member's own members-only events, for Your events", () => {
 			});
 		}
 		expect((await readAll()).cutOff).toBe(true);
-	});
+		// 1,001 records: a second or two alone, and past the default five in a full run on a busy machine.
+	}, 30_000);
 
 	it('lists one answered in atmo.garden, under a key of its own, by the newest answer', async () => {
 		calendar.state.rsvps.delete(`${MEMBER}/3lquiz`);
