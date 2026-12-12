@@ -23,11 +23,7 @@ import {
 import { errorKind, isRecordNotFound, xrpc, XrpcError } from '#lib/spaces/server/xrpc.js';
 import { parseSpaceUri } from '#lib/spaces/uri.js';
 import { parseStreamplaceLink } from '@atmo-dev/kit/streamplace-data';
-import {
-	mainSchema as eventSchema,
-	mediaSchema,
-	uriSchema
-} from '../../../lexicon-types/types/community/lexicon/calendar/event';
+import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import {
 	EVENT_COLLECTION,
 	eventSpace,
@@ -46,6 +42,7 @@ import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { publicProfiles, verifiedHandle } from './people';
 import { readPrivateEventPageFromProjection } from './event-page-projection';
+import { MAX_MEDIA, shownPicture } from './projection-record';
 import {
 	eventFromProjection,
 	eventPictureFromProjection,
@@ -188,23 +185,6 @@ function keepUnshown(record: Record<string, unknown>, stored: Record<string, unk
 	}
 }
 
-/** What the private projection takes, when it is on: it checks each event against the lexicon and
- *  drops one it refuses whole, for every guest, where a page leaves out only what is refused
- *  (`flatEvent`). The record from the page was checked before this; of what `keepUnshown` put back
- *  from the stored one, an image link the lexicon refuses is left out. The poster stays: the
- *  lexicon doesn't name it, so takes any. With the projection off, nothing is left out.
- *
- *  Only atmo's own writes pass through here, so an event stored before the lexicon checked its
- *  pictures, or written by another app, can still be dropped. When @atmo-dev/contrail-spaces has its
- *  per-collection `prepareRecord` hook, this moves there (projection.ts) and mends those too, by
- *  leaving out what the lexicon refuses: the hook may only remove, never change a value. */
-function forTheProjection(record: Record<string, unknown>): void {
-	if (!projectionOn() || !Array.isArray(record.uris)) return;
-	record.uris = record.uris.filter(
-		(link) => !isEventImage(link) || v.safeParse(uriSchema, link).ok
-	);
-}
-
 /** Each item an image blob atmo would serve, as the editor sends one it uploaded. */
 function arePictures(media: unknown): boolean {
 	return media === undefined || (Array.isArray(media) && media.every(isPicture));
@@ -235,7 +215,6 @@ export async function savePrivateEvent(
 			rkey: address.rkey
 		});
 		keepUnshown(record, stored?.value);
-		forTheProjection(record);
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -261,20 +240,6 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
 	const space = await ownPrivateSpace(caller, rkey, 'no-event');
 	await write(caller, 'com.atproto.space.deleteSpace', { space }, 'event not cancelled');
 	await afterWrite('a cancel', () => forgetSpace(space));
-}
-
-/** As many pictures as the event's lexicon takes. */
-const MAX_MEDIA = 16;
-
-/** A picture as the event's lexicon takes one: as stored, or else without its optional size and
- *  alt text, which events saved before the lexicon checked them may carry in a shape it refuses.
- *  Null when even that is refused. */
-function shownPicture<T extends Record<string, unknown>>(picture: T): T | null {
-	if (v.safeParse(mediaSchema, picture).ok) return picture;
-	const plain: Record<string, unknown> = { ...picture };
-	delete plain.aspect_ratio;
-	delete plain.alt;
-	return v.safeParse(mediaSchema, plain).ok ? (plain as T) : null;
 }
 
 /** As the event components take it: the record whole, its address beside it, and only the pictures

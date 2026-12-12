@@ -364,19 +364,17 @@ describe('an edit of a private event', () => {
 		expect(saved.media).toEqual(replaced);
 	});
 
-	it('with the projection on, leaves out only a kept image link the lexicon refuses', async () => {
+	it('keeps an image link the lexicon refuses as it is stored, with the projection on or off', async () => {
+		// The projection leaves it out of its own copy (`eventForProjection`); the PDS keeps it.
 		const broken = { name: 'Event Image', uri: 'not a link' };
 		const stored = { ...RECORD, poster, uris: [broken, menu] };
 		const off = await editing(stored);
 		const on = await editing(stored);
-		expect(await off.save(await edited(off.eventData))).toMatchObject({
-			poster,
-			uris: [menu, broken]
-		});
+		const kept = { poster, uris: [menu, broken] };
+		expect(await off.save(await edited(off.eventData))).toMatchObject(kept);
 		projected.on = true;
 		try {
-			const saved = await on.save(await edited(on.eventData));
-			expect(saved).toMatchObject({ poster, uris: [menu] });
+			expect(await on.save(await edited(on.eventData))).toMatchObject(kept);
 		} finally {
 			projected.on = false;
 		}

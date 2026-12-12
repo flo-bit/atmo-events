@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { SpaceProtocolError } from '@atmo-dev/contrail-spaces';
-import { SpacesRuntimeError } from '@atmo-dev/contrail-spaces/worker';
+import { SpacesRuntimeError, type SpacesWorkerOptions } from '@atmo-dev/contrail-spaces/worker';
 import { GROUP_POLICY_TYPE } from '@atmo-dev/groups/ids';
 import { calendarSpaceUri } from '#lib/groups/calendar.js';
-import { privateEventSpace } from '../ids';
+import { EVENT_COLLECTION, privateEventSpace, RSVP_COLLECTION } from '../ids';
 import type { CallerSession } from './caller';
 
 /** The package, as atmo's access check sees it; its error classes are its own. */
@@ -17,10 +17,20 @@ const pds = {
 	exchange: vi.fn(async () => ({ transport: true })),
 	policy: vi.fn<() => Promise<unknown>>()
 };
-vi.mock('@atmo-dev/contrail-spaces/worker', async (real) => ({
-	...(await real<typeof import('@atmo-dev/contrail-spaces/worker')>()),
-	createSpacesWorker: () => ({ integrated: () => runtime })
-}));
+/** What atmo made the package's worker with. The package's own check of it runs first, so a hook
+ *  for a collection the projection doesn't hold fails here as it would in the Worker. */
+const made: { options?: SpacesWorkerOptions } = {};
+vi.mock('@atmo-dev/contrail-spaces/worker', async (real) => {
+	const actual = await real<typeof import('@atmo-dev/contrail-spaces/worker')>();
+	return {
+		...actual,
+		createSpacesWorker: (options: SpacesWorkerOptions) => {
+			actual.createSpacesWorker(options);
+			made.options = options;
+			return { integrated: () => runtime };
+		}
+	};
+});
 vi.mock('@atmo-dev/contrail-spaces', async (real) => ({
 	...(await real<typeof import('@atmo-dev/contrail-spaces')>()),
 	SpaceIdentityResolver: class {
@@ -34,7 +44,8 @@ vi.mock('@atmo-dev/contrail-spaces/consumer', () => ({
 	getDelegationToken: () => pds.delegation()
 }));
 
-const { inSpace, NotLetIn, projectionOn } = await import('./projection');
+const { inSpace, NotLetIn, projection, projectionOn } = await import('./projection');
+const { eventForProjection } = await import('./projection-record');
 
 const HOST = 'did:plc:hosthosthosthosthosthost';
 const GUEST = 'did:plc:guestguestguestguestgues';
@@ -52,6 +63,16 @@ beforeEach(() => {
 	pds.exchange.mockClear();
 	pds.policy.mockReset();
 	pds.policy.mockResolvedValue(PRIVATE);
+});
+
+describe('the package’s worker', () => {
+	it('is given the event cleaner for events, and nothing for answers', () => {
+		projection();
+		expect(made.options?.prepareRecord).toEqual({ [EVENT_COLLECTION]: eventForProjection });
+		expect(made.options?.prepareRecord).not.toHaveProperty(RSVP_COLLECTION);
+		// Still checked against the lexicon after cleaning.
+		expect(made.options?.projection.collections.event).toMatchObject({ validate: true });
+	});
 });
 
 describe('inSpace', () => {

@@ -33,6 +33,7 @@ import hthreeLexicon from '../../../../lexicons/pulled/community/lexicon/locatio
 import { DEV_PORT } from '#lib/atproto/settings.js';
 import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from '../ids';
 import type { CallerSession } from './caller';
+import { eventForProjection } from './projection-record';
 
 /** The RSVP's subject. Not in lexicons/pulled, which only has what atmo's own codegen needs. */
 const strongRefLexicon = {
@@ -63,8 +64,8 @@ function makeWorker() {
 			profiles: [],
 			constellation: false,
 			collections: {
-				// A record the lexicon refuses is dropped whole (as a delete), so atmo writes only events
-				// that pass it: see `forTheProjection` in ./events.ts.
+				// A record the lexicon refuses is left out whole (as a delete). An event is first given to
+				// `eventForProjection` below, which takes out the pictures the lexicon refuses.
 				event: { collection: EVENT_COLLECTION, validate: true },
 				rsvp: { collection: RSVP_COLLECTION, validate: true }
 			},
@@ -79,6 +80,7 @@ function makeWorker() {
 			hthreeLexicon,
 			strongRefLexicon
 		],
+		prepareRecord: { [EVENT_COLLECTION]: eventForProjection },
 		bindings: { database: 'SPACES_DB' },
 		service: {
 			endpoint: origin,
