@@ -9,6 +9,7 @@ import {
 	fakeCalendar,
 	GROUP,
 	HOST,
+	LISTING_SCOPE,
 	MEMBER_PDS,
 	PINNED,
 	READY_POLICY
@@ -33,7 +34,9 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 });
 
 import {
+	isNoListing,
 	isUngranted,
+	listCalendar,
 	listMembersOnlyEvents,
 	MEMBER_CALENDARS_LIMIT,
 	MEMBERS_ONLY_LIST_LIMIT,
@@ -387,5 +390,221 @@ describe("a member's own answers in the calendar", () => {
 		// A status this site does not know is passed over.
 		calendar.state.rsvps.set(`${BOB}/3lgardennewest`, answer('maybe', '2026-11-03T00:00:00.000Z'));
 		expect(await ownStatus()).toBe('notgoing');
+	});
+});
+
+describe("a group's calendar, read in one listing at its host", () => {
+	const LISTING = 'org.atgrp.internal.listSpaceRecords';
+	/** Bob, with a sign-in that holds the host's listing. */
+	const lister = () => ({ ...bob(), scope: LISTING_SCOPE });
+	/** The listing's pages asked for, as `[limit, cursor]`. */
+	const pages = () =>
+		asked()
+			.filter((url) => url.pathname.endsWith(LISTING))
+			.map((url) => [url.searchParams.get('limit'), url.searchParams.get('cursor')]);
+	/** What reading each repo asks instead: the authority's writers, and a repo's records. */
+	const repoReads = () =>
+		asked().filter((url) => /listWriters$|listRecords$/.test(url.pathname) && !isPolicy(url));
+	const isPolicy = (url: URL) => url.searchParams.get('collection') === 'com.atproto.space.policy';
+	const many = (count: number) => {
+		calendar.state.events.clear();
+		for (let i = 0; i < count; i++) calendar.state.events.set(`e${i}`, event(`Event ${i}`));
+	};
+
+	it("gives a member the group's events and every member's in one read, however many wrote there", async () => {
+		// More writers than a read of each repo would ask.
+		const writers = Array.from(
+			{ length: MEMBER_CALENDARS_LIMIT + 3 },
+			(_, i) => `did:plc:writer${i}`
+		);
+		for (const did of writers) await posts(did, '3lwalk', event(`Walk by ${did}`));
+		await posts(ALICE, '3lnostart', { $type: EVENT, name: 'No start' });
+		calendar.state.events.set('w3', { ...event('Bad start'), startsAt: 7 });
+		mocks.networkFetch.mockClear();
+		const list = await listMembersOnlyEvents(lister(), PINNED);
+		expect(list).toMatchObject({ cutOff: false, membersPartial: false, privacy: 'private' });
+		// Only valid events, each by its author and at its own address.
+		expect(list?.events.map((e) => [e.did, e.rkey, e.uri]).sort()).toEqual(
+			[
+				[GROUP, 'r1', `${CALENDAR}/${GROUP}/${EVENT}/r1`],
+				...writers.map((did) => [did, '3lwalk', `${CALENDAR}/${did}/${EVENT}/3lwalk`])
+			].sort()
+		);
+		expect(pages()).toEqual([['100', null]]);
+		// No list of writers, and no member's repo: the listing and the policy, at the host alone.
+		expect(repoReads()).toEqual([]);
+		expect(new Set(asked().map((url) => url.origin))).toEqual(new Set([HOST]));
+		// Their own server vouched for that one method, at that host.
+		expect(calendar.state.sent).toContainEqual([
+			BOB,
+			'com.atproto.server.getServiceAuth',
+			expect.objectContaining({ aud: 'did:web:host.example#atgrp', lxm: LISTING })
+		]);
+	});
+
+	it('leaves out a repo the calendar no longer lets write, and no picture of any kind', async () => {
+		await posts(ALICE, '3lpicnic', {
+			...event('Picnic'),
+			poster: 'https://elsewhere.example/p.png'
+		});
+		await posts(CAROL, '3lquiz', event('Quiz'));
+		calendar.state.offWriters.add(CAROL);
+		const list = await listMembersOnlyEvents(lister(), PINNED);
+		expect(list?.events.map((e) => e.rkey).sort()).toEqual(['3lpicnic', 'r1']);
+		expect(list?.events.find((e) => e.did === ALICE)).not.toHaveProperty('poster');
+	});
+
+	it.each([
+		['someone who is not a member', () => calendar.state.readers.clear()],
+		[
+			'a member whose role the calendar gives no read',
+			() => {
+				calendar.state.memberships.set(BOB, ['helper']);
+				calendar.state.readers.delete(BOB);
+			}
+		],
+		['a calendar that is not there', () => (calendar.state.policy = null)]
+	])('is none for %s, and no repo is read instead', async (_, given) => {
+		vi.spyOn(console, 'info').mockImplementation(() => {});
+		await posts(ALICE, '3lpicnic', event('Picnic'));
+		given();
+		mocks.networkFetch.mockClear();
+		expect(await listMembersOnlyEvents(lister(), PINNED)).toBeNull();
+		// The host answered: that is the answer.
+		expect(pages()).toHaveLength(1);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it.each([
+		['an outage', () => new Response('', { status: 502 })],
+		[
+			'a host that does not know the caller',
+			() => Response.json({ error: 'AuthMissing' }, { status: 401 })
+		]
+	])('throws for %s, rather than reading each repo', async (_, answer) => {
+		failing(LISTING, answer);
+		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toSatisfy(
+			(e: unknown) => !isNoListing(e)
+		);
+		expect(repoReads()).toEqual([]);
+	});
+
+	it('throws for a record that is not what its CID says', async () => {
+		const honest = calendar.fetch;
+		mocks.networkFetch.mockImplementation(async (input, init) => {
+			const answer = await honest(input, init);
+			if (!String(input).includes(LISTING)) return answer;
+			const body = (await answer.json()) as { records: { value: Record<string, unknown> }[] };
+			body.records[0].value.name = 'Changed on the way';
+			return Response.json(body);
+		});
+		await expect(listMembersOnlyEvents(lister(), PINNED)).rejects.toThrow();
+	});
+
+	describe('falls back to reading each repo', () => {
+		beforeEach(async () => {
+			await posts(ALICE, '3lpicnic', event('Picnic'));
+			mocks.networkFetch.mockClear();
+			calendar.state.sent.length = 0;
+		});
+		const fallenBack = async (caller: ReturnType<typeof bob>) => {
+			const list = await listMembersOnlyEvents(caller, PINNED);
+			expect(list?.events.map((e) => [e.did, e.rkey])).toEqual([
+				[GROUP, 'r1'],
+				[ALICE, '3lpicnic']
+			]);
+			expect(list).toMatchObject({ cutOff: false, membersPartial: false, privacy: 'private' });
+			expect(memberLists()).toEqual([ALICE]);
+		};
+		const authAsked = () =>
+			calendar.state.sent.filter(([, nsid]) => nsid === 'com.atproto.server.getServiceAuth');
+
+		it('for a sign-in granted before the listing was asked for, which asks nothing for it', async () => {
+			await fallenBack(bob());
+			expect(pages()).toEqual([]);
+			expect(authAsked()).toEqual([]);
+		});
+
+		it("when the person's own server will not vouch for it, whatever the session says", async () => {
+			calendar.state.noListingAuth.add(BOB);
+			await fallenBack(lister());
+			expect(authAsked()).toHaveLength(1);
+			expect(pages()).toEqual([]);
+		});
+
+		it('at a host that has no such method', async () => {
+			calendar.state.listing = false;
+			await fallenBack(lister());
+			expect(pages()).toHaveLength(1);
+		});
+
+		it('and still keeps out whoever the host keeps out of the repos', async () => {
+			calendar.state.listing = false;
+			calendar.state.readers.clear();
+			expect(await listMembersOnlyEvents(lister(), PINNED)).toBeNull();
+		});
+	});
+
+	describe('a page at a time', () => {
+		it.each([
+			['names no cursor', 'absent' as const],
+			['names a null one', 'null' as const]
+		])('until a last page that %s', async (_, lastCursor) => {
+			calendar.state.lastCursor = lastCursor;
+			many(250);
+			const list = await listMembersOnlyEvents(lister(), PINNED);
+			expect(list?.events).toHaveLength(250);
+			expect(list?.cutOff).toBe(false);
+			expect(pages()).toEqual([
+				['100', null],
+				['100', '100'],
+				['100', '200']
+			]);
+		});
+
+		it('through the empty page a host names after a last page that was full', async () => {
+			many(200);
+			const list = await listMembersOnlyEvents(lister(), PINNED);
+			expect(list?.events).toHaveLength(200);
+			expect(list?.cutOff).toBe(false);
+			expect(pages()).toEqual([
+				['100', null],
+				['100', '100'],
+				['100', '200']
+			]);
+		});
+
+		it('up to the most a list reads, saying so only when there is more', async () => {
+			many(MEMBERS_ONLY_LIST_LIMIT);
+			const all = await listMembersOnlyEvents(lister(), PINNED);
+			expect(all?.events).toHaveLength(MEMBERS_ONLY_LIST_LIMIT);
+			// A further page was named, and held nothing.
+			expect(all?.cutOff).toBe(false);
+			expect(pages().at(-1)).toEqual(['1', String(MEMBERS_ONLY_LIST_LIMIT)]);
+
+			calendar.state.events.set('onemore', event('One more'));
+			mocks.networkFetch.mockClear();
+			const cut = await listMembersOnlyEvents(lister(), PINNED);
+			expect(cut?.events).toHaveLength(MEMBERS_ONLY_LIST_LIMIT);
+			expect(cut?.cutOff).toBe(true);
+			expect(pages()).toHaveLength(MEMBERS_ONLY_LIST_LIMIT / 100 + 1);
+		});
+
+		it('stops at a cursor it has already followed, each record once', async () => {
+			many(3);
+			const honest = calendar.fetch;
+			mocks.networkFetch.mockImplementation(async (input, init) => {
+				const answer = await honest(input, init);
+				if (!String(input).includes(LISTING)) return answer;
+				return Response.json({ ...((await answer.json()) as object), cursor: 'again' });
+			});
+			const listed = await listCalendar(lister(), PINNED, CALENDAR, {
+				collection: EVENT,
+				max: 500
+			});
+			expect(listed?.records).toHaveLength(3);
+			expect(listed?.cutOff).toBe(false);
+			expect(pages()).toHaveLength(2);
+		});
 	});
 });

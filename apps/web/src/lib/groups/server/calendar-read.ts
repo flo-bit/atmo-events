@@ -4,7 +4,10 @@
 // another app made and writes to as well: atmo.garden lets any member post an event there, kept in
 // their own repo in the space. So an event is its author's and its key together: the group's own,
 // or a member's, read with a member's own access from a repo the space's authority lists as a
-// writer, never as the group. Only records of the event collection that are valid events are
+// writer, never as the group. A member reads everyone's events and answers there in one listing
+// at the group's host (`listCalendar`), which answers only someone the calendar's policy lets
+// read it; each member's repo is read one by one instead only when that listing is not to be had
+// (`isNoListing`). Only records of the event collection that are valid events are
 // shown. Nothing is kept between requests, and the index never learns of one. Each log names an
 // operation, never a person, a group or an event.
 import * as v from '@atcute/lexicons/validations';
@@ -12,6 +15,7 @@ import {
 	isCid,
 	isGroupsError,
 	type GroupAt,
+	type HostSpaceRecord,
 	parsePublishedPolicy,
 	type RefusalReason,
 	type SpaceReader,
@@ -26,6 +30,7 @@ import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { calendarSkeyOf, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
+import { CALENDAR_LISTING_NSID, holdsCalendarListing } from '../scopes';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
 import { isPermissionRefusal } from './person';
@@ -167,17 +172,135 @@ export function storedMembersOnlyEvent(
 	};
 }
 
+// ---- the calendar in one listing at the group's host ----
+
+/** The person's own server's method for a token a group host takes as theirs. */
+const SERVICE_AUTH_NSID = 'com.atproto.server.getServiceAuth';
+
+/** Whether the host's listing is not to be had, so each member's repo is read instead. Two cases
+ *  and no other: the person's own server will not vouch for the call, as for a sign-in granted
+ *  before the listing was asked for; or the group's host has no such method, which a group host
+ *  answers 501 `MethodNotImplemented` (`XRPCNotSupported` is XRPC's other name for it). A host
+ *  that answers the caller may not read has answered, and so has one that is down: neither is
+ *  read around. */
+export function isNoListing(e: unknown): boolean {
+	if (!isGroupsError(e)) return false;
+	if (e.source === 'own-server') {
+		return e.nsid === SERVICE_AUTH_NSID && e.kind === 'reauthorize' && e.reason === 'no-permission';
+	}
+	return (
+		e.source === 'host' &&
+		e.nsid === CALENDAR_LISTING_NSID &&
+		(e.status === 501 || e.error === 'MethodNotImplemented' || e.error === 'XRPCNotSupported')
+	);
+}
+
+/** The host's most for one page of its listing. */
+const LISTING_PAGE = 100;
+
+export interface CalendarListing {
+	/** Newest first, as the host's index saw them, each once. */
+	records: HostSpaceRecord[];
+	/** It stopped at the most asked for with more to read. */
+	cutOff: boolean;
+}
+
+/** The records of `collection` in the calendar, every writer's, from the host's own listing of
+ *  it, with the person's own sign-in: a page at a time until the host names no further page (no
+ *  cursor, a null one, or a page with nothing on it, which follows a last page that was full), or
+ *  `max` are read. `each` is handed every record as its page arrives. Only those whose `field`
+ *  equals `equals`, when given, as the host compares them: exactly.
+ *
+ *  Null when the listing is not to be had (`isNoListing`), and before anything is asked when the
+ *  sign-in does not hold it. Throws what the host answers otherwise: a refusal for someone the
+ *  calendar's policy does not let read it (`isKeptOut`), an outage as one. The package checks
+ *  each record against its CID and its space; what the group took down is not listed. */
+export async function listCalendar(
+	caller: CallerSession,
+	group: GroupAt,
+	space: string,
+	{
+		collection,
+		max,
+		field,
+		equals,
+		each
+	}: {
+		collection: string;
+		max: number;
+		field?: string;
+		equals?: string;
+		each?: (record: HostSpaceRecord) => void;
+	}
+): Promise<CalendarListing | null> {
+	if (!holdsCalendarListing(caller.scope)) return null;
+	const person = groups().person(caller);
+	const page = (limit: number, cursor: string | undefined) =>
+		person.listSpaceRecords(group, space, {
+			collection,
+			limit,
+			...(cursor ? { cursor } : {}),
+			...(field ? { field, equals } : {})
+		});
+	const records = new Map<string, HostSpaceRecord>();
+	const asked = new Set<string>();
+	let cursor: string | undefined;
+	try {
+		for (;;) {
+			const listed = await page(Math.min(LISTING_PAGE, max - records.size), cursor);
+			for (const record of listed.records) {
+				if (records.has(record.uri)) continue;
+				records.set(record.uri, record);
+				each?.(record);
+			}
+			// The end: no further page named, nothing on this one, or a cursor already followed.
+			if (!listed.cursor || listed.records.length === 0 || asked.has(listed.cursor)) {
+				return { records: [...records.values()], cutOff: false };
+			}
+			asked.add(listed.cursor);
+			cursor = listed.cursor;
+			if (records.size >= max) {
+				// A full last page names a further one that is empty: more only if one more is there.
+				const more = await page(1, cursor);
+				return { records: [...records.values()], cutOff: more.records.length > 0 };
+			}
+		}
+	} catch (e) {
+		if (isNoListing(e)) return null;
+		throw e;
+	}
+}
+
+/** A listed record as a read of its writer's repo gives one. */
+const listedRecord = ({ uri, cid, collection, rkey, value }: HostSpaceRecord): SpaceRecord => ({
+	uri,
+	cid,
+	collection,
+	rkey,
+	value
+});
+
+/** The valid events among listed records, each by its author: the group's own, or the member
+ *  whose repo in the calendar the host read it from. */
+export function listedEvents(groupDid: string, records: HostSpaceRecord[]): FlatEventRecord[] {
+	return records.flatMap(
+		(record) => membersOnlyEvent(groupDid, listedRecord(record), record.repo) ?? []
+	);
+}
+
 /** How many of the calendar space's records a list reads, at most. */
 export const MEMBERS_ONLY_LIST_LIMIT = 500;
 
 export interface MembersOnlyList {
 	/** The group's own, and those members wrote there, each by its author (`did`). */
 	events: FlatEventRecord[];
-	/** It stopped at `MEMBERS_ONLY_LIST_LIMIT` of the group's records with more to read, in whatever
-	 *  order the host lists them, so an upcoming event may be missing. */
+	/** It stopped at `MEMBERS_ONLY_LIST_LIMIT` with more to read, in whatever order the host lists
+	 *  them, so an upcoming event may be missing: of the calendar's events in the host's listing,
+	 *  or of the group's own when each repo is read. */
 	cutOff: boolean;
-	/** Events members wrote there may be missing: not every writer's repo was read (`MemberEvents`),
-	 *  or, through a link, none was. */
+	/** Events members wrote there may be missing: read repo by repo, not every writer's repo was
+	 *  (`MemberEvents`), or, through a link, none was. Never from the host's listing, which holds
+	 *  every writer's. */
 	membersPartial: boolean;
 	/** Whether the space is still for members alone, read beside the events. */
 	privacy: CalendarPrivacy;
@@ -222,8 +345,8 @@ export interface MemberEvents {
 	partial: boolean;
 }
 
-/** The events members wrote in their own repos in the calendar, with a member's own access: each
- *  writer the authority tracks with records there, the group left out, `first` (the reader, whose
+/** Without the host's listing: the events members wrote in their own repos in the calendar, with
+ *  a member's own access: each writer the authority tracks with records there, the group left out, `first` (the reader, whose
  *  own always show) before the rest, at most `MEMBER_CALENDARS_LIMIT` of them, a few at a time and
  *  for `waitMs` in all. Never throws: what could not be read makes it `partial`. `writers` is the
  *  authority's list when the caller has already asked for it. */
@@ -325,7 +448,8 @@ function calendarReads(holder: GroupWriter | CallerSession, group: GroupAt, spac
 }
 
 /** The group's events in its calendar space, up to a limit, and those members wrote there (with a
- *  member's own access only). Null when the holder may not read the space, or it is not there: the
+ *  member's own access only): for a member, all of them from the host's listing, or repo by repo
+ *  when that is not to be had. Null when the holder may not read the space, or it is not there: the
  *  host answers both alike. A refusal of what the holder's sign-in grants throws (`isUngranted`),
  *  and so does any other failure of the group's own, so "could not read" never passes for "none". */
 export async function listMembersOnlyEvents(
@@ -334,8 +458,30 @@ export async function listMembersOnlyEvents(
 ): Promise<MembersOnlyList | null> {
 	const space = calendarSpaceUri(group.did);
 	const reads = calendarReads(holder, group, space);
-	// Neither throws: `unknown` and `partial` when they could not be read.
+	// Never throws: `unknown` when it could not be read.
 	const privacy = reads.privacy();
+	if ('scope' in holder) {
+		let listed: CalendarListing | null;
+		try {
+			listed = await listCalendar(holder, group, space, {
+				collection: GROUP_EVENT_COLLECTION,
+				max: MEMBERS_ONLY_LIST_LIMIT
+			});
+		} catch (e) {
+			if (isKeptOut(e)) return null;
+			throw e;
+		}
+		if (listed) {
+			return {
+				events: listedEvents(group.did, listed.records),
+				cutOff: listed.cutOff,
+				membersPartial: false,
+				privacy: await privacy
+			};
+		}
+	}
+	// Repo by repo: as the group, or a member without the listing. Never throws: `partial` when
+	// they could not be read.
 	const members = reads.members();
 	const withMembers = async (events: FlatEventRecord[], cutOff: boolean) => {
 		const theirs = await members;
@@ -508,8 +654,8 @@ export const ANSWERS_WAIT_MS = 3000;
 /** Members' answers read at once: each is a request to that member's own server. */
 export const ANSWERS_AT_ONCE = 8;
 
-/** Who answered the event (`event`, its address), for a member reading its page: each writer in
- *  the calendar, as its authority tracks them (`writers`, when the caller has already asked), read
+/** Without the host's listing: who answered the event (`event`, its address), for a member
+ *  reading its page: each writer in the calendar, as its authority tracks them (`writers`, when the caller has already asked), read
  *  for their own answers there with the reader's own access, as a private event's page reads its
  *  guests'. The group itself writes events, never answers, and `except` (the reader, whose own
  *  answers the page reads anyway) is left to the caller. A few at a time, and only for `waitMs` in
@@ -572,6 +718,69 @@ export async function readEventAnswers(
 	}
 	// A copy: reads still running past the wait change nothing already shown.
 	return { byMember: new Map(byMember), partial };
+}
+
+/** The most answers to one event read from the host's listing. */
+export const LISTED_ANSWERS_LIMIT = 1000;
+
+/** Who answered the event (`event`, its address), from the host's listing of the calendar: the
+ *  answers that name it, every member's in one read, each checked as `readOwnAnswers` checks one,
+ *  and each member's newest taken. The group's own repo holds no answers, and `except` (the
+ *  reader, whose own the page reads from their own repo) is left to the caller. For `waitMs` in
+ *  all: what is not read by then is left out. Null when the listing is not to be had
+ *  (`isNoListing`), for `readEventAnswers` to read each member's repo. Never throws: an outage,
+ *  a refusal, or more than `LISTED_ANSWERS_LIMIT` makes it `partial`. */
+export async function readListedEventAnswers(
+	caller: CallerSession,
+	group: GroupAt,
+	space: string,
+	{
+		event,
+		except = '',
+		waitMs = ANSWERS_WAIT_MS
+	}: { event: string; except?: string; waitMs?: number }
+): Promise<EventAnswers | null> {
+	const byRepo = new Map<string, OwnAnswer[]>();
+	let partial = false;
+	let late = false;
+	const reading = (async (): Promise<'listed' | 'no-listing'> => {
+		try {
+			const listed = await listCalendar(caller, group, space, {
+				collection: RSVP_COLLECTION,
+				max: LISTED_ANSWERS_LIMIT,
+				field: 'subject.uri',
+				equals: event,
+				each: (record) => {
+					if (late || record.repo === group.did || record.repo === except) return;
+					const valid = validAnswer(record.value);
+					if (!valid || answeredEventUri(space, record.value.subject) !== event) return;
+					byRepo.set(record.repo, [
+						...(byRepo.get(record.repo) ?? []),
+						{ key: record.rkey, ...valid }
+					]);
+				}
+			});
+			if (!listed) return 'no-listing';
+			if (listed.cutOff) partial = true;
+		} catch (e) {
+			console.info(`[groups] a calendar's listed answers unread: ${errorKind(e)}`);
+			partial = true;
+		}
+		return 'listed';
+	})();
+	const read = await within(reading, waitMs, () => 'late' as const);
+	if (read === 'no-listing') return null;
+	if (read === 'late') {
+		late = true;
+		partial = true;
+		console.info("[groups] a calendar's listed answers too slow to read them all");
+	}
+	const byMember = new Map<string, RsvpStatus>();
+	for (const [did, answers] of byRepo) {
+		const newest = [...answers].sort(newestFirst)[0];
+		if (newest) byMember.set(did, newest.status);
+	}
+	return { byMember, partial };
 }
 
 /** Not over yet, soonest first. */

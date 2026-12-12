@@ -2,7 +2,8 @@
 // @atmo-dev/groups makes are the ones checked: the group's session, which reads and writes its own
 // records as the group; a member's session at their own PDS, which signs their delegations and
 // writes their own records; and the host's credential and the reads made with it, which a test
-// routes its network through. The host gives a credential only to a holder the test lets read.
+// routes its network through. The host gives a credential only to a holder the test lets read,
+// and answers its own listing of the calendar (`org.atgrp.internal.listSpaceRecords`) only to one.
 import { recordCid } from '@atmo-dev/groups/space';
 import { fakeKemHost } from '#lib/spaces/server/__fixtures__/space-mac-host.js';
 import { GROUP_META_READ_SCOPE, MEMBERS_ONLY_SCOPES } from '../../scopes';
@@ -11,6 +12,11 @@ import type { XrpcHandle } from '../xrpc';
 export const GROUP = 'did:plc:group';
 /** The group's host, where its repo is, and the origin a link to it was approved at. */
 export const HOST = 'https://host.example';
+/** The host's own DID, which its listing's service auth is for. */
+export const HOST_DID = 'did:web:host.example';
+/** A sign-in that holds the host's listing of a calendar, beside whatever else. */
+export const LISTING_SCOPE = 'atproto rpc:org.atgrp.internal.listSpaceRecords?aud=*';
+const LISTING = 'org.atgrp.internal.listSpaceRecords';
 /** Every member's own PDS. */
 export const MEMBER_PDS = 'https://pds.example';
 /** The group at its host, as a page pins it. */
@@ -45,8 +51,11 @@ export function didDocument(did: string) {
 			{
 				id: '#atproto_pds',
 				type: 'AtprotoPersonalDataServer',
-				serviceEndpoint: did === GROUP ? HOST : MEMBER_PDS
-			}
+				serviceEndpoint: did === GROUP || did === HOST_DID ? HOST : MEMBER_PDS
+			},
+			...(did === HOST_DID
+				? [{ id: '#atgrp', type: 'AtprotoGroupHost', serviceEndpoint: HOST }]
+				: [])
 		]
 	};
 }
@@ -120,6 +129,13 @@ export function fakeCalendar() {
 		membersSpaceReaders: new Set<string>(),
 		/** Who the host lets read a calendar space: `group`, or a person's DID. */
 		readers: new Set<string>(),
+		/** Whether the host has its listing of a space's records; an older host answers 501. */
+		listing: true,
+		/** People whose own server will not vouch for the listing: a sign-in granted before it
+		 *  was asked for, whatever scope the session says it holds. */
+		noListingAuth: new Set<string>(),
+		/** How the listing's last page names no further one: with no `cursor`, or a null one. */
+		lastCursor: 'absent' as 'absent' | 'null',
 		/** Every call made as the group or a person, as `[who, nsid, body or query]`. */
 		sent: [] as [string, string, Body][],
 		/** What the next call as the group or a person answers instead, by method. */
@@ -172,6 +188,10 @@ export function fakeCalendar() {
 				)
 					return fail(403, 'ScopeMissing');
 				return Response.json({ token: `delegation:${who}` });
+			}
+			if (nsid === 'com.atproto.server.getServiceAuth') {
+				if (who === 'group' || state.noListingAuth.has(who)) return fail(403, 'ScopeMissingError');
+				return Response.json({ token: `service:${who}:${body.lxm}` });
 			}
 			const rkey = String(body.rkey ?? '');
 			if (who !== 'group') {
@@ -249,6 +269,54 @@ export function fakeCalendar() {
 			return Response.json({ credential: `credential:${who}` });
 		}
 		const q = url.searchParams;
+		if (url.pathname.endsWith('describeServer')) return Response.json({ did: HOST_DID });
+		// The host's own listing of a space from its index: every writer's records, newest first, a
+		// page at a time, to someone signed in whom the space's policy lets read it.
+		if (url.pathname.endsWith(LISTING)) {
+			if (!state.listing) return fail(501, 'MethodNotImplemented');
+			const token = new Headers(init?.headers).get('authorization') ?? '';
+			const [, who, lxm] = /^Bearer service:(.+):([^:]+)$/.exec(token) ?? [];
+			if (!who || lxm !== LISTING) return fail(401, 'AuthMissing');
+			const space = q.get('space');
+			if (q.get('group') !== GROUP || !spaceAt(space)) return fail(400, 'NotFound');
+			if (!mayRead(who, space)) return fail(401, 'NotAuthorized');
+			const of = (kept: Map<string, Body>, collection: string) =>
+				[...kept].map(([key, value]) => {
+					const [repo, rkey] = key.split('/');
+					return { repo, collection, rkey, value };
+				});
+			const path = q.get('field')?.split('.');
+			const all = [
+				...(groupRecords(space) ?? []).map((record) => ({ repo: GROUP, ...record })),
+				...of(state.memberEvents, EVENT),
+				...of(state.rsvps, RSVP)
+			]
+				// A writer the space no longer lets write is not indexed.
+				.filter((record) => !state.offWriters.has(record.repo))
+				.filter((record) => !q.get('collection') || record.collection === q.get('collection'))
+				.filter(
+					(record) =>
+						!path ||
+						path.reduce<unknown>((at, key) => (at as Body | undefined)?.[key], record.value) ===
+							q.get('equals')
+				)
+				.reverse();
+			const limit = Number(q.get('limit') ?? 50);
+			const from = Number(q.get('cursor') ?? 0);
+			const shown = all.slice(from, from + limit);
+			const records = await Promise.all(
+				shown.map(async ({ repo, collection, rkey, value }) => ({
+					uri: `${space}/${repo}/${collection}/${rkey}`,
+					cid: await recordCid(value),
+					repo,
+					value,
+					createdAt: '2026-11-01T00:00:00.000Z'
+				}))
+			);
+			// A full page names a further one, even when nothing is left for it.
+			if (shown.length === limit) return Response.json({ records, cursor: String(from + limit) });
+			return Response.json(state.lastCursor === 'null' ? { records, cursor: null } : { records });
+		}
 		// The writers the authority tracks in the calendar: the group, and each member with an
 		// answer or an event there.
 		if (url.pathname.endsWith('listWriters')) {
