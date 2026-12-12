@@ -198,7 +198,9 @@ export function fakeCalendar() {
 				const key = `${who}/${rkey}`;
 				if (!spaceAt(body.space) || body.repo !== who) return fail(400, 'InvalidRequest');
 				const kept = body.collection === EVENT ? state.memberEvents : state.rsvps;
-				if (nsid === 'com.atproto.space.putRecord') {
+				if (nsid === 'com.atproto.space.createRecord' && kept.has(key))
+					return fail(400, 'RecordAlreadyExists');
+				if (nsid === 'com.atproto.space.putRecord' || nsid === 'com.atproto.space.createRecord') {
 					kept.set(key, body.record as Body);
 					const uri = `${body.space}/${who}/${body.collection}/${rkey}`;
 					return Response.json({ uri, cid: await recordCid(body.record) });

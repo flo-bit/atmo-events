@@ -97,7 +97,7 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(writes()).toEqual([
 			[
 				BOB,
-				'com.atproto.space.putRecord',
+				'com.atproto.space.createRecord',
 				{
 					space: CALENDAR,
 					repo: BOB,
@@ -165,14 +165,14 @@ describe("a member's RSVP to a members-only event", () => {
 			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'interested', cid })
 		).rejects.toMatchObject({ reason: 'unchecked' });
 		mocks.networkFetch.mockImplementation(calendar.fetch);
-		expect(writes().filter(([, nsid]) => nsid === 'com.atproto.space.putRecord')).toEqual([]);
+		expect(writes()).toEqual([]);
 		// Taking an answer back stays open, whatever the policy says.
 		calendar.state.policy = { ...READY_POLICY, publicRead: true };
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
 
-	it("reads the event at the group's host as pinned, the answer the page showed at their server, and lists none", async () => {
+	it("reads the event at the group's host as pinned, the answer key at their server, and lists none", async () => {
 		const cid = await shownCid();
 		const reads = async (answer?: string) => {
 			mocks.networkFetch.mockClear();
@@ -182,14 +182,14 @@ describe("a member's RSVP to a members-only event", () => {
 				new Set(urls.filter((url) => url.pathname.endsWith(method)).map((url) => url.origin));
 			return { get: origins('getRecord'), list: origins('listRecords') };
 		};
-		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set() });
+		expect(await reads()).toEqual({ get: new Set([HOST, MEMBER_PDS]), list: new Set() });
 		expect(await reads('3lgarden')).toEqual({ get: new Set([HOST, MEMBER_PDS]), list: new Set() });
 	});
 
 	it('says try again for an outage, ask again for a lost permission, and refused for a refusal', async () => {
 		const cid = await shownCid();
 		const failing = async (res: Response) => {
-			calendar.state.refuse.set('com.atproto.space.putRecord', res);
+			calendar.state.refuse.set('com.atproto.space.createRecord', res);
 			return putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid }).catch(
 				(e: RsvpRefused) => e.reason
 			);
@@ -243,7 +243,7 @@ describe('an event a member posted in the calendar, as atmo.garden lets any memb
 		expect(writes()).toEqual([
 			[
 				BOB,
-				'com.atproto.space.putRecord',
+				'com.atproto.space.createRecord',
 				expect.objectContaining({
 					rkey: key,
 					record: expect.objectContaining({ subject: { uri: PICNIC_URI, cid } })
@@ -380,6 +380,21 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect([...calendar.state.rsvps.keys()].sort()).toEqual([`${BOB}/3lother`, `${BOB}/r1`]);
 	});
 
+	it('preserves another event under the default key across repeated saves', async () => {
+		const other = {
+			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
+			subject: { uri: EVENT_URI.replace('/r1', '/r2'), cid: ANSWER_CID }
+		};
+		calendar.state.rsvps.set(`${BOB}/r1`, other);
+		const cid = await shownCid();
+		const save = () =>
+			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid, answer: 'r1' });
+		const key = await save();
+		expect(key).not.toBe('r1');
+		expect(await save()).toBe(key);
+		expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(other);
+		expect(calendar.state.rsvps.size).toBe(2);
+	});
 	it('takes back their answer to this event, and none of another under its key', async () => {
 		const other = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
