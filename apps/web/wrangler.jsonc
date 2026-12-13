@@ -63,6 +63,23 @@
 			"database_id": "bef06467-d9f2-40fc-9b18-431b3ae43e7b",
 			"migrations_dir": "migrations/invites"
 		}
+		// Off until the database exists: without SPACES_DB, private events are read live from
+		// each PDS, as before, even with PRIVATE_EVENTS_PROJECTION = "on". To turn the projection
+		// on, Florian runs `wrangler d1 create atmo-events-spaces`, puts its id in below, and
+		// uncomments the entry, with the comma before it.
+		// , {
+		// 	// Private events and their answers as @atmo-dev/contrail-spaces projects them, and
+		// 	// nothing else: the events and answers in plain text, who was let in when, hosts' guest
+		// 	// lists, and the space credentials, encrypted with SPACES_CREDENTIAL_ENCRYPTION_KEY (a
+		// 	// secret). Never DB, which is public and gets replaced; never restore (Time Travel) or
+		// 	// export it along with app data. Losing it loses nothing: the PDSes hold every record,
+		// 	// and it fills again as people open their events.
+		// 	// Read only with PRIVATE_EVENTS_PROJECTION = "on" (a var, off by default).
+		// 	// Schema: the package makes its own tables on first use; no migrations here.
+		// 	"binding": "SPACES_DB",
+		// 	"database_name": "atmo-events-spaces",
+		// 	"database_id": "<the id wrangler d1 create prints>"
+		// }
 	],
 	"r2_buckets": [
 		{

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventExternalImage } from '@atmo-dev/kit/events-data';
 import { buildEventRecord, buildThumbnailMedia } from '@atmo-dev/kit/events/editor';
 import { forgetListedCalendarKinds } from '#lib/groups/server/listed-calendar.js';
@@ -38,6 +38,41 @@ const publicProfiles = vi.fn(async (dids: string[]) => {
 vi.mock('./people', () => ({
 	verifiedHandle: async (did: string) => `${did.split(':').at(-1)}.example.com`,
 	publicProfiles: (dids: string[]) => publicProfiles(dids)
+}));
+
+/** The projection, off unless a test turns it on. */
+const projected = {
+	on: false,
+	syncOwnWrite: vi.fn(async () => {}),
+	syncInBackground: vi.fn(),
+	refreshMembers: vi.fn(async () => {}),
+	revokeGuest: vi.fn(async () => {}),
+	forgetSpace: vi.fn(async () => {}),
+	page: vi.fn(async () => null),
+	event: vi.fn(async (): Promise<unknown> => null),
+	picture: vi.fn(async (): Promise<unknown> => null),
+	events: vi.fn(async (): Promise<unknown> => ({ found: [], incomplete: false }))
+};
+vi.mock('./projection', () => ({
+	projectionOn: () => projected.on,
+	syncOwnWrite: (...a: unknown[]) => projected.syncOwnWrite(...(a as [])),
+	syncInBackground: (...a: unknown[]) => projected.syncInBackground(...(a as [])),
+	refreshMembers: (...a: unknown[]) => projected.refreshMembers(...(a as [])),
+	revokeGuest: (...a: unknown[]) => projected.revokeGuest(...(a as [])),
+	forgetSpace: (...a: unknown[]) => projected.forgetSpace(...(a as []))
+}));
+vi.mock('./projection-reads', () => ({
+	eventFromProjection: (...a: unknown[]) => projected.event(...(a as [])),
+	eventPictureFromProjection: (...a: unknown[]) => projected.picture(...(a as [])),
+	eventsInSpaces: (...a: unknown[]) => projected.events(...(a as []))
+}));
+vi.mock('./event-page-projection', () => ({
+	readPrivateEventPageFromProjection: (...a: unknown[]) => projected.page(...(a as []))
+}));
+/** A group's members-only events, read by the groups code; none unless a test says so. */
+const groupEvents = vi.fn(async (): Promise<unknown> => ({ events: [], cutOff: false }));
+vi.mock('#lib/groups/server/your-group-events.js', () => ({
+	myGroupEvents: (...a: unknown[]) => groupEvents(...(a as []))
 }));
 
 const {
@@ -327,6 +362,22 @@ describe('an edit of a private event', () => {
 		expect(eventData?.media).toEqual(media);
 		const saved = await save(await edited(eventData, replaced));
 		expect(saved.media).toEqual(replaced);
+	});
+
+	it('keeps an image link the lexicon refuses as it is stored, with the projection on or off', async () => {
+		// The projection leaves it out of its own copy (`eventForProjection`); the PDS keeps it.
+		const broken = { name: 'Event Image', uri: 'not a link' };
+		const stored = { ...RECORD, poster, uris: [broken, menu] };
+		const off = await editing(stored);
+		const on = await editing(stored);
+		const kept = { poster, uris: [menu, broken] };
+		expect(await off.save(await edited(off.eventData))).toMatchObject(kept);
+		projected.on = true;
+		try {
+			expect(await on.save(await edited(on.eventData))).toMatchObject(kept);
+		} finally {
+			projected.on = false;
+		}
 	});
 
 	it('stores no picture when it was removed, though one is stored', async () => {
@@ -1177,5 +1228,148 @@ describe('what a page is given, so that nothing loads by itself', () => {
 		expect(withoutSelfLoading({ ...event, uris: 'nope' as never }, { streams: true }).uris).toBe(
 			'nope'
 		);
+	});
+});
+
+describe('with the projection on', () => {
+	beforeEach(() => {
+		projected.on = true;
+		for (const fn of Object.values(projected)) if (typeof fn === 'function') fn.mockReset();
+		projected.event.mockResolvedValue({ ...RECORD, cid: `cid-of-${HOST}`, did: HOST, rkey: RKEY });
+	});
+	afterEach(() => {
+		projected.on = false;
+	});
+
+	it('reads a page and a picture from it, and the edit page’s copy from the PDS', async () => {
+		const guest = caller(GUEST, GUEST_SCOPE);
+		await readPrivateEventPage(guest, EVENT);
+		expect(projected.page).toHaveBeenCalledWith(guest, EVENT);
+		await readPrivateEventPicture(guest, EVENT, CID);
+		expect(projected.picture).toHaveBeenCalledWith(guest, EVENT, CID);
+		expect(credentialSpaceReader).not.toHaveBeenCalled();
+		// Its copy is behind: the PDS has a newer name.
+		const newer = { ...RECORD, name: 'Supper' };
+		theSpaceHolds({}, newer);
+		const host = caller(HOST, HOST_SCOPE);
+		expect(await readPrivateEventForEdit(host, RKEY)).toMatchObject({ name: 'Supper' });
+		expect(projected.event).not.toHaveBeenCalled();
+	});
+
+	it('reads back each write of the caller’s own, after it went through', async () => {
+		theSpaceHolds({});
+		const guest = caller(GUEST, GUEST_SCOPE);
+		const lastSent: string[] = [];
+		projected.syncOwnWrite.mockImplementation(async () => {
+			lastSent.push(guest.nsids().at(-1)!);
+		});
+		await putPrivateRsvp(guest, EVENT, { status: 'going', cid: `cid-of-${HOST}` });
+		await deletePrivateRsvp(guest, EVENT);
+		expect(lastSent).toEqual(['com.atproto.space.putRecord', 'com.atproto.space.deleteRecord']);
+		expect(projected.syncOwnWrite).toHaveBeenCalledWith(guest, SPACE);
+	});
+
+	it('after a host’s change, refreshes the guest list, ends a removed guest’s grant and forgets a cancelled event', async () => {
+		actorToDid.mockResolvedValue(GUEST);
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		await addGuest(host, { rkey: RKEY, handleOrDid: 'guest.example.com' });
+		await removeGuest(host, { rkey: RKEY, did: GUEST });
+		expect(projected.refreshMembers).toHaveBeenCalledTimes(2);
+		expect(projected.revokeGuest).toHaveBeenCalledWith(SPACE, GUEST);
+		await cancelPrivateEvent(host, RKEY);
+		expect(projected.forgetSpace).toHaveBeenCalledWith(SPACE);
+	});
+
+	it('checks an answer, and keeps what an edit leaves out, against the PDS, not its copy', async () => {
+		// Its copy is behind: the PDS has a newer version, with a poster.
+		projected.event.mockResolvedValue({ ...RECORD, cid: 'cid-older', did: HOST, rkey: RKEY });
+		const poster = { url: 'https://images.example.com/poster.jpg' };
+		const stored = { ...RECORD, poster };
+		theSpaceHolds({}, stored);
+		const guest = caller(GUEST, GUEST_SCOPE);
+		await expect(
+			putPrivateRsvp(guest, EVENT, { status: 'going', cid: 'cid-older' })
+		).rejects.toMatchObject({ reason: 'changed' });
+		await putPrivateRsvp(guest, EVENT, { status: 'going', cid: `cid-of-${HOST}` });
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		await savePrivateEvent(host, { rkey: RKEY, record: RECORD });
+		const saved = host.sent.find((s) => s.pathname.endsWith('.putRecord'))?.body?.record;
+		expect(saved).toMatchObject({ poster });
+		expect(projected.event).not.toHaveBeenCalled();
+	});
+
+	it('brings its copy of the host’s repo up to date when an answer is refused as changed', async () => {
+		theSpaceHolds({});
+		const guest = caller(GUEST, GUEST_SCOPE);
+		const older = { status: 'going' as const, cid: 'cid-older' };
+		await expect(putPrivateRsvp(guest, EVENT, older)).rejects.toMatchObject({ reason: 'changed' });
+		expect(projected.syncInBackground).toHaveBeenCalledWith(guest, SPACE, HOST);
+		projected.on = false;
+		await expect(putPrivateRsvp(guest, EVENT, older)).rejects.toMatchObject({ reason: 'changed' });
+		expect(projected.syncInBackground).toHaveBeenCalledTimes(1);
+	});
+
+	it('lists the events it knows them in with their groups’ events, by start', async () => {
+		const at = (name: string, startsAt: string, rkey: string) => ({
+			address: singleEvent(HOST, rkey),
+			event: { ...RECORD, name, startsAt, did: HOST, rkey }
+		});
+		projected.events.mockResolvedValueOnce({
+			found: [
+				at('Later', '2026-12-01T00:00:00.000Z', 'b'),
+				at('Sooner', '2026-11-01T00:00:00.000Z', 'a')
+			],
+			incomplete: false
+		});
+		const group = { name: 'A group' };
+		groupEvents.mockResolvedValueOnce({
+			events: [
+				{
+					event: { ...RECORD, name: 'Group', startsAt: '2026-11-15T00:00:00.000Z' },
+					href: '/groups/group.example.com/events/a',
+					group
+				}
+			],
+			cutOff: false
+		});
+		const guest = caller(GUEST, GUEST_SCOPE);
+		const { events, incomplete } = await myPrivateEvents(guest, { groups: true });
+		expect(events.map((e) => e.event.name)).toEqual(['Sooner', 'Group', 'Later']);
+		expect(events[0].href).toMatch(/\/private\/a$/);
+		expect(events[1].group).toEqual(group);
+		expect(incomplete).toBe(false);
+		expect(guest.nsids()).toEqual(['com.atproto.space.listSpaces']);
+	});
+
+	it.each([
+		['its own', { incomplete: true }, { cutOff: false }],
+		['a group’s', { incomplete: false }, { cutOff: true }]
+	])('says the list may be incomplete when %s is', async (_, own, groups) => {
+		projected.events.mockResolvedValueOnce({ found: [], ...own });
+		groupEvents.mockResolvedValueOnce({ events: [], ...groups });
+		const { incomplete } = await myPrivateEvents(caller(GUEST, GUEST_SCOPE), { groups: true });
+		expect(incomplete).toBe(true);
+	});
+
+	it('keeps a write that went through when the projection fails after it', async () => {
+		projected.syncOwnWrite.mockRejectedValueOnce(new Error('projection down'));
+		theSpaceHolds({});
+		const guest = caller(GUEST, GUEST_SCOPE);
+		await expect(
+			putPrivateRsvp(guest, EVENT, { status: 'going', cid: `cid-of-${HOST}` })
+		).resolves.toBeUndefined();
+		expect(guest.nsids()).toContain('com.atproto.space.putRecord');
+	});
+});
+
+describe('with the projection off', () => {
+	it('writes without touching it', async () => {
+		projected.syncOwnWrite.mockClear();
+		theSpaceHolds({});
+		await putPrivateRsvp(caller(GUEST, GUEST_SCOPE), EVENT, {
+			status: 'going',
+			cid: `cid-of-${HOST}`
+		});
+		expect(projected.syncOwnWrite).not.toHaveBeenCalled();
 	});
 });
