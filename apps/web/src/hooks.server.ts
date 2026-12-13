@@ -5,6 +5,8 @@ import type { Handle } from '@sveltejs/kit/hooks';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import { LOGOUT_PATH } from '#lib/atproto/settings.js';
 import { clearedPendingCookie } from '#lib/private-events/server/pending-cookie.js';
+import { signedInDid } from '#lib/atproto/server/session-cookie.js';
+import { forgetPersonTokens } from '#lib/groups/server/groups.js';
 
 import { restoreDevTunnelOrigin } from '#lib/atproto/server/origin.js';
 import { gateGroupRoutes } from '#lib/groups/reroute.js';
@@ -40,11 +42,14 @@ export const handle: Handle = async (input) => {
  * TODO: per-browser sessions and a "sign out everywhere" action (planning/sign-out-keeps-host-session.md).
  *
  * A pending invitation belongs to whoever opened the link in this browser, so it goes too: the
- * next person at this browser does not come by it.
+ * next person at this browser does not come by it. The group host calls' tokens kept for them
+ * in this isolate go as well (@atmo-dev/groups keeps each up to 5 minutes).
  */
-function signOut(event: RequestEvent): Response {
+async function signOut(event: RequestEvent): Promise<Response> {
 	// The library's check: a sign-out only from this site's own pages.
 	if (crossOrigin(event)) return Response.json({ error: 'cross_origin_request' }, { status: 403 });
+	const did = await signedInDid(event.cookies, env.COOKIE_SECRET);
+	if (did) forgetPersonTokens(did);
 	const headers = new Headers();
 	// The library's sign-in cookies, cleared as it clears them. The framework adds no cookies to
 	// a response returned from here, so they are written out.

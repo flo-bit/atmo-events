@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { memoryKV } from './__fixtures__/kv';
+import { MEMBERS_ONLY_SCOPES } from '../scopes';
 
 const mocks = vi.hoisted(() => ({
 	/** Who is signed in on the request. */
@@ -13,8 +14,7 @@ const mocks = vi.hoisted(() => ({
 		list: vi.fn(),
 		revoke: vi.fn()
 	},
-	forgetHeldAtGroupHost: vi.fn(),
-	clearRoleDropNote: vi.fn()
+	forgetHeldAtGroupHost: vi.fn()
 }));
 
 vi.mock('$app/server', () => ({
@@ -26,7 +26,6 @@ vi.mock('#lib/atproto/server/oauth.js', () => ({
 	getAuth: () => ({ delegated: mocks.delegated })
 }));
 vi.mock('./group', () => ({ forgetHeldAtGroupHost: mocks.forgetHeldAtGroupHost }));
-vi.mock('./role-note', () => ({ clearRoleDropNote: mocks.clearRoleDropNote }));
 
 import {
 	finishGroupLink,
@@ -43,12 +42,29 @@ const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
 const GROUP = 'did:plc:group';
 const params = (state = 's1') => new URLSearchParams({ state, code: 'c' });
+/** What a host grants a link that may post the group's public events. */
+const POSTS = [
+	'atproto',
+	'repo:community.lexicon.calendar.event?action=create&action=update&action=delete'
+];
+/** What it grants a link that may only turn the group's members-only events on. */
+const TURNS_ON = [
+	'atproto',
+	MEMBERS_ONLY_SCOPES[0].replace('authority=self', `authority=${GROUP}`)
+];
+/** Alice's approval of a link, back from the host: by default one that may post. */
+const approved = (more: { scope?: string[]; state?: object } = {}) =>
+	mocks.delegated.finish.mockResolvedValue({
+		ok: true,
+		owner: ALICE,
+		account: GROUP,
+		scope: POSTS,
+		...more
+	});
 
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.signedIn.did = ALICE;
-	mocks.forgetHeldAtGroupHost.mockResolvedValue(undefined);
-	mocks.clearRoleDropNote.mockResolvedValue(undefined);
 	mocks.delegated.has.mockResolvedValue(false);
 	Object.assign(env, {
 		OAUTH_PUBLIC_URL: 'https://atmo.example',
@@ -109,13 +125,7 @@ describe('startGroupLink', () => {
 
 describe('finishGroupLink', () => {
 	it('links the group, and says where the link was started to go', async () => {
-		mocks.delegated.finish.mockResolvedValue({
-			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: [],
-			state: { then: 'post' }
-		});
+		approved({ state: { then: 'post' } });
 		const query = params();
 		expect(await finishGroupLink(query)).toEqual({
 			ok: true,
@@ -125,34 +135,29 @@ describe('finishGroupLink', () => {
 		});
 		expect(mocks.delegated.finish).toHaveBeenCalledExactlyOnceWith(query);
 
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
+		approved();
 		expect(await finishGroupLink(params())).toEqual({ ok: true, groupDid: GROUP, canPost: true });
 	});
 
-	it('takes no destination it does not know from the stored state', async () => {
-		mocks.delegated.finish.mockResolvedValue({
+	it('says one that may only turn members-only events on cannot post yet', async () => {
+		approved({ scope: TURNS_ON, state: { then: 'post' } });
+		expect(await finishGroupLink(params())).toEqual({
 			ok: true,
-			owner: ALICE,
-			account: GROUP,
-			scope: [],
-			state: { then: 'https://evil.example' }
+			groupDid: GROUP,
+			then: 'post',
+			canPost: false
 		});
+	});
+
+	it('takes no destination it does not know from the stored state', async () => {
+		approved({ state: { then: 'https://evil.example' } });
 		expect(await finishGroupLink(params())).not.toHaveProperty('then');
 	});
 
-	it('clears the note of an earlier drop for the role, for that person and group only, and forgets the list of groups at the host', async () => {
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
+	it('forgets the list of groups at the host, so a group just made there shows', async () => {
+		approved();
 		await finishGroupLink(params());
-		expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		expect(mocks.forgetHeldAtGroupHost).toHaveBeenCalledTimes(1);
-	});
-
-	it('still links the group when neither can be done', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		mocks.clearRoleDropNote.mockRejectedValue(new Error('KV unavailable'));
-		mocks.forgetHeldAtGroupHost.mockRejectedValue(new Error('KV unavailable'));
-		mocks.delegated.finish.mockResolvedValue({ ok: true, owner: ALICE, account: GROUP, scope: [] });
-		expect(await finishGroupLink(params())).toMatchObject({ ok: true, canPost: true });
 	});
 
 	it.each([
@@ -165,7 +170,7 @@ describe('finishGroupLink', () => {
 		const result = await finishGroupLink(params());
 		expect(result).toMatchObject({ ok: false, groupDid: GROUP, cause });
 		expect(result).not.toHaveProperty('then');
-		expect(mocks.clearRoleDropNote).not.toHaveBeenCalled();
+		expect(mocks.forgetHeldAtGroupHost).not.toHaveBeenCalled();
 	});
 
 	it('names no group for a state that named none', async () => {
@@ -208,7 +213,7 @@ describe('finishGroupLink', () => {
 		});
 	});
 
-	it('reports an approval the host says another member made as another account, and clears no note', async () => {
+	it('reports an approval the host says another member made as another account', async () => {
 		mocks.delegated.finish.mockResolvedValue({
 			ok: false,
 			reason: 'rejected',
@@ -223,7 +228,6 @@ describe('finishGroupLink', () => {
 			then: 'post',
 			cause: 'other-account'
 		});
-		expect(mocks.clearRoleDropNote).not.toHaveBeenCalled();
 		expect(mocks.delegated.has).not.toHaveBeenCalled();
 	});
 
@@ -256,7 +260,7 @@ describe('finishGroupLink', () => {
 			});
 		});
 
-		it('is no failure: it says the person has no link, with the note of an earlier drop cleared', async () => {
+		it('is no failure: it says the person has no link', async () => {
 			expect(await finishGroupLink(params())).toEqual({
 				ok: true,
 				groupDid: GROUP,
@@ -264,7 +268,6 @@ describe('finishGroupLink', () => {
 				canPost: false,
 				dropped: true
 			});
-			expect(mocks.clearRoleDropNote).toHaveBeenCalledExactlyOnceWith(GROUP, ALICE);
 		});
 
 		it('says the link they already had is kept', async () => {
@@ -364,19 +367,21 @@ describe("a person's links", () => {
 });
 
 describe('groupHandle', () => {
-	it('sends as the group, and logs each write by its method, never the token', async () => {
+	it('sends as the group, and logs each write by its method, never the token nor a DID', async () => {
 		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 		const session = {
 			did: GROUP,
 			handle: vi.fn(async () => new Response('{}', { status: 200 }))
 		};
-		const handle = groupHandle(session as never, ALICE);
+		const handle = groupHandle(session as never);
 		await handle('/xrpc/com.atproto.repo.getRecord?repo=x', { method: 'GET' });
 		expect(info).not.toHaveBeenCalled();
 		await handle('/xrpc/com.atproto.repo.createRecord', { method: 'POST', body: '{}' });
-		expect(info).toHaveBeenCalledExactlyOnceWith(
-			`[groups] ${GROUP} com.atproto.repo.createRecord for ${ALICE}: 200`
-		);
+		expect(info).toHaveBeenCalledOnce();
+		const [line] = info.mock.calls[0] as [string];
+		expect(line).toContain('com.atproto.repo.createRecord 200');
+		expect(line).not.toContain(GROUP);
+		expect(line).not.toContain(ALICE);
 	});
 	it('does not follow a redirect, and gives each request a time limit', async () => {
 		const session = {
@@ -385,7 +390,7 @@ describe('groupHandle', () => {
 				async () => new Response(null, { status: 302 })
 			)
 		};
-		const handle = groupHandle(session as never, ALICE);
+		const handle = groupHandle(session as never);
 		const res = await handle('/xrpc/org.atgrp.getGroup', { method: 'GET' });
 		expect(res.status).toBe(302);
 		const init = session.handle.mock.calls[0][1];

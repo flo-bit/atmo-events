@@ -5,15 +5,8 @@
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import { ATMOSPHERE_GROUPS_URL } from '#lib/groups/ids.js';
 	import { tick } from 'svelte';
-	import { roleDropShown } from '#lib/groups/group.remote.js';
 
 	let { data } = $props();
-
-	// The notice that a link was dropped for the person's role is on screen, so the group's note of
-	// it is cleared: its page then says it no more.
-	$effect(() => {
-		if (data.roleDropped) roleDropShown({ groupDid: data.roleDropped }).catch(() => {});
-	});
 
 	// Paths are resolved; the query strings are appended to them.
 	const listUrl = (query: Record<string, string>) =>
@@ -150,16 +143,12 @@
 						</li>
 					{/each}
 				</ul>
-			{:else if data.yourGroups && !data.yourGroupsNotShown}
+			{:else if data.yourGroups}
 				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
 					atmo doesn't know of any group you're in yet.
 				</p>
 			{/if}
-			{#if data.yourGroupsNotShown}
-				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
-					{count(data.yourGroupsNotShown, "more group isn't shown", "more groups aren't shown")}.
-				</p>
-			{:else if data.yourGroupsUnavailable}
+			{#if data.yourGroupsUnavailable}
 				<p class="text-base-600 dark:text-base-400 mt-2 text-sm">
 					Your groups could not be loaded. Try again shortly.
 				</p>

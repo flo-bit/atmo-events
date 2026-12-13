@@ -6,7 +6,7 @@ import '../../../../app.css';
 
 const mocks = vi.hoisted(() => ({
 	unlinkGroupSession: vi.fn(),
-	roleDropShown: vi.fn()
+	turnOnMembersOnlyEvents: vi.fn()
 }));
 const member = vi.hoisted(() => ({
 	joinGroup: vi.fn(),
@@ -25,7 +25,9 @@ vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: lo
 vi.mock('#lib/contrail/events.remote.js', () => ({ loadMoreEvents: vi.fn() }));
 
 import { navigations } from '../../../../lib/meet/test-app';
+import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import GroupPage from './+page.svelte';
+import { JOIN_SCOPES } from '#lib/groups/scopes.js';
 
 const GROUP = 'did:plc:group';
 
@@ -78,7 +80,7 @@ function linkedPage(
 				can
 			},
 			relink: false,
-			moved: false,
+			cannotPost: false,
 			hasLink: true
 		},
 		...events(upcoming),
@@ -96,7 +98,6 @@ async function openManage() {
 }
 const shown = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
 
-beforeEach(() => mocks.roleDropShown.mockResolvedValue({ ok: true }));
 afterEach(() => vi.resetAllMocks());
 
 describe("what a link's granted scope offers", () => {
@@ -116,61 +117,41 @@ describe("what a link's granted scope offers", () => {
 	});
 });
 
-describe('a link whose group host could not be reached', () => {
-	it('shows the page as a visitor sees it, says why, and still unlinks', async () => {
-		const data = linkedPage({ public: true, listed: true });
-		render(GroupPage, {
-			data: { ...data, group: { ...data.group, linked: null, unreachable: true } } as never
-		});
-		await expect.poll(shown).toContain("The group host couldn't be reached just now");
-		expect(page.getByRole('button', { name: 'Link it' }).elements()).toHaveLength(0);
-		expect(manageButton().elements()).toHaveLength(0);
-		expect(
-			page.getByRole('button', { name: 'Stop posting for this group' }).elements()
-		).toHaveLength(1);
-		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
-	});
-});
-
-describe('a link kept while the group host will not show the group', () => {
-	it('offers only to stop posting, not to approve posting again', async () => {
+describe('a link that could not be read just now', () => {
+	it('shows the page as a visitor sees it, and offers only to stop posting', async () => {
 		// A member, who would otherwise be offered posting at the foot.
 		const data = personPage({ joinPolicy: 'open' }, true);
 		render(GroupPage, {
-			data: { ...data, group: { ...data.group, hasLink: true, hidden: true } } as never
+			data: { ...data, group: { ...data.group, hasLink: true } } as never
 		});
 		await expect
 			.element(page.getByRole('button', { name: 'Stop posting for this group' }))
 			.toBeVisible();
+		expect(manageButton().elements()).toHaveLength(0);
+		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
 		expect(page.getByRole('button', { name: 'Approve posting' }).elements()).toHaveLength(0);
 		expect(page.getByRole('button', { name: 'Approve again' }).elements()).toHaveLength(0);
-		expect(shown()).not.toContain('Do you post events for this group?');
 		expect(shown()).not.toContain('Why you approve this');
 	});
 });
 
-describe('a link dropped earlier for the role', () => {
-	it('says once that their link was dropped for their role, then tells the server it was shown', async () => {
-		// Whether they are a member is unknown: that takes their own "Allow joining groups".
-		const data = personPage(null, null, 'ask');
-		const notice =
-			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here.";
+describe('a link that cannot post', () => {
+	it('says why and who can change it, and offers only to stop posting', async () => {
+		const data = personPage({ joinPolicy: 'open' }, true);
 		render(GroupPage, {
-			data: {
-				...data,
-				notice,
-				noPosting: true,
-				group: { ...data.group, roleRefused: true }
-			} as never
+			data: { ...data, group: { ...data.group, hasLink: true, cannotPost: true } } as never
 		});
-		await expect.element(page.getByRole('status').filter({ hasText: notice })).toBeVisible();
-		// Told their role doesn't include posting, they are offered it afresh, at the foot.
-		const offer = page.getByRole('button', { name: 'Approve posting' });
-		await expect.element(offer).toBeVisible();
+		await expect
+			.poll(shown)
+			.toContain(
+				"Your role in this group doesn't let you post its events. An admin can change that at host.example."
+			);
+		expect(page.getByRole('button', { name: 'Approve posting' }).elements()).toHaveLength(0);
+		expect(
+			page.getByRole('button', { name: 'Stop posting for this group' }).elements()
+		).toHaveLength(1);
 		const header = page.getByRole('region', { name: 'Group', exact: true }).element();
-		expect(header.contains(offer.element())).toBe(false);
-		await expect.poll(() => mocks.roleDropShown.mock.calls).toEqual([[{ groupDid: GROUP }]]);
-		expect(page.getByRole('status').elements()).toHaveLength(1);
+		expect(header.textContent).not.toContain("doesn't let you post");
 	});
 });
 
@@ -215,7 +196,7 @@ describe('unlinking', () => {
 	it('asks first for a link that can only be unlinked, too', async () => {
 		const data = linkedPage({ public: true, listed: true });
 		render(GroupPage, {
-			data: { ...data, group: { ...data.group, linked: null, unreachable: true } } as never
+			data: { ...data, group: { ...data.group, linked: null } } as never
 		});
 		await page.getByRole('button', { name: 'Stop posting for this group' }).click();
 		await expect.element(asking()).toBeVisible();
@@ -243,7 +224,7 @@ function personPage(
 			canAct: true,
 			linked: null,
 			relink: false,
-			moved: false,
+			cannotPost: false,
 			hasLink: false,
 			personal: personal && {
 				profile: { name: 'Knitters', description: null },
@@ -299,26 +280,6 @@ describe('posting for the group, offered to its members', () => {
 		expect(manageButton().elements()).toHaveLength(0);
 		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
 		await expect.element(offer()).toBeVisible();
-	});
-
-	it('offers posting afresh, and nothing to unlink, to someone whose link was dropped for their role', async () => {
-		// Whether they are a member is unknown: that takes their own "Allow joining groups".
-		const data = personPage(null, null, 'ask');
-		const notice =
-			"Your role in this group doesn't include posting events. An admin can change that at the group host; then try again here.";
-		render(GroupPage, {
-			data: {
-				...data,
-				notice,
-				noPosting: true,
-				group: { ...data.group, hasLink: false, roleRefused: true }
-			} as never
-		});
-		await expect.element(page.getByRole('status').filter({ hasText: notice })).toBeVisible();
-		await expect.element(offer()).toBeVisible();
-		expect(shown()).toContain('Do you post events for this group?');
-		expect(shown()).not.toContain('You can no longer post as');
-		expect(page.getByRole('button', { name: /stop posting/i }).elements()).toHaveLength(0);
 	});
 
 	const offersNothing = () => {
@@ -390,31 +351,6 @@ describe('posting for the group, offered to its members', () => {
 		await expect.element(page.getByRole('button', { name: 'Approve again' })).toBeVisible();
 		expect(page.getByRole('button', { name: /join/i }).elements()).toHaveLength(0);
 	});
-
-	it('says a group moved to another host, and offers to approve again there', async () => {
-		const data = personPage({ joinPolicy: 'open' }, true);
-		const group = {
-			...data.group,
-			hostSite: { url: 'https://new-host.example/', name: 'new-host.example' },
-			hasLink: true,
-			moved: true
-		};
-		render(GroupPage, { data: { ...data, group } as never });
-		await expect
-			.poll(shown)
-			.toContain('This group has moved to new-host.example, so posting for it stopped working.');
-		const again = page.getByRole('button', { name: 'Approve again at new-host.example' });
-		const form = again.element().closest('form');
-		expect(form?.getAttribute('action')).toBe('/oauth/group/link');
-		const sent = new FormData(form as HTMLFormElement);
-		expect(sent.get('group')).toBe(GROUP);
-		expect(sent.get('then')).toBe('post');
-		expect(offer().elements()).toHaveLength(0);
-		expect(shown()).not.toContain('Why you approve this');
-		expect(
-			page.getByRole('button', { name: 'Stop posting for this group' }).elements()
-		).toHaveLength(1);
-	});
 });
 
 describe("a person's own membership", () => {
@@ -477,29 +413,6 @@ describe("a person's own membership", () => {
 		expect(shown()).not.toContain("You're a member.");
 	});
 
-	it("says they're a member, and only once when the admins let them in", async () => {
-		const data = personPage({ joinPolicy: 'approval' }, true);
-		const { rerender } = await render(GroupPage, { data: data as never });
-		await expect
-			.element(page.getByRole('region', { name: 'Membership' }))
-			.toHaveTextContent("You're a member.");
-		await rerender({ data: { ...data, group: { ...data.group, admitted: true } } as never });
-		await expect.poll(shown).toContain("The group's admins let you in, so you're a member now.");
-		expect(shown()).not.toContain("You're a member.");
-	});
-
-	it('says a request made here was let in, on the load that found them a member', async () => {
-		const data = personPage({ joinPolicy: 'approval' }, true);
-		const { rerender } = await render(GroupPage, {
-			data: { ...data, group: { ...data.group, admitted: true } } as never
-		});
-		await expect
-			.element(page.getByRole('region', { name: 'Membership' }))
-			.toHaveTextContent("The group's admins let you in, so you're a member now.");
-		await rerender({ data: { ...data, group: { ...data.group, admitted: false } } as never });
-		await expect.poll(shown).not.toContain('let you in');
-	});
-
 	it('asks to join with a message, says the request waits, and cancels it', async () => {
 		member.joinGroup.mockResolvedValue({ outcome: 'pending' });
 		member.cancelJoin.mockResolvedValue({ ok: true, outcome: 'cancelled' });
@@ -524,27 +437,13 @@ describe("a person's own membership", () => {
 		await expect.poll(shown).toContain("The group's admins had already let you in");
 	});
 
-	it('shows a request made here as waiting after a reload, with no second ask', async () => {
+	it('shows a request waiting at the host after a reload, with no second ask', async () => {
 		const data = personPage({ joinPolicy: 'approval' }, false);
 		render(GroupPage, { data: { ...data, group: { ...data.group, requested: true } } as never });
 		await expect
 			.element(page.getByText("Request sent. The group's admins will decide."))
 			.toBeVisible();
 		expect(page.getByRole('button', { name: 'Ask to join' }).elements()).toHaveLength(0);
-	});
-
-	it('says a request made here is no longer waiting, and offers Ask to join again', async () => {
-		const data = personPage({ joinPolicy: 'approval' }, false);
-		render(GroupPage, {
-			data: { ...data, group: { ...data.group, requested: false, requestGone: true } } as never
-		});
-		await expect
-			.poll(shown)
-			.toContain(
-				"Your request to join is no longer waiting: the group's admins turned it down, or it was withdrawn elsewhere."
-			);
-		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
-		expect(shown()).not.toContain('Request sent.');
 	});
 
 	it("offers no join, and says why, when it couldn't tell whether they are a member", async () => {
@@ -715,7 +614,9 @@ describe("a person's own membership", () => {
 				'include:org.atgrp.authParticipate',
 				'rpc:org.atgrp.internal.getActorGroups?aud=*',
 				'rpc:org.atgrp.internal.getJoinRequest?aud=*',
-				'space:org.atgrp.members?authority=*&action=read_self'
+				'space:org.atgrp.members?authority=*&action=read_self',
+				GUEST_SCOPE,
+				'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
 			]);
 	});
 
@@ -819,6 +720,36 @@ describe('Join and Ask to join, offered to everyone', () => {
 	});
 
 	it.each([
+		['Join', 'open'],
+		['Ask to join', 'approval']
+	])(
+		'sends a sign-in granted before some of what joining asks for to their server once, for all of it, from %s',
+		async (button, policy) => {
+			const data = personPage({ joinPolicy: policy }, false);
+			render(GroupPage, { data: { ...data, joinAsks: true } as never });
+			await page.getByRole('button', { name: button, exact: true }).click();
+			await expect.poll(() => oauth.requestPermissions).toHaveBeenCalledOnce();
+			expect(oauth.requestPermissions.mock.calls[0]?.[0]).toEqual([...JOIN_SCOPES]);
+			expect(kept()).toMatchObject({ group: GROUP, policy });
+			expect(member.joinGroup).not.toHaveBeenCalled();
+		}
+	);
+
+	it('joins once back with the group permissions, though their server granted none of the rest', async () => {
+		member.joinGroup.mockResolvedValue({ outcome: 'joined' });
+		sessionStorage.setItem(
+			KEY,
+			JSON.stringify({ group: GROUP, policy: 'open', message: '', at: Date.now() })
+		);
+		const data = personPage({ joinPolicy: 'open' }, false);
+		render(GroupPage, { data: { ...data, joinAsks: true } as never });
+		await expect.poll(() => member.joinGroup).toHaveBeenCalledWith({ groupDid: GROUP });
+		expect(member.joinGroup).toHaveBeenCalledOnce();
+		expect(oauth.requestPermissions).not.toHaveBeenCalled();
+		expect(kept()).toBeNull();
+	});
+
+	it.each([
 		['the group now takes members otherwise', { policy: 'open', at: 0 }],
 		['the plain join, for a group whose admins decide', { policy: null, at: 0 }],
 		['a press from long ago', { policy: 'approval', at: -60 * 60 * 1000 }]
@@ -830,6 +761,177 @@ describe('Join and Ask to join, offered to everyone', () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'approval' }, false) as never });
 		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
 		expect(member.joinGroup).not.toHaveBeenCalled();
+	});
+});
+
+describe('members-only events', () => {
+	/** Each form submit that reached the window, and whether the page let it go; none leaves the
+	 *  test's page. */
+	let sent: boolean[] = [];
+	const keep = (e: Event) => {
+		sent.push(!e.defaultPrevented);
+		e.preventDefault();
+	};
+	/** A form sent by the page's own code, which a test page can't follow either. */
+	let submit: ReturnType<typeof vi.spyOn<HTMLFormElement, 'submit'>>;
+	beforeEach(() => {
+		sent = [];
+		window.addEventListener('submit', keep);
+		submit = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {});
+	});
+	afterEach(() => {
+		window.removeEventListener('submit', keep);
+		vi.restoreAllMocks();
+	});
+
+	const ADMIN = { post: true, turnOnMembersOnly: true, membersOnly: false };
+	const POSTING = { ...ADMIN, membersOnly: true };
+	const SUPPER = {
+		name: 'Supper',
+		rkey: '3ksupper',
+		did: GROUP,
+		startsAt: '2030-01-01T18:00:00Z',
+		createdAt: '2029-01-01T00:00:00Z',
+		uri: `at:space/${GROUP}/community.lexicon.calendar.collection/self/${GROUP}/community.lexicon.calendar.event/3ksupper`
+	};
+	const withCalendar = (
+		can: typeof ADMIN,
+		calendar: string,
+		membersOnly: object | null = null,
+		upcoming: (typeof EVENT)[] = []
+	) => ({ ...linkedPage({ public: true, listed: true }, can, upcoming), calendar, membersOnly });
+	const listing = (privacy: string, events: object[] = [SUPPER]) => ({
+		unread: false,
+		stoppedAt: null,
+		privacy,
+		events
+	});
+	const setup = () => page.getByTestId('members-only-setup');
+	const turnOn = () => page.getByRole('button', { name: 'Turn on members-only events' });
+	const approve = () => page.getByRole('button', { name: 'Approve at the group host' });
+
+	/** The setup's form, which goes on to the group host to approve the link. */
+	const approvalForm = (button: string) => {
+		const form = page.getByRole('button', { name: button }).element().closest('form');
+		expect(form?.getAttribute('action')).toBe('/oauth/group/link');
+		expect(form?.querySelector('input[name="group"]')?.getAttribute('value')).toBe(GROUP);
+		return form;
+	};
+
+	it('are turned on with one button in Posting tools, which goes straight on to the group host', async () => {
+		mocks.turnOnMembersOnlyEvents.mockResolvedValue({ ok: true });
+		render(GroupPage, { data: withCalendar(ADMIN, 'missing') as never });
+		// The page points at Posting tools, where the setup is.
+		await expect.poll(shown).toMatch(/Turn them on in Posting tools/);
+		expect(setup().elements()).toHaveLength(0);
+		await openManage();
+		await expect.element(setup()).toBeVisible();
+		const form = approvalForm('Turn on members-only events');
+		await turnOn().click();
+		await expect.poll(() => submit.mock.instances[0]).toBe(form);
+		expect(mocks.turnOnMembersOnlyEvents).toHaveBeenCalledWith({ groupDid: GROUP });
+		expect(submit).toHaveBeenCalledTimes(1);
+		// Held by the page until the calendar was made.
+		expect(sent).toEqual([false]);
+	});
+
+	it('go nowhere when the calendar could not be made, and say why', async () => {
+		const message = "The group host didn't take the group's calendar. Nothing was turned on.";
+		mocks.turnOnMembersOnlyEvents.mockImplementation(async () => error(409, message));
+		render(GroupPage, { data: withCalendar(ADMIN, 'missing') as never });
+		await openManage();
+		await turnOn().click();
+		await expect.element(manage().getByRole('alert')).toHaveTextContent(message);
+		expect(submit).not.toHaveBeenCalled();
+	});
+
+	it('made but not approved, offer to finish at the group host, not to turn them on again', async () => {
+		render(GroupPage, { data: withCalendar(ADMIN, 'ready') as never });
+		await openManage();
+		await expect.element(approve()).toBeVisible();
+		approvalForm('Approve at the group host');
+		// A plain submit, which the page lets go: the calendar is there, so nothing makes another.
+		await approve().click();
+		await expect.poll(() => sent).toEqual([true]);
+		expect(mocks.turnOnMembersOnlyEvents).not.toHaveBeenCalled();
+		expect(submit).not.toHaveBeenCalled();
+		expect(turnOn().elements()).toHaveLength(0);
+	});
+
+	it.each([
+		['no-role', /Your role in this group doesn.t let you post to its calendar/],
+		['unusable', /wasn.t set up for atmo to post members-only events to/]
+	])(
+		'offer nothing to approve when atmo will not post there (%s), and say why',
+		async (calendar, words) => {
+			render(GroupPage, { data: withCalendar(ADMIN, calendar) as never });
+			await openManage();
+			await expect.element(page.getByText(words)).toBeVisible();
+			expect(approve().elements()).toHaveLength(0);
+			expect(setup().elements()).toHaveLength(0);
+		}
+	);
+
+	it('say where the list stopped, when it stopped at its limit', async () => {
+		const stopped = { ...listing('private', []), stoppedAt: 500 };
+		render(GroupPage, { data: withCalendar(POSTING, 'ready', stopped) as never });
+		await expect.element(page.getByText(/stopped reading .* at 500 events/)).toBeVisible();
+	});
+
+	it('are listed among the public events, by date, marked members only, each to its own page and Edit', async () => {
+		const early = {
+			...EVENT,
+			rkey: 'e0',
+			uri: EVENT.uri.replace('e1', 'e0'),
+			startsAt: '2029-06-01T18:00:00Z',
+			name: 'Early ride'
+		};
+		render(GroupPage, {
+			data: withCalendar(POSTING, 'ready', listing('private'), [early, EVENT]) as never
+		});
+		const listed = page.getByTestId('members-only-event');
+		await expect.element(listed).toBeVisible();
+		// In the one list of upcoming events, not a list of its own.
+		const upcoming = page.getByRole('region', { name: 'Upcoming Events' });
+		expect(upcoming.element().contains(listed.element())).toBe(true);
+		const cards = [
+			...document.querySelectorAll('[data-testid="event"], [data-testid="members-only-event"]')
+		];
+		expect(
+			cards.map((card) => [
+				card.textContent?.match(/Early ride|Supper|Night ride/)?.[0],
+				card.textContent?.includes('Members only')
+			])
+		).toEqual([
+			['Early ride', false],
+			['Supper', true],
+			['Night ride', false]
+		]);
+		const hrefs = (links: Element[]) =>
+			links.map((a) => decodeURIComponent(a.getAttribute('href') ?? ''));
+		expect(hrefs([...listed.element().querySelectorAll('a')])).toContain(
+			`/groups/${GROUP}/events/3ksupper`
+		);
+		expect(hrefs(page.getByRole('link', { name: 'Edit' }).elements())).toEqual([
+			`/groups/${GROUP}/events/e0/edit`,
+			`/groups/${GROUP}/events/3ksupper/edit`,
+			`/groups/${GROUP}/events/e1/edit`
+		]);
+		// On: nothing left to set up.
+		expect(shown()).not.toMatch(/Turn them on in Posting tools/);
+		await openManage();
+		expect(setup().elements()).toHaveLength(0);
+	});
+
+	it.each([
+		['public', /can now be read by more than its members/],
+		['unknown', /couldn.t be checked/]
+	])('are listed unmarked when their calendar is %s now, and say why', async (privacy, words) => {
+		render(GroupPage, { data: withCalendar(POSTING, 'ready', listing(privacy)) as never });
+		const listed = page.getByTestId('members-only-event');
+		await expect.element(listed).toBeVisible();
+		expect(listed.element().textContent).not.toContain('Members only');
+		await expect.element(page.getByText(words)).toBeVisible();
 	});
 });
 

@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { env, waitUntil } from 'cloudflare:workers';
+import { env } from 'cloudflare:workers';
 import * as CID from '@atcute/cid';
 import { metaOf } from '@atmo-dev/groups';
 import { spaceRecordUri } from '@atmo-dev/groups/ids';
 import { fakeKemHost } from '#lib/spaces/server/__fixtures__/space-mac-host.js';
-import { memoryKV, type MemoryKV } from './__fixtures__/kv';
 import { isAuthRefused, isRoleRefused, isSpaceRefused, XrpcError, type XrpcHandle } from './xrpc';
 
 const mocks = vi.hoisted(() => ({
@@ -611,7 +610,6 @@ describe('cached group profiles', () => {
 });
 
 describe("the accounts this site's group host holds", () => {
-	let kv: MemoryKV;
 	const listRepos = () =>
 		mocks.networkFetch.mock.calls.filter(([input]) => String(input).includes('listRepos'));
 
@@ -628,53 +626,50 @@ describe("the accounts this site's group host holds", () => {
 		});
 	}
 
-	beforeEach(async () => {
+	beforeEach(() => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		kv = memoryKV();
-		Object.assign(env, { OAUTH_STATES: kv });
-		await forgetHeldAtGroupHost();
+		forgetHeldAtGroupHost();
 		hostHolds([[GROUP, true]]);
 	});
 
-	it("are read from every page of the host's listRepos, but inactive ones, and cached", async () => {
-		hostHolds(
-			[
-				[GROUP, true],
-				['did:plc:gone', false]
-			],
-			[['did:plc:second', true]]
-		);
-		expect(await heldAtGroupHost()).toEqual([GROUP, 'did:plc:second']);
-		expect(String(listRepos()[0][0])).toBe(
-			'https://host.example/xrpc/com.atproto.sync.listRepos?limit=1000'
-		);
-		expect(listRepos()).toHaveLength(2);
-		expect(await heldAtGroupHost()).toEqual([GROUP, 'did:plc:second']);
-		expect(listRepos()).toHaveLength(2);
-		expect(kv.ttlOf('groups:held-at-host')).toBe(600);
-	});
-
-	it('are none for a host that never answers in time, and that is remembered for a minute', async () => {
-		const limit = new AbortController();
-		const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal);
+	it("are read from every page of the host's listRepos, but inactive ones, and kept five minutes", async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
-			mocks.networkFetch.mockImplementation(
-				(_input, init) =>
-					new Promise((_resolve, reject) => {
-						const signal = init?.signal;
-						if (signal?.aborted) reject(signal.reason);
-						signal?.addEventListener('abort', () => reject(signal.reason));
-					})
+			hostHolds(
+				[
+					[GROUP, true],
+					['did:plc:gone', false]
+				],
+				[['did:plc:second', true]]
 			);
-			const held = heldAtGroupHost();
-			limit.abort(new DOMException('The operation timed out.', 'TimeoutError'));
-			expect(await held).toBeNull();
-			expect(kv.ttlOf('groups:held-at-host')).toBe(60);
+			expect(await heldAtGroupHost()).toEqual([GROUP, 'did:plc:second']);
+			expect(String(listRepos()[0][0])).toBe(
+				'https://host.example/xrpc/com.atproto.sync.listRepos?limit=1000'
+			);
+			expect(listRepos()).toHaveLength(2);
+			expect(await heldAtGroupHost()).toEqual([GROUP, 'did:plc:second']);
+			expect(listRepos()).toHaveLength(2);
+			vi.setSystemTime(Date.now() + 5 * 60_000 + 1);
+			await heldAtGroupHost();
+			expect(listRepos()).toHaveLength(4);
 		} finally {
-			timeout.mockRestore();
+			vi.useRealTimers();
 		}
-		hostHolds([[GROUP, true]]);
+	});
+
+	it('are none for a host that did not answer, which the next read asks again', async () => {
+		mocks.networkFetch.mockRejectedValue(new Error('offline'));
 		expect(await heldAtGroupHost()).toBeNull();
+		hostHolds([[GROUP, true]]);
+		expect(await heldAtGroupHost()).toEqual([GROUP]);
+	});
+
+	it('are read to 10 pages at most', async () => {
+		mocks.networkFetch.mockImplementation(async (input) => {
+			const page = Number(new URL(String(input)).searchParams.get('cursor') ?? 0);
+			return Response.json({ repos: [{ did: `did:plc:${page}` }], cursor: `${page + 1}` });
+		});
+		expect(await heldAtGroupHost()).toHaveLength(10);
 	});
 
 	it('give lists that are read from the database once a minute, not on every view', async () => {
@@ -694,34 +689,9 @@ describe("the accounts this site's group host holds", () => {
 			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(3);
 			expect(mocks.groupServers).toHaveBeenCalledTimes(2);
 			// A group just linked is listed at once.
-			await forgetHeldAtGroupHost();
+			forgetHeldAtGroupHost();
 			await listUpcomingGroups();
 			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(4);
-		} finally {
-			vi.useRealTimers();
-		}
-	});
-
-	it('are read to the end past the request that began the read, which others may share', async () => {
-		const held = heldAtGroupHost();
-		expect(await Promise.all([held, heldAtGroupHost()])).toEqual([[GROUP], [GROUP]]);
-		expect(waitUntil).toHaveBeenCalledTimes(1);
-		expect(await vi.mocked(waitUntil).mock.calls[0][0]).toEqual([GROUP]);
-	});
-
-	it('stop being read once the time limit is past', async () => {
-		vi.useFakeTimers();
-		try {
-			let answer: (res: Response) => void = () => {};
-			mocks.networkFetch.mockImplementation(
-				() => new Promise<Response>((resolve) => (answer = resolve))
-			);
-			const held = heldAtGroupHost();
-			await vi.advanceTimersByTimeAsync(8_001);
-			expect(await held).toBeNull();
-			answer(Response.json({ repos: [{ did: GROUP }], cursor: 'more' }));
-			await vi.advanceTimersByTimeAsync(0);
-			expect(listRepos()).toHaveLength(1);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -746,7 +716,7 @@ describe("the accounts this site's group host holds", () => {
 		expect(await homeFor('https://elsewhere.example')).toBeNull();
 		expect(await homeFor(null)).toBeNull();
 
-		await forgetHeldAtGroupHost();
+		forgetHeldAtGroupHost();
 		mocks.networkFetch.mockRejectedValue(new Error('offline'));
 		await listUpcomingGroups();
 		expect(mocks.upcomingGroups).toHaveBeenLastCalledWith(env.DB, expect.any(String), null, {
@@ -757,16 +727,11 @@ describe("the accounts this site's group host holds", () => {
 	});
 });
 
-describe('the limits a deployment may set on the groups list', () => {
-	const SETTINGS = ['GROUP_SERVERS_SHOWN', 'GROUP_HOST_ACCOUNTS_READ', 'GROUP_HOST_RETRY_SECONDS'];
-	let kv: MemoryKV;
-
-	beforeEach(async () => {
+describe('the number of servers a deployment may set for the groups list', () => {
+	beforeEach(() => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		kv = memoryKV();
-		Object.assign(env, { OAUTH_STATES: kv });
-		for (const name of SETTINGS) Reflect.deleteProperty(env, name);
-		await forgetHeldAtGroupHost();
+		Reflect.deleteProperty(env, 'GROUP_SERVERS_SHOWN');
+		forgetHeldAtGroupHost();
 		mocks.ensureInit.mockResolvedValue(undefined);
 		mocks.groupServers.mockResolvedValue([]);
 	});
@@ -794,34 +759,5 @@ describe('the limits a deployment may set on the groups list', () => {
 			7,
 			expect.anything()
 		);
-	});
-
-	it("read as many of the host's accounts as set, a page of 1000 at a time", async () => {
-		Object.assign(env, { GROUP_HOST_ACCOUNTS_READ: '1500' });
-		mocks.networkFetch.mockImplementation(async (input) => {
-			const page = Number(new URL(String(input)).searchParams.get('cursor') ?? 0);
-			return Response.json({ repos: [{ did: `did:plc:${page}` }], cursor: `${page + 1}` });
-		});
-		expect(await heldAtGroupHost()).toEqual(['did:plc:0', 'did:plc:1']);
-	});
-
-	it("read no more than 20,000 of the host's accounts, whatever is set", async () => {
-		Object.assign(env, { GROUP_HOST_ACCOUNTS_READ: '1000000' });
-		mocks.networkFetch.mockImplementation(async (input) => {
-			const page = Number(new URL(String(input)).searchParams.get('cursor') ?? 0);
-			return Response.json({ repos: [{ did: `did:plc:${page}` }], cursor: `${page + 1}` });
-		});
-		expect(await heldAtGroupHost()).toHaveLength(20);
-	});
-
-	it('keep a host that did not answer out of the list for as long as set, a minute at least', async () => {
-		mocks.networkFetch.mockRejectedValue(new Error('offline'));
-		Object.assign(env, { GROUP_HOST_RETRY_SECONDS: '300' });
-		expect(await heldAtGroupHost()).toBeNull();
-		expect(kv.ttlOf('groups:held-at-host')).toBe(300);
-		await forgetHeldAtGroupHost();
-		Object.assign(env, { GROUP_HOST_RETRY_SECONDS: '5' });
-		expect(await heldAtGroupHost()).toBeNull();
-		expect(kv.ttlOf('groups:held-at-host')).toBe(60);
 	});
 });

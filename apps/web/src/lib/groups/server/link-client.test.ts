@@ -7,6 +7,7 @@ import {
 	groupLinkClient,
 	keepsApproval
 } from './link-client';
+import { MEMBERS_ONLY_SCOPES } from '../scopes';
 
 const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
@@ -63,10 +64,31 @@ describe('the group client', () => {
 		expect(groupLinkClient()).toBeDefined();
 	});
 
-	it('asks for the sign-in itself, the group read, the calendar set and image uploads', () => {
+	it("asks for the sign-in itself, the group read, the calendar set, image uploads and members-only events' scopes", () => {
 		expect(GROUP_SESSION_SCOPES[0]).toBe('atproto');
 		expect(GROUP_SESSION_SCOPE).toBe(GROUP_SESSION_SCOPES.join(' '));
-		expect(GROUP_SESSION_SCOPES).toHaveLength(4);
+		expect(GROUP_SESSION_SCOPES).toHaveLength(6);
+	});
+
+	// The host's approval page lists one row per space type, owner and key, keyed by type and owner
+	// alone: a space asked for once with its key and once without makes two rows with one key, and
+	// the page fails for anyone whose roles keep both. The calendar scopes name none, since the
+	// group's calendar may be one another app made under a key of its own.
+	it('names the same key in every scope for one space', () => {
+		const keys = new Map<string, Set<string | null>>();
+		for (const token of GROUP_SESSION_SCOPES.filter((t) => t.startsWith('space:'))) {
+			const at = token.indexOf('?');
+			const params = new URLSearchParams(at === -1 ? '' : token.slice(at + 1));
+			const space = `${token.slice(0, at === -1 ? undefined : at)} ${params.get('authority')}`;
+			if (!keys.has(space)) keys.set(space, new Set());
+			keys.get(space)!.add(params.get('skey'));
+		}
+		expect(keys.size).toBeGreaterThan(1);
+		const calendar = 'space:community.lexicon.calendar.collection self';
+		for (const [space, skeys] of keys) {
+			expect([space, [...skeys]]).toEqual([space, [space === calendar ? null : 'self']]);
+		}
+		expect(keys.has(calendar)).toBe(true);
 	});
 });
 
@@ -79,6 +101,18 @@ describe('which approvals are kept', () => {
 		expect(keepsApproval(approval(GRANTED))).toEqual({ reject: 'no-member' });
 		// Not a DID the host could mean: it names no one.
 		expect(keepsApproval(approval(GRANTED, { member: 7 }))).toEqual({ reject: 'no-member' });
+	});
+
+	it('keeps one that cannot post public events but may post members-only events, or turn them on', () => {
+		const [turnOn, events] = MEMBERS_ONLY_SCOPES.map((asked) =>
+			asked.replace('authority=self', `authority=${GROUP}`)
+		);
+		for (const scope of [
+			[...NO_POSTING, turnOn],
+			[...NO_POSTING, events]
+		]) {
+			expect(keepsApproval(approval(scope, { member: ALICE }))).toBe(true);
+		}
 	});
 
 	it('keeps none the host says another member approved, whatever it grants', () => {

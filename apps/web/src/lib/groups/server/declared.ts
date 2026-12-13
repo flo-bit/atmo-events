@@ -459,6 +459,8 @@ export interface GroupLabel {
 	description: string | null;
 	/** Its picture's CID, as cached with its name; left out when it has none. */
 	avatar?: string;
+	/** Its server, as contrail last resolved it; null for an account it has not. */
+	pds: string | null;
 }
 
 /** What a list shows of these groups, from the index's identities and the cached profiles, in one
@@ -470,7 +472,7 @@ export async function groupLabels(db: Database, dids: string[]): Promise<Map<str
 	const { results } = await db
 		.prepare(
 			`SELECT j.value AS did, ${handleOf('i')} AS handle, p.handle AS cached_handle,
-				p.name, p.description, p.avatar_cid
+				p.name, p.description, p.avatar_cid, i.pds
 			FROM json_each(?) j
 			LEFT JOIN identities i ON i.did = j.value
 			LEFT JOIN ${PROFILES} p ON p.did = j.value`
@@ -483,13 +485,15 @@ export async function groupLabels(db: Database, dids: string[]): Promise<Map<str
 			name: string | null;
 			description: string | null;
 			avatar_cid: string | null;
+			pds: string | null;
 		}>();
 	for (const row of results ?? []) {
 		labels.set(row.did, {
 			handle: row.handle ?? row.cached_handle,
 			name: row.name,
 			description: row.description,
-			...(row.avatar_cid ? { avatar: row.avatar_cid } : {})
+			...(row.avatar_cid ? { avatar: row.avatar_cid } : {}),
+			pds: row.pds || null
 		});
 	}
 	return labels;

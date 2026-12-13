@@ -10,10 +10,10 @@ const mocks = vi.hoisted(() => ({
 	hasGroupSession: vi.fn(),
 	groupHostInfo: vi.fn()
 }));
-vi.mock('#lib/groups/server/host-api.js', async (actual) => ({
-	...(await actual<typeof import('#lib/groups/server/host-api.js')>()),
-	groupHostInfo: mocks.groupHostInfo
-}));
+vi.mock('#lib/groups/server/groups.js', async (actual) => {
+	const real = await actual<typeof import('#lib/groups/server/groups.js')>();
+	return { ...real, groups: () => ({ ...real.groups(), hostInfo: mocks.groupHostInfo }) };
+});
 vi.mock('#lib/groups/server/group.js', () => ({
 	resolveGroup: mocks.resolveGroup,
 	isDeclared: mocks.isDeclared

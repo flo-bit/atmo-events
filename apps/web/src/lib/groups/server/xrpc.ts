@@ -1,27 +1,17 @@
-// How group code tells failures apart. Reads and a person's own acts go through @atmo-dev/groups,
-// whose one error is `GroupsError`; writes to a group's public repo as the group go through
-// lib/spaces' XRPC, whose error is `XrpcError`. Each check here reads both.
-import { describeError, isGroupsError, isRefusal } from '@atmo-dev/groups';
+// How group code tells failures apart. Reads, a person's own acts and a group's public records go
+// through @atmo-dev/groups, whose one error is `GroupsError`; a picture uploaded as the group and
+// the read of its declaration go through lib/spaces' XRPC, whose error is `XrpcError`. Each check
+// here reads both.
+import { isGroupsError, isRefusal } from '@atmo-dev/groups';
 import {
 	OAuthResponseError,
 	TokenInvalidError,
 	TokenRefreshError,
 	TokenRevokedError
 } from '@atcute/oauth-node-client';
-import {
-	answerError,
-	errorKind as xrpcErrorKind,
-	readXrpc,
-	XrpcError,
-	type XrpcHandle
-} from '#lib/spaces/server/xrpc.js';
+import { answerError, readXrpc, XrpcError, type XrpcHandle } from '#lib/spaces/server/xrpc.js';
 
 export * from '#lib/spaces/server/xrpc.js';
-
-/** A failure as a log line may give it: never a server's message. */
-export function errorKind(e: unknown): string {
-	return isGroupsError(e) ? describeError(e) : xrpcErrorKind(e);
-}
 
 /** Throws `XrpcError` on any answer but 2xx. */
 export async function xrpcBlob(
@@ -82,4 +72,14 @@ export function isRoleRefused(e: unknown): boolean {
  *  space not taking this site among them (`app-not-authorized`). */
 export function isSpaceRefused(e: unknown): boolean {
 	return isRefusal(e);
+}
+
+/** A host that has no such method, as the reference host's own `org.atgrp.internal.*` ones are
+ *  not the spec's: XRPC's 501 `MethodNotImplemented`, or a 404 that names nothing else, bare as a
+ *  router without the route sends it, or as `XRPCNotSupported`. The package has one word for it and
+ *  for an outage (`unavailable`); here it is no failure, only a host that cannot say. */
+export function hostLacksMethod(e: unknown): boolean {
+	if (!isGroupsError(e) || e.source !== 'host') return false;
+	if (e.status === 501 || e.error === 'MethodNotImplemented') return true;
+	return e.status === 404 && (e.error === undefined || e.error === 'XRPCNotSupported');
 }

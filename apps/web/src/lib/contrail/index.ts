@@ -73,7 +73,11 @@ export async function handleContrailRequest(request: Request, db: D1Database): P
 /** Public profiles for several people in one pass over the index, the way a list's authors get
  *  theirs: hidden accounts are left out, and a profile it hasn't seen is fetched once from the
  *  person's server, with its absence remembered for a while. */
-export async function profilesOf(db: D1Database, dids: string[]) {
+export async function profilesOf(
+	db: D1Database,
+	dids: string[],
+	options: { indexedOnly?: boolean } = {}
+) {
 	const contrail = await ensureInit(db);
-	return resolveProfiles(db, contrail.config, dids);
+	return resolveProfiles(db, contrail.config, dids, options);
 }

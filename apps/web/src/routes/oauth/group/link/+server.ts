@@ -1,7 +1,7 @@
 import { error, redirect } from '@sveltejs/kit';
 import { isGroupsError } from '@atmo-dev/groups';
 import { isDeclared, resolveGroup } from '#lib/groups/server/group.js';
-import { allowedHostOrigin, groupHostInfo, hostBlocked } from '#lib/groups/server/host-api.js';
+import { groups, hostBlocked } from '#lib/groups/server/groups.js';
 import { groupPath } from '#lib/groups/server/context.js';
 import {
 	groupSignInAvailable,
@@ -11,7 +11,7 @@ import {
 } from '#lib/groups/server/sign-in.js';
 
 // Starts signing in as a group, at whichever group host it is at, unless that host is one this
-// site does not ask or a server that is no group host (`groupHostInfo`), as joining checks. The
+// site does not ask or a server that is no group host (`hostInfo`), as joining checks. The
 // group host decides who may: it turns away anyone without a role in the group. `then` names where
 // to go once approved, from a fixed set.
 export async function POST({ request, locals }) {
@@ -24,12 +24,12 @@ export async function POST({ request, locals }) {
 	const actor = typeof value === 'string' ? value.trim().replace(/^@/, '') : '';
 	const group = actor ? await resolveGroup(actor) : null;
 	if (group && hostBlocked(group.pds)) redirect(303, '/groups?link=blocked');
-	const origin = group ? allowedHostOrigin(group.pds) : null;
+	const origin = group ? groups().allowedOrigin(group.pds) : null;
 	if (!group || !origin) redirect(303, '/groups?link=not-here');
 
 	let url: URL;
 	try {
-		await groupHostInfo(origin);
+		await groups().hostInfo(origin);
 		url = await startGroupLink(group.did, locals.did, then);
 	} catch (e) {
 		// An ordinary PDS is never asked for the group permissions.

@@ -6,6 +6,7 @@ import {
 	type EditorAdapter,
 	type EditorViewer
 } from '#lib/components/editor/adapter.js';
+import type { EventPlacement } from './event-placement';
 import { deleteGroupEvent, putGroupEvent, uploadGroupBlob } from './group.remote';
 import { ROLE_REFUSED } from './refusals';
 
@@ -28,17 +29,26 @@ export function groupViewer(group: { did: string; handle: string | null; name: s
 	} satisfies EditorViewer;
 }
 
-/** The in-app adapter, with every write sent as the group. The editor words every failure its own
- *  way, so a refusal the server explains (a 403: the person's role no longer allows it, or the link
- *  broke) also goes to `onRefused`, in `refusalWords`, for the page to show beside it. */
+/** The in-app adapter, with every write sent as the group to where `placement` says. The editor
+ *  words every failure its own way, so a refusal the server explains (a 403: the person's role no
+ *  longer allows it, or the link broke; a 409: a members-only event it would not save) also goes to
+ *  `onRefused`, in `refusalWords`, for the page to show beside it. A members-only event takes no image, since a blob is
+ *  public wherever its record is, and has no public listing to be in, so the editor shows no
+ *  visibility switch for it unless the page turns it on. */
 export function createGroupAdapter(
 	groupDid: string,
 	viewer: EditorViewer,
-	onRefused: (reason: string) => void = () => {}
+	onRefused: (reason: string) => void = () => {},
+	placement: EventPlacement = 'everyone'
 ): EditorAdapter {
 	const base = createInAppAdapter({ viewer });
+	const membersOnly = placement === 'members';
+	// A public event's calls carry no placement, which the server takes as public.
+	const where = membersOnly ? { placement } : {};
 	const refusal = (e: unknown) =>
-		isHttpError(e, 403) ? refusalWords(e.body.message, viewer.displayName) : null;
+		isHttpError(e, 403) || isHttpError(e, 409)
+			? refusalWords(e.body.message, viewer.displayName)
+			: null;
 	const explained = async <T>(write: Promise<T>): Promise<T> => {
 		try {
 			return await write;
@@ -50,18 +60,24 @@ export function createGroupAdapter(
 	};
 	return {
 		...base,
-		features: { delete: true, recurring: false },
+		...(membersOnly
+			? {
+					linkedRecords: undefined,
+					features: { delete: true, recurring: false, images: false, visibility: false }
+				}
+			: { features: { delete: true, recurring: false } }),
 		async putRecord({ rkey, record }) {
-			return explained(putGroupEvent({ groupDid, rkey, record }));
+			return explained(putGroupEvent({ groupDid, rkey, record, ...where }));
 		},
 		async createRecord({ rkey, record }) {
 			if (!rkey) throw new Error('a group event needs its rkey');
-			return explained(putGroupEvent({ groupDid, rkey, record }));
+			return explained(putGroupEvent({ groupDid, rkey, record, ...where }));
 		},
 		async deleteRecord({ rkey }) {
-			await explained(deleteGroupEvent({ groupDid, rkey }));
+			await explained(deleteGroupEvent({ groupDid, rkey, ...where }));
 		},
 		async uploadBlob(blob) {
+			if (membersOnly) throw new Error('a members-only event takes no image');
 			return explained(
 				uploadGroupBlob({
 					groupDid,
@@ -71,6 +87,10 @@ export function createGroupAdapter(
 			);
 		},
 		onSaved({ rkey, isNew }) {
+			if (membersOnly) {
+				goto(resolve('/(app)/groups/[actor]/events/[rkey]', { actor: groupDid, rkey }));
+				return;
+			}
 			const event = resolve('/(app)/p/[actor]/e/[rkey]', { actor: groupDid, rkey });
 			// The path is resolved above; the query string can't go through resolve(), so the
 			// rule can't see it.
@@ -80,7 +100,8 @@ export function createGroupAdapter(
 		onDeleted() {
 			goto(resolve('/(app)/groups/[actor]', { actor: groupDid }));
 		},
-		// The server already told the index; the group is not the browser's own account.
+		// The server already told the index of a public event, and never tells it of a members-only
+		// one; the group is not the browser's own account.
 		async notifyUpdate() {}
 	};
 }

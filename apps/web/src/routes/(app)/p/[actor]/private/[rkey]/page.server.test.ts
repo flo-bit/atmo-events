@@ -18,7 +18,8 @@ const RECORD = {
 const setHeaders = vi.fn();
 const reader = { get: vi.fn(), writers: vi.fn() };
 const credentialSpaceReader = vi.fn(() => reader);
-vi.mock('#lib/spaces/server/space-read.js', () => ({
+vi.mock('#lib/spaces/server/space-read.js', async (actual) => ({
+	...(await actual<typeof import('#lib/spaces/server/space-read.js')>()),
 	credentialSpaceReader: () => credentialSpaceReader()
 }));
 vi.mock('#lib/actor.js', () => ({ getActor: async (actor: string) => actor, actorToDid: vi.fn() }));

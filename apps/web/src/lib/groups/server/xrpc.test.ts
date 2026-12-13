@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GroupsError } from '@atmo-dev/groups';
+import { createGroups, GroupsError } from '@atmo-dev/groups';
 import { OAuthResponseError, TokenRefreshError } from '@atcute/oauth-node-client';
 import {
+	hostLacksMethod,
 	isAuthRefused,
 	isLinkBroken,
 	isRoleRefused,
@@ -77,6 +78,45 @@ describe('telling a refused session from an outage', () => {
 		// A missing permission is the role's, not the session's.
 		expect(
 			isAuthRefused(new GroupsError('reauthorize', 'no scope', { reason: 'no-permission' }))
+		).toBe(false);
+	});
+});
+
+describe('a host without a method of its own', () => {
+	/** What @atmo-dev/groups throws when the host answers its own `getActorGroups` so. */
+	function failureOf(answer: () => Response): Promise<unknown> {
+		const fetch = async (input: string | URL) =>
+			new URL(String(input)).pathname === '/xrpc/com.atproto.server.describeServer'
+				? Response.json({ did: 'did:web:host.example' })
+				: answer();
+		const person = createGroups({ fetch, trustedOrigins: ['https://host.example'] }).person({
+			did: 'did:plc:alice',
+			handle: async () => Response.json({ token: 'service-jwt' })
+		});
+		return person.getGroups('https://host.example').then(
+			() => null,
+			(e: unknown) => e
+		);
+	}
+
+	it.each([
+		['501 MethodNotImplemented', 501, { error: 'MethodNotImplemented' }, true],
+		['a bare 404, as a router without the route sends', 404, null, true],
+		['404 XRPCNotSupported', 404, { error: 'XRPCNotSupported' }, true],
+		['an outage', 502, { error: 'UpstreamFailure' }, false],
+		['a refusal by name', 400, { error: 'InvalidRequest' }, false]
+	])('is told from one that failed: %s', async (_what, status, body, lacks) => {
+		const failure = await failureOf(() =>
+			body ? Response.json(body, { status }) : new Response('Not Found', { status })
+		);
+		expect(failure).toBeInstanceOf(GroupsError);
+		expect(hostLacksMethod(failure)).toBe(lacks);
+	});
+
+	it('is never a failure of anything but the host', () => {
+		expect(hostLacksMethod(new Error('501'))).toBe(false);
+		expect(
+			hostLacksMethod(new GroupsError('unavailable', 'x', { status: 501, source: 'own-server' }))
 		).toBe(false);
 	});
 });

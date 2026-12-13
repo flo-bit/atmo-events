@@ -4,7 +4,7 @@
 	import type { EventVisibility } from '@atmo-dev/kit/events-data';
 	import { onMount } from 'svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
-	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
+	import { createInAppAdapter, withVisibilitySwitch } from '#lib/components/editor/adapter.js';
 	import { readPendingImportPrefill } from '#lib/components/CreateEventModal.svelte';
 	import { page } from '$app/state';
 	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
@@ -38,8 +38,7 @@
 	// the event is saved changes. The switch stays too, so a host can go back to Public.
 	let adapter = $derived.by(() => {
 		if (!isPrivate) return createInAppAdapter({ viewer });
-		const base = createPrivateEventAdapter({ ...viewer, canPostToBluesky: false });
-		return { ...base, features: { ...base.features, visibility: true } };
+		return withVisibilitySwitch(createPrivateEventAdapter({ ...viewer, canPostToBluesky: false }));
 	});
 
 	// Choosing Private asks first, in a dialog, and the switch moves only on "Make it private". Back

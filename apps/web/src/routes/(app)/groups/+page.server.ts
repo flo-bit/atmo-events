@@ -32,9 +32,6 @@ const LINK_NOTICES = {
 		"Your role in that group doesn't include posting events. An admin can change that at the group host; then try again here."
 } as const;
 
-/** Only a DID is passed on; the command that clears the note checks it in full. */
-const dropped = (group: string | null) => (group?.startsWith('did:') ? group : null);
-
 export async function load({ locals, url, setHeaders }) {
 	requireGroupsEnabled();
 	// The caller's own groups and linked ones lead the list, so it depends on who's asking.
@@ -58,7 +55,7 @@ export async function load({ locals, url, setHeaders }) {
 	]);
 	const yours = own === 'unavailable' ? null : own;
 	// A group in "Your groups" is shown there only.
-	const ownDids = new Set((yours?.groups ?? []).map((group) => group.did));
+	const ownDids = new Set((yours ?? []).map((group) => group.did));
 	const access = person && !holdsParticipate(person.scope) ? groupAccess(url, person.did) : null;
 	const host = server ? new URL(server).host : null;
 	const link = url.searchParams.get('link');
@@ -82,11 +79,9 @@ export async function load({ locals, url, setHeaders }) {
 		newGroupUrl: newGroupUrl(),
 		signedIn: Boolean(locals.did),
 		you: locals.did,
-		/** The groups the caller is in, at any group host this site learns of; null when not
-		 *  asked, or no list came. */
-		yourGroups: yours?.groups ?? null,
-		/** How many of the caller's groups it leaves out, listed at a host but not checked. */
-		yourGroupsNotShown: yours?.notShown ?? 0,
+		/** The groups the caller is in, by the preferred host's list and the ones they confirmed in;
+		 *  null when not asked, or no list came. */
+		yourGroups: yours,
 		/** Asked, but no list came. */
 		yourGroupsUnavailable: own === 'unavailable',
 		/** The groups the caller has linked, by this site's record of their links, private and
@@ -101,9 +96,6 @@ export async function load({ locals, url, setHeaders }) {
 			? 'You left that group.'
 			: link && Object.hasOwn(LINK_NOTICES, link)
 				? LINK_NOTICES[link as keyof typeof LINK_NOTICES]
-				: null,
-		/** The group whose link was dropped for the person's role, sent here since its page would
-		 *  be a 404 to them: once the notice is shown, the note that says so again is cleared. */
-		roleDropped: link === 'no-posting' && locals.did ? dropped(url.searchParams.get('group')) : null
+				: null
 	};
 }

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventExternalImage } from '@atmo-dev/kit/events-data';
 import { buildEventRecord, buildThumbnailMedia } from '@atmo-dev/kit/events/editor';
-import { SpaceAccessDenied } from '#lib/spaces/server/space-credential.js';
+import { forgetListedCalendarKinds } from '#lib/groups/server/listed-calendar.js';
+import { GroupsError } from '@atmo-dev/groups/space';
+import { notLetIn } from '#lib/spaces/server/__fixtures__/denied.js';
 import { HOST_SCOPE, GUEST_SCOPE } from '../scopes';
 import {
 	EVENT_COLLECTION,
@@ -16,8 +18,11 @@ import type { CallerSession } from './caller';
 import type { Refusal } from './events';
 
 const reader = { get: vi.fn(), writers: vi.fn(), blob: vi.fn() };
+/** The space's writers, as its authority lists them. */
+const wrote = (...dids: string[]) => dids.map((did) => ({ did, empty: false }));
 const credentialSpaceReader = vi.fn<(...args: unknown[]) => typeof reader>(() => reader);
-vi.mock('#lib/spaces/server/space-read.js', () => ({
+vi.mock('#lib/spaces/server/space-read.js', async (actual) => ({
+	...(await actual<typeof import('#lib/spaces/server/space-read.js')>()),
 	credentialSpaceReader: (...args: unknown[]) => credentialSpaceReader(...args)
 }));
 const actorToDid = vi.fn();
@@ -392,7 +397,9 @@ describe('readPrivateEventPicture', () => {
 	const read = (who = caller(GUEST, GUEST_SCOPE), cid = CID) =>
 		readPrivateEventPicture(who, EVENT, cid);
 
-	beforeEach(() => reader.blob.mockResolvedValue(BYTES));
+	beforeEach(() => {
+		reader.blob.mockResolvedValue(BYTES);
+	});
 
 	it('reads a picture the event cites from the host’s repo in its space, with the reader’s own access', async () => {
 		theSpaceHolds({}, { ...RECORD, media: [picture()] } as typeof RECORD);
@@ -423,7 +430,7 @@ describe('readPrivateEventPicture', () => {
 		[
 			'kept from the reader',
 			async () => {
-				throw new SpaceAccessDenied(SPACE, '400 SpaceNotFound');
+				throw notLetIn();
 			}
 		]
 	])('reads nothing when the event is %s', async (_, get) => {
@@ -432,9 +439,11 @@ describe('readPrivateEventPicture', () => {
 		expect(reader.blob).not.toHaveBeenCalled();
 	});
 
-	it('reads nothing when the host has no such blob', async () => {
+	it('reads nothing when the host has no such blob, or one past the limit', async () => {
 		theSpaceHolds({}, { ...RECORD, media: [picture()] } as typeof RECORD);
 		reader.blob.mockResolvedValue(null);
+		expect(await read()).toBeNull();
+		reader.blob.mockRejectedValue(new GroupsError('too-large', 'over the limit'));
 		expect(await read()).toBeNull();
 	});
 
@@ -465,8 +474,8 @@ describe('readPrivateEventPage', () => {
 	});
 
 	it.each([
-		['refused', new SpaceAccessDenied(SPACE, '400 SpaceNotFound')],
-		['cancelled', new SpaceAccessDenied(SPACE, '400 SpaceDeleted')]
+		['refused', notLetIn()],
+		['cancelled', notLetIn('space-deleted')]
 	])('reads as nothing there when %s', async (_name, denial) => {
 		reader.get.mockRejectedValue(denial);
 		await expect(readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT)).resolves.toBeNull();
@@ -517,7 +526,7 @@ describe('readPrivateEventPage', () => {
 			if (query.repo === GUEST && query.collection === RSVP_COLLECTION) throw new Error('503');
 			return fromSpace(query);
 		});
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		const host = caller(HOST, HOST_SCOPE, {
 			'com.atproto.memberspace.listMembers': () =>
 				Response.json({ members: [{ did: GUEST }, { did: OTHER }] })
@@ -539,7 +548,7 @@ describe('readPrivateEventPage', () => {
 			const uri = `${SPACE}/${query.repo}/${RSVP_COLLECTION}/${RKEY}`;
 			throw new Error(`com.atproto.space.getRecord: the MAC of ${uri} does not verify`);
 		});
-		reader.writers.mockResolvedValue([GUEST]);
+		reader.writers.mockResolvedValue(wrote(GUEST));
 		await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
 		const logs = [console.info, console.error].flatMap((log) =>
 			vi.mocked(log).mock.calls.flat().map(String)
@@ -634,7 +643,7 @@ describe('readPrivateEventPage', () => {
 			[GUEST]: rsvp('interested'),
 			[OTHER]: rsvp('notgoing')
 		});
-		reader.writers.mockResolvedValue([HOST, GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(HOST, GUEST, OTHER));
 		const page = await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
 		expect(page?.attendees.going.map((a) => a.did)).toEqual([HOST]);
 		expect(page?.attendees.interested.map((a) => a.did)).toEqual([GUEST]);
@@ -651,7 +660,7 @@ describe('readPrivateEventPage', () => {
 
 	it('ignores an answer that names another event', async () => {
 		theSpaceHolds({ [GUEST]: rsvp('going', 'at://someone/else/entirely') });
-		reader.writers.mockResolvedValue([GUEST]);
+		reader.writers.mockResolvedValue(wrote(GUEST));
 		const page = await readPrivateEventPage(caller(HOST, HOST_SCOPE), EVENT);
 		expect(page?.attendees.goingCount).toBe(0);
 	});
@@ -663,7 +672,7 @@ describe('readPrivateEventPage', () => {
 		['a list holding the event’s URI', [EVENT_URI]]
 	])('counts no answer whose subject’s URI is %s, and still counts the others', async (_, uri) => {
 		theSpaceHolds({ [GUEST]: rsvp('going', uri as unknown as string), [OTHER]: rsvp('going') });
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		const page = await readPrivateEventPage(caller(HOST, HOST_SCOPE), EVENT);
 		expect(page?.attendees.going.map((a) => a.did)).toEqual([OTHER]);
 	});
@@ -673,7 +682,7 @@ describe('readPrivateEventPage', () => {
 		publicProfile.mockImplementation(async (did) =>
 			names[did] ? { displayName: names[did] } : null
 		);
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		theSpaceHolds({ [GUEST]: rsvp('going'), [OTHER]: rsvp('going') });
 
 		const page = await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
@@ -692,7 +701,7 @@ describe('readPrivateEventPage', () => {
 	});
 
 	it('looks up everyone it names in one go, and not someone who said no', async () => {
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		theSpaceHolds({ [GUEST]: rsvp('going'), [OTHER]: rsvp('notgoing') });
 
 		await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
@@ -709,7 +718,7 @@ describe('readPrivateEventPage', () => {
 			size: 1
 		};
 		publicProfile.mockImplementation(async (did) => (did === GUEST ? { avatar } : null));
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		theSpaceHolds({ [GUEST]: rsvp('going'), [OTHER]: rsvp('going') });
 
 		const page = await readPrivateEventPage(caller(GUEST, GUEST_SCOPE), EVENT);
@@ -721,7 +730,7 @@ describe('readPrivateEventPage', () => {
 
 	it('tells the host who said no, though they are on neither attendee list', async () => {
 		theSpaceHolds({ [GUEST]: rsvp('notgoing'), [OTHER]: rsvp('interested') });
-		reader.writers.mockResolvedValue([GUEST, OTHER]);
+		reader.writers.mockResolvedValue(wrote(GUEST, OTHER));
 		const answers = {
 			'com.atproto.memberspace.listMembers': () =>
 				Response.json({ members: [{ did: GUEST }, { did: OTHER }] })
@@ -743,7 +752,7 @@ describe('readPrivateEventPage', () => {
 			did === OTHER ? { displayName: 'Other Person', avatar } : null
 		);
 		theSpaceHolds({ [GUEST]: rsvp('going') });
-		reader.writers.mockResolvedValue([HOST, GUEST]);
+		reader.writers.mockResolvedValue(wrote(HOST, GUEST));
 		const answers = {
 			'com.atproto.memberspace.listMembers': () =>
 				Response.json({ members: [{ did: GUEST }, { did: OTHER }] })
@@ -763,7 +772,7 @@ describe('readPrivateEventPage', () => {
 
 	it("gives the guest list to the host alone, with each guest's answer", async () => {
 		theSpaceHolds({ [GUEST]: rsvp('going') });
-		reader.writers.mockResolvedValue([HOST, GUEST]);
+		reader.writers.mockResolvedValue(wrote(HOST, GUEST));
 		const answers = {
 			'com.atproto.memberspace.listMembers': () =>
 				Response.json({ members: [{ did: GUEST }, { did: OTHER }] })
@@ -848,7 +857,7 @@ describe('myPrivateEvents', () => {
 	it('lists only what the person can still read, soonest first', async () => {
 		const later = privateEventSpace(HOST, '3lbbbbbbbbbbb');
 		reader.get.mockImplementation(async ({ space, rkey }: Read) => {
-			if (space === KEPT_OUT) throw new SpaceAccessDenied(space, '400 SpaceNotFound');
+			if (space === KEPT_OUT) throw notLetIn();
 			const startsAt = space === later ? '2026-12-01T00:00:00.000Z' : RECORD.startsAt;
 			return { ...spaceRecord(HOST, EVENT_COLLECTION, { ...RECORD, startsAt }), rkey };
 		});
@@ -888,6 +897,53 @@ describe('myPrivateEvents', () => {
 		});
 		await myPrivateEvents(host);
 		expect(host.sent[0].query.get('spaceDid')).toBe(HOST);
+	});
+
+	describe('a listed space whose read fails', () => {
+		const POLICY = 'com.atproto.space.policy';
+		const theirs = privateEventSpace(OTHER, 'self');
+		const published = (type: string) =>
+			spaceRecord(OTHER, POLICY, { $type: POLICY, policy: { $type: type } });
+
+		beforeEach(() => forgetListedCalendarKinds());
+
+		// Whatever its address, only the policy its authority publishes in it says it is a group's
+		// calendar, which holds no private event; a private event keyed `self` is still missed.
+		it.each([
+			["a group's calendar, by its published policy", false, published('org.atgrp.policy')],
+			['a private event keyed self', true, published('com.atproto.memberspace.policy')],
+			['one with no published policy', true, null],
+			['one whose policy could not be read', true, new Error('503')]
+		])('%s: incomplete %s', async (_, incomplete, policy) => {
+			reader.get.mockImplementation(async ({ space, collection }: Read) => {
+				if (space !== theirs) return spaceRecord(HOST, EVENT_COLLECTION, RECORD);
+				if (collection !== POLICY || policy instanceof Error) throw new Error('503');
+				return policy;
+			});
+			const guest = caller(GUEST, GUEST_SCOPE, {
+				'com.atproto.space.listSpaces': () =>
+					Response.json({ spaces: [{ space: theirs }, { space: SPACE }] })
+			});
+			const found = await myPrivateEvents(guest);
+			expect(found.events.map((e) => e.event.rkey)).toEqual([RKEY]);
+			expect(found.incomplete).toBe(incomplete);
+			expect(reader.get).toHaveBeenCalledWith(
+				expect.objectContaining({ space: theirs, collection: EVENT_COLLECTION })
+			);
+		});
+
+		it('asks for a policy only when a read fails', async () => {
+			reader.get.mockResolvedValue(spaceRecord(HOST, EVENT_COLLECTION, RECORD));
+			const guest = caller(GUEST, GUEST_SCOPE, {
+				'com.atproto.space.listSpaces': () =>
+					Response.json({ spaces: [{ space: theirs }, { space: SPACE }] })
+			});
+			await myPrivateEvents(guest);
+			expect(reader.get.mock.calls.map(([read]) => read.collection)).toEqual([
+				EVENT_COLLECTION,
+				EVENT_COLLECTION
+			]);
+		});
 	});
 
 	it('says the list is incomplete when an event could not be read', async () => {
@@ -1053,7 +1109,7 @@ describe('every write', () => {
 		async (_, space, write, getSpace, reason, before) => {
 			theSpaceHolds({});
 			if (space === 'was never made') {
-				reader.get.mockRejectedValue(new SpaceAccessDenied(SPACE, '400 SpaceNotFound'));
+				reader.get.mockRejectedValue(notLetIn());
 			}
 			const host = caller(HOST, SCOPES, {
 				'com.atproto.space.getSpace': getSpace as () => Response

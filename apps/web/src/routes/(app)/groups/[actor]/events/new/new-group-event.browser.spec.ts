@@ -39,14 +39,22 @@ vi.mock('#lib/atproto/auth.svelte.js', () => ({
 
 const GROUP = { did: 'did:plc:group', handle: 'swim.example', name: 'Harbour Swimmers' };
 
-function data() {
+function data(overrides: { postsPublic?: boolean; membersOnlyUnavailable?: string | null } = {}) {
 	return {
 		pageTitle: `New event - ${GROUP.name}`,
 		group: GROUP,
-		rkey: '3knewevent'
+		rkey: '3knewevent',
+		postsPublic: true,
+		membersOnlyUnavailable: null,
+		...overrides
 	};
 }
 
+const NOT_TURNED_ON =
+	"Members-only events aren't turned on for this group. Turn them on from its page.";
+const NO_PUBLIC = "Your role in this group doesn't let you post public events.";
+
+const choice = (name: string) => page.getByRole('radio', { name, exact: true });
 const eventName = () => page.getByRole('textbox', { name: 'Event name' });
 const publish = () => page.getByRole('button', { name: /^publish/i });
 
@@ -58,6 +66,90 @@ async function typeName(name: string) {
 afterEach(() => {
 	mocks.putGroupEvent.mockClear();
 	mocks.putRecord.mockClear();
+});
+
+describe("choosing who can see a group event in the editor's switch", () => {
+	it('shows Members only greyed out with the reason when it is not on, and it cannot be chosen', async () => {
+		render(NewGroupEventPage, { data: data({ membersOnlyUnavailable: NOT_TURNED_ON }) } as never);
+		await expect.element(choice('Members only')).toBeDisabled();
+		await expect.element(choice('Members only')).toHaveAccessibleDescription(NOT_TURNED_ON);
+
+		await choice('Members only').click({ force: true });
+		await expect.element(choice('Public')).toBeChecked();
+		await typeName('Dawn swim');
+		await publish().click();
+		await expect.poll(() => mocks.putGroupEvent).toHaveBeenCalled();
+		expect(mocks.putGroupEvent.mock.calls[0]).not.toHaveProperty('0.placement');
+	});
+
+	it('starts on Members only for someone who may post only members-only events', async () => {
+		render(NewGroupEventPage, { data: data({ postsPublic: false }) } as never);
+		await expect.element(choice('Members only')).toBeChecked();
+		await expect.element(choice('Public')).toBeDisabled();
+		await expect.element(choice('Unlisted')).toBeDisabled();
+		await expect.element(choice('Public')).toHaveAccessibleDescription(NO_PUBLIC);
+	});
+
+	it('shows no form, only the reasons, when nothing can be chosen', async () => {
+		render(NewGroupEventPage, {
+			data: data({ postsPublic: false, membersOnlyUnavailable: NOT_TURNED_ON })
+		} as never);
+		await expect.element(page.getByText(NOT_TURNED_ON)).toBeVisible();
+		await expect.element(page.getByText(NO_PUBLIC)).toBeVisible();
+		await expect.element(eventName()).not.toBeInTheDocument();
+	});
+
+	it("saves Members only to the group's members-only calendar, keeping what was typed across choices", async () => {
+		render(NewGroupEventPage, { data: data() } as never);
+		await expect.element(choice('Public')).toBeChecked();
+		await expect.element(choice('Members only')).toBeEnabled();
+		await expect.element(page.getByText(new RegExp(`Posted as ${GROUP.name}`))).toBeVisible();
+		await typeName('Dawn swim');
+		await choice('Members only').click();
+		await choice('Unlisted').click();
+		await choice('Members only').click();
+		await expect.element(eventName()).toHaveTextContent('Dawn swim');
+
+		await publish().click();
+		await expect
+			.poll(() => mocks.putGroupEvent)
+			.toHaveBeenCalledWith(
+				expect.objectContaining({
+					groupDid: GROUP.did,
+					placement: 'members',
+					record: expect.objectContaining({ name: 'Dawn swim' })
+				})
+			);
+		expect(mocks.putRecord).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['Public', true],
+		['Unlisted', false]
+	] as const)(
+		"saves %s to the group's public account, with discovery set to %s",
+		async (label, showInDiscovery) => {
+			render(NewGroupEventPage, { data: data() } as never);
+			await choice('Members only').click();
+			await typeName('Dawn swim');
+			await choice(label).click();
+			await expect.element(eventName()).toHaveTextContent('Dawn swim');
+
+			await publish().click();
+			await expect
+				.poll(() => mocks.putGroupEvent)
+				.toHaveBeenCalledWith(
+					expect.objectContaining({
+						groupDid: GROUP.did,
+						record: expect.objectContaining({
+							name: 'Dawn swim',
+							preferences: expect.objectContaining({ showInDiscovery })
+						})
+					})
+				);
+			expect(mocks.putGroupEvent.mock.calls[0]).not.toHaveProperty('0.placement');
+		}
+	);
 });
 
 describe('a refused group event', () => {

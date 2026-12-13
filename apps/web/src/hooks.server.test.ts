@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const inner = vi.fn();
@@ -7,6 +8,8 @@ const getAuth = vi.fn(() => ({ handle: inner, api: { logout, restoreSession } })
 vi.mock('$app/env', () => ({ building: false, dev: false }));
 vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth }));
 vi.mock('#lib/atproto/server/origin.js', () => ({ restoreDevTunnelOrigin: vi.fn() }));
+const forgetPersonTokens = vi.fn();
+vi.mock('#lib/groups/server/groups.js', () => ({ forgetPersonTokens }));
 
 const { handle } = await import('./hooks.server');
 const { LOGOUT_PATH } = await import('#lib/atproto/settings.js');
@@ -24,7 +27,8 @@ async function respond(
 	isRemoteRequest = false,
 	response = new Response('ok'),
 	method = 'GET',
-	headers: Record<string, string> = {}
+	headers: Record<string, string> = {},
+	jar: Record<string, string> = {}
 ) {
 	inner.mockResolvedValue(response);
 	const url = new URL(`https://atmo.example${path}`);
@@ -32,7 +36,7 @@ async function respond(
 		url,
 		isRemoteRequest,
 		request: new Request(url, { method, headers }),
-		cookies: { serialize }
+		cookies: { serialize, get: (name: string) => jar[name] }
 	};
 	return handle({ event, resolve: vi.fn() } as never);
 }
@@ -90,6 +94,35 @@ describe('signing out', () => {
 		expect(getAuth).not.toHaveBeenCalled();
 		expect(inner).not.toHaveBeenCalled();
 		expect(logout).not.toHaveBeenCalled();
+	});
+
+	/** A `did` cookie as the sign-in library signs it. */
+	async function didCookie(did: string, secret: string): Promise<string> {
+		const value = JSON.stringify({ version: 1, did, sessionId: 's', expiresAt: Date.now() + 1e6 });
+		const key = await crypto.subtle.importKey(
+			'raw',
+			new TextEncoder().encode(secret),
+			{ name: 'HMAC', hash: 'SHA-256' },
+			false,
+			['sign']
+		);
+		const signature = new Uint8Array(
+			await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value))
+		);
+		const text = btoa(String.fromCharCode(...signature));
+		return `${value}.${text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+	}
+
+	it('forgets the group host tokens kept for the person signed out, and only theirs', async () => {
+		Object.assign(env, { COOKIE_SECRET: 'the-secret' });
+		const out = (did: string) => respond(LOGOUT_PATH, false, undefined, 'POST', {}, { did });
+		await out(await didCookie('did:plc:alice', 'the-secret'));
+		expect(forgetPersonTokens).toHaveBeenCalledExactlyOnceWith('did:plc:alice');
+		// One this site did not sign names no one.
+		forgetPersonTokens.mockClear();
+		await out(await didCookie('did:plc:bob', 'another-secret'));
+		await out('{"did":"did:plc:bob"}.');
+		expect(forgetPersonTokens).not.toHaveBeenCalled();
 	});
 
 	it('refuses a sign-out sent from another site', async () => {

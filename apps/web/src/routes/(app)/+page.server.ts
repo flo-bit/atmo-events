@@ -9,6 +9,7 @@ import {
 import { getServerClient } from '#lib/contrail/index.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
+import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { holdsGuestGrant, holdsHostGrant } from '#lib/private-events/scopes.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
 import { myPrivateEvents, type MyPrivateEvent } from '#lib/private-events/server/events.js';
@@ -24,15 +25,25 @@ const GLOBAL_CACHE_TTL_S = 60;
  *  their public ones alone. */
 const PRIVATE_EVENTS_WAIT_MS = 4000;
 
-/** Their own private events, hosted or answered, for Your events. `incomplete` when some may be
- *  missing: a read failed or ran out of time, or there were more than were listed. Never rejects, and
- *  settles within the wait, since the page streams it. */
+/** How long before that wait ends a group still being read is left out, so the rest are shown. */
+const GROUP_EVENTS_MARGIN_MS = 500;
+
+/** Their own private events, hosted or answered, for Your events. With groups on and a grant to act
+ *  for them in groups, also the members-only events of their groups they are going to or interested
+ *  in. `incomplete` when some private ones may be missing: a read failed or ran out of time, or there
+ *  were more than were listed; a group's that could not be read are left out without it. Never
+ *  rejects, and settles within the wait, since the page streams it. */
 async function ownPrivateEvents(
 	caller: CallerSession
 ): Promise<{ events: MyPrivateEvent[]; incomplete: boolean }> {
+	const deadline = Date.now() + PRIVATE_EVENTS_WAIT_MS - GROUP_EVENTS_MARGIN_MS;
 	// Kept going past the wait: a Worker cuts off what a response leaves running, which could leave
 	// their session's lock held and stall their next request.
-	const reading = myPrivateEvents(caller);
+	const reading = myPrivateEvents(caller, {
+		groups: groupsEnabled() && holdsGuestGrant(caller.scope),
+		groupsBy: deadline,
+		keepGoing: (group) => waitUntil(group.catch(() => {}))
+	});
 	waitUntil(reading.catch(() => {}));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<'late'>((resolve) => {
@@ -133,8 +144,9 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 		globalPromise,
 		privateEventsReader(locals)
 	]);
-	// Their private events are read from their own server, which can be slow, so they are streamed
-	// in after the page has drawn. A signed-in person's page is theirs alone, so it is kept nowhere.
+	// Their private events, and their groups' members-only ones, are read from their own server and
+	// their groups' hosts, which can be slow, so they are streamed in after the page has drawn. A
+	// signed-in person's page is theirs alone, so it is kept nowhere.
 	const privateEvents = reader ? ownPrivateEvents(reader) : null;
 	if (locals.did) setHeaders({ 'cache-control': 'private, no-store' });
 

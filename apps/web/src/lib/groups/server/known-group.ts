@@ -4,6 +4,7 @@
 import { isDeclared, readCachedProfiles } from './group';
 import { groupsEnabled } from './enabled';
 import { hasGroupSession } from './sign-in';
+import { errorKind } from './xrpc';
 
 /** False with groups off, before anything is read. Known by its declaration in the index, or by a
  *  link to it the viewer holds here. Never throws: a profile does not fail over a group lookup. */
@@ -12,11 +13,11 @@ export async function isKnownGroup(did: string, viewerDid: string | null): Promi
 	try {
 		if (await isDeclared(did)) return true;
 	} catch (e) {
-		console.warn(`[groups] ${did}: the declaration could not be read for a profile:`, e);
+		console.warn(`[groups] the declaration could not be read for a profile: ${errorKind(e)}`);
 	}
 	if (!viewerDid) return false;
 	return hasGroupSession(did, viewerDid).catch((e) => {
-		console.warn(`[groups] ${did}: the viewer's link could not be read for a profile:`, e);
+		console.warn(`[groups] the viewer's link could not be read for a profile: ${errorKind(e)}`);
 		return false;
 	});
 }
@@ -29,7 +30,7 @@ export async function groupHostName(did: string): Promise<string | null> {
 	try {
 		if (!(await isDeclared(did))) return null;
 	} catch (e) {
-		console.warn(`[groups] ${did}: the declaration could not be read for an event's host:`, e);
+		console.warn(`[groups] the declaration could not be read for an event's host: ${errorKind(e)}`);
 		return null;
 	}
 	return (await readCachedProfiles([did])).get(did)?.name ?? null;

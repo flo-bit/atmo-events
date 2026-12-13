@@ -110,15 +110,6 @@ describe('the groups list', () => {
 		);
 	});
 
-	it('says how many of "Your groups" aren\'t shown, in place of knowing of none', () => {
-		const html = text(page({ signedIn: true, yourGroups: [], yourGroupsNotShown: 3 }));
-		expect(html).toContain("3 more groups aren't shown.");
-		expect(html).not.toContain("atmo doesn't know of any group you're in yet.");
-		expect(text(page({ signedIn: true, yourGroups: [], yourGroupsNotShown: 1 }))).toContain(
-			"1 more group isn't shown."
-		);
-	});
-
 	it('links to what Atmosphere groups are, in a new tab, beside what a group is', () => {
 		const what = [...page({}).matchAll(/<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)]
 			.filter(([, href]) => href === ATMOSPHERE_GROUPS_URL)
