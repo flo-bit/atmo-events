@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import '../../app.css';
 import ReportButton from './ReportButton.svelte';
@@ -133,6 +133,31 @@ it('a prior grant goes straight to the form; a lost reply prevents a second disp
 
 // Enable unconditionally once the permission prop ships in the pinned Kit release.
 describe.skipIf(!import.meta.env.VITE_TEST_REPORT_PERMISSION)('Kit permission step', () => {
+	it('cannot dismiss or start again while Continue is navigating', async () => {
+		mocks.data.reporting = { ...reporting, granted: false };
+		let cancel!: () => void;
+		mocks.request.mockImplementation(
+			() =>
+				new Promise<void>((_, reject) => {
+					cancel = () => reject(new Error('user aborted the permission request'));
+				})
+		);
+		render(ReportButton, { subject: account });
+		await button('Report').click();
+		await button('Continue').click();
+		await expect.poll(() => mocks.request).toHaveBeenCalledOnce();
+		await userEvent.keyboard('{Escape}');
+		await expect.element(page.getByRole('status')).toHaveTextContent('Requesting access…');
+		expect(button('Cancel').query()).toBeNull();
+		expect(button('Continue').query()).toBeNull();
+		expect(mocks.send).not.toHaveBeenCalled();
+		cancel();
+		await expect.element(button('Cancel')).toBeVisible();
+		await button('Cancel').click();
+		expect(mocks.request).toHaveBeenCalledOnce();
+		expect(sessionStorage.getItem('rsvp:report-return')).toBeNull();
+	});
+
 	it('only Continue asks, and a rejected start sends nothing', async () => {
 		mocks.data.reporting = { ...reporting, granted: false };
 		mocks.request.mockRejectedValue(new Error('denied'));
