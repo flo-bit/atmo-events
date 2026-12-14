@@ -110,6 +110,25 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
 	});
 
+	it('tells the page of a refusal once it has reloaded, and of nothing else', async () => {
+		const order: string[] = [];
+		mocks.invalidateAll.mockImplementationOnce(async () => void order.push('reloaded'));
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, GROUP, () =>
+			order.push('told')
+		);
+		mocks.rsvpToMembersOnlyEvent.mockImplementationOnce(async () => error(409, 'other-account'));
+		await expect(
+			adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going })
+		).rejects.toMatchObject({ status: 409 });
+		expect(order).toEqual(['reloaded', 'told']);
+		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => {
+			throw new TypeError('Failed to fetch');
+		});
+		await expect(adapter.deleteRecord({ collection: RSVP, rkey: RKEY })).rejects.toThrow(TypeError);
+		await adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going });
+		expect(order).toEqual(['reloaded', 'told']);
+	});
+
 	it('links the event to its own members-only page, not a public one', () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		expect(adapter.urls?.event?.(GROUP, RKEY)).toBe(`/(app)/groups/${GROUP}/events/${RKEY}`);

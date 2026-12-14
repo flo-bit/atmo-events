@@ -24,54 +24,65 @@
 		displayName: user.profile?.displayName,
 		avatar: user.profile?.avatar
 	});
+	// The view keeps an answer just made or removed past a reload of the page, so it is built anew
+	// for another account or event, and after each refusal.
+	let refusals = $state(0);
 </script>
 
 <svelte:head><meta name="robots" content="noindex" /></svelte:head>
 
 {#if data.view === 'event'}
-	{@const adapter = createMembersOnlyRsvpAdapter(data.group.did, data.rkey, viewer, data.actorDid)}
-	<!-- It has no public page to share, so the page offers no Bluesky post. -->
-	<EventView {data} {adapter} {viewer} pageUrl={new URL(page.url.href)} share={false}>
-		{#snippet extraActions()}
-			<!-- Private only while its calendar is still for members alone, as read now. -->
-			<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
-				{#if data.calendarPrivacy === 'private'}
-					<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />Members only. Only
-					members of {data.group.name} can see it.
-				{:else if data.calendarPrivacy === 'public'}
-					This event's calendar can now be read by more than the members of {data.group.name}, so it
-					is no longer private.
-				{:else}
-					Whether this event is still for the members of {data.group.name} alone couldn't be checked just
-					now.
+	{@const adapter = createMembersOnlyRsvpAdapter(
+		data.group.did,
+		data.rkey,
+		viewer,
+		data.actorDid,
+		() => refusals++
+	)}
+	{#key [viewer.did, data.group.did, data.actorDid, data.rkey, refusals].join(' ')}
+		<!-- It has no public page to share, so the page offers no Bluesky post. -->
+		<EventView {data} {adapter} {viewer} pageUrl={new URL(page.url.href)} share={false}>
+			{#snippet extraActions()}
+				<!-- Private only while its calendar is still for members alone, as read now. -->
+				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
+					{#if data.calendarPrivacy === 'private'}
+						<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />Members only. Only
+						members of {data.group.name} can see it.
+					{:else if data.calendarPrivacy === 'public'}
+						This event's calendar can now be read by more than the members of {data.group.name}, so
+						it is no longer private.
+					{:else}
+						Whether this event is still for the members of {data.group.name} alone couldn't be checked
+						just now.
+					{/if}
+				</p>
+				{#if data.answersPartial}
+					<p class="text-base-600 dark:text-base-400 text-sm" data-testid="answers-partial">
+						Some members' RSVPs couldn't be read just now, so there may be more than these.
+					</p>
 				{/if}
-			</p>
-			{#if data.answersPartial}
-				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="answers-partial">
-					Some members' RSVPs couldn't be read just now, so there may be more than these.
-				</p>
-			{/if}
-			{#if !data.canRsvp}
-				<p class="text-base-600 dark:text-base-400 text-sm" role="status">
-					To RSVP, allow atmo to act for you in groups on
-					<a
-						class="text-accent-600 dark:text-accent-400 hover:underline"
-						href={resolve('/(app)/groups/[actor]', { actor: data.group.did })}>the group's page</a
-					>.
-				</p>
-			{/if}
-			{#if data.canEdit}
-				<Button
-					variant="secondary"
-					class="w-full"
-					href={resolve('/(app)/groups/[actor]/events/[rkey]/edit', {
-						actor: data.group.did,
-						rkey: data.rkey
-					})}>Edit event</Button
-				>
-			{/if}
-		{/snippet}
-	</EventView>
+				{#if !data.canRsvp}
+					<p class="text-base-600 dark:text-base-400 text-sm" role="status">
+						To RSVP, allow atmo to act for you in groups on
+						<a
+							class="text-accent-600 dark:text-accent-400 hover:underline"
+							href={resolve('/(app)/groups/[actor]', { actor: data.group.did })}>the group's page</a
+						>.
+					</p>
+				{/if}
+				{#if data.canEdit}
+					<Button
+						variant="secondary"
+						class="w-full"
+						href={resolve('/(app)/groups/[actor]/events/[rkey]/edit', {
+							actor: data.group.did,
+							rkey: data.rkey
+						})}>Edit event</Button
+					>
+				{/if}
+			{/snippet}
+		</EventView>
+	{/key}
 {:else}
 	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
 		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Members-only event</h1>

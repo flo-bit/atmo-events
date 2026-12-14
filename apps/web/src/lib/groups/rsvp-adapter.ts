@@ -26,11 +26,19 @@ export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,
 	viewer: EditorViewer,
-	author = groupDid
+	author = groupDid,
+	refused?: () => void
 ): EditorAdapter {
 	const own = author === groupDid;
 	const theirs = own ? {} : { author };
 	const viewerDid = viewer.did ?? '';
+	const reload = async (e: unknown): Promise<never> => {
+		if (isRefusal(e)) {
+			await invalidateAll();
+			refused?.();
+		}
+		throw e;
+	};
 	return {
 		...createInAppAdapter({ viewer }),
 		// The kit links the event to its public page unless told otherwise, which has none. Its
@@ -62,10 +70,7 @@ export function createMembersOnlyRsvpAdapter(
 				status,
 				cid,
 				viewerDid
-			}).catch(async (e) => {
-				if (isRefusal(e)) await invalidateAll();
-				throw e;
-			});
+			}).catch(reload);
 			// Under the key the server chose, in the group's calendar space.
 			return {
 				uri: spaceRecordUri(calendarSpaceUri(groupDid), viewer.did ?? '', collection, saved)
@@ -73,10 +78,7 @@ export function createMembersOnlyRsvpAdapter(
 		},
 		async deleteRecord({ collection }) {
 			if (collection !== RSVP_COLLECTION) nothingElse();
-			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs, viewerDid }).catch(async (e) => {
-				if (isRefusal(e)) await invalidateAll();
-				throw e;
-			});
+			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs, viewerDid }).catch(reload);
 		},
 		createRecord: nothingElse,
 		uploadBlob: nothingElse,
