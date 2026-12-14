@@ -33,6 +33,7 @@ import {
 	readOwnAnswers,
 	readOwnAnswersAtTheirServer,
 	readWriters,
+	OWN_ANSWERS_LIMIT,
 	writesThere,
 	type CalendarPrivacy,
 	type OwnRecord
@@ -51,7 +52,9 @@ const REFUSALS = {
 	unchecked: "Your RSVP couldn't be saved just now. Try again shortly.",
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
-	refused: "Your server didn't take the change, so nothing changed."
+	refused: "Your server didn't take the change, so nothing changed.",
+	full: `You have ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, the most atmo reads, so it won't add another. Remove one of them first.`,
+	'over-limit': `You have more than ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, more than atmo reads, so nothing changed. Remove some of them in another app first.`
 } as const;
 
 /** In words a page can show; a server's own message is never kept. */
@@ -207,10 +210,10 @@ export async function readMembersOnlyEventPage(
 	}
 	const event = await readMembersOnlyEvent(reader, group.did, rkey, space, author);
 	if (!event) return null;
-	const [own, privacy, answers] = await Promise.all([
+	const [ownRead, privacy, answers] = await Promise.all([
 		// Their own, read once, for their RSVP and the roster alike: undefined when unread.
 		readOwnAnswers(reader, caller.did, space).then(
-			(found) => found.byEventUri.get(event.uri)?.[0] ?? null,
+			(found) => ({ answer: found.byEventUri.get(event.uri)?.[0] ?? null, cutOff: found.cutOff }),
 			(e) => {
 				if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
 				return undefined;
@@ -231,6 +234,7 @@ export async function readMembersOnlyEventPage(
 				})
 		)
 	]);
+	const own = ownRead?.answer;
 	if (own) answers.byMember.set(caller.did, own.status);
 	const named = await attendeesOf(answers.byMember, author === group.did ? null : author);
 	return {
@@ -240,7 +244,8 @@ export async function readMembersOnlyEventPage(
 		viewerKey: own?.key ?? null,
 		privacy,
 		attendees: named.attendees,
-		answersPartial: answers.partial || own === undefined
+		// Theirs too: unread, or past the most read, where theirs may be.
+		answersPartial: answers.partial || !ownRead || ownRead.cutOff
 	};
 }
 
@@ -298,8 +303,11 @@ export async function putMembersOnlyRsvp(
 	if (privacy === 'public') throw new RsvpRefused('not-private');
 	if (privacy !== 'private') throw new RsvpRefused('unchecked');
 	// Past the most read, theirs may be among those left, and a new one would be a second answer.
-	if (own.cutOff) throw new RsvpRefused('unchecked');
+	if (own.cutOff) throw new RsvpRefused('over-limit');
 	const theirs = own.byEventUri.get(eventUri)?.[0];
+	// A new answer adds one: past the most read, no listing of theirs there would be whole, and
+	// every save and Remove of theirs there would be refused.
+	if (!theirs && own.total >= OWN_ANSWERS_LIMIT) throw new RsvpRefused('full');
 	const key = theirs?.key ?? TID.now();
 	const repo = createSpaceRepo(caller);
 	// Theirs is written over only as it was read: not once it has changed, or another app has put
@@ -370,7 +378,7 @@ export async function deleteMembersOnlyRsvp(
 		throw writeRefused(e);
 	});
 	// Past the most read, an answer of theirs may be among those left, and would stay.
-	if (found.cutOff) throw new RsvpRefused('unchecked');
+	if (found.cutOff) throw new RsvpRefused('over-limit');
 	const repo = createSpaceRepo(caller);
 	for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
 		try {

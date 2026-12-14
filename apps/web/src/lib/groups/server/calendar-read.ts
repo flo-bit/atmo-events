@@ -659,6 +659,9 @@ export interface OwnAnswers {
 	/** Every record of theirs there that names each event, a valid answer or not: what taking
 	 *  their answer back removes, so none is left that another app may still show. */
 	recordsByEventUri: Map<string, OwnRecord[]>;
+	/** How many records of theirs there are there, to any event or none: past `OWN_ANSWERS_LIMIT`
+	 *  no listing of them is whole, so a save adds none at it. */
+	total: number;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
 }
@@ -811,7 +814,7 @@ function answersOf(
 		}
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, recordsByEventUri, cutOff };
+	return { byEventUri, recordsByEventUri, total: records.length, cutOff };
 }
 
 /** The most members whose answers an event's page reads. */

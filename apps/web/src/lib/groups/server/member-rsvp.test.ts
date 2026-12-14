@@ -246,26 +246,6 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
 
-	it('is refused, unsent, past the most answers read, where theirs to the event may be', async () => {
-		for (let i = 0; i <= 1000; i++) {
-			calendar.state.rsvps.set(`${BOB}/3lmany${i}`, {
-				$type: 'community.lexicon.calendar.rsvp',
-				status: 'community.lexicon.calendar.rsvp#going',
-				subject: {
-					uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/other${i}`,
-					cid: ANSWER_CID
-				},
-				createdAt: '2026-11-01T00:00:00Z'
-			});
-		}
-		const cid = await shownCid();
-		const before = calendar.state.rsvps.size;
-		await expect(
-			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })
-		).rejects.toMatchObject({ reason: 'unchecked' });
-		expect(calendar.state.rsvps.size).toBe(before);
-	});
-
 	it('saved from two pages at once makes two answers, of which the newest shows and counts, until the next save', async () => {
 		const cid = await shownCid();
 		// Each save reads their answers before either writes, as two tabs saving at once can.
@@ -584,25 +564,6 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(other);
 	});
 
-	it('is not taken back when they wrote more answers there than are read', async () => {
-		for (let i = 0; i <= 1000; i++) {
-			calendar.state.rsvps.set(`${BOB}/3lmany${i}`, {
-				...gardenAnswer('going', '2026-11-01T00:00:00Z'),
-				subject: {
-					uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/other${i}`,
-					cid: ANSWER_CID
-				}
-			});
-		}
-		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('interested', '2026-11-01T00:00:00Z'));
-		const before = calendar.state.rsvps.size;
-		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
-			reason: 'unchecked'
-		});
-		expect(writes().filter(([, nsid]) => nsid === 'com.atproto.space.deleteRecord')).toEqual([]);
-		expect(calendar.state.rsvps.size).toBe(before);
-	});
-
 	describe('read from their own server, whatever the group host says', () => {
 		const another = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
@@ -791,6 +752,76 @@ describe('their own answers, read whole before any of them is changed or taken b
 		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
 		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/${key}`]);
 	});
+});
+
+describe('the most answers of theirs in the calendar that atmo reads', () => {
+	const RSVP = 'community.lexicon.calendar.rsvp';
+	const answerTo = (to: string, status = 'going') => ({
+		$type: RSVP,
+		status: `${RSVP}#${status}`,
+		subject: {
+			uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/${to}`,
+			cid: ANSWER_CID
+		},
+		createdAt: '2026-11-01T00:00:00.000Z'
+	});
+	/** `n` answers of Bob's to other events, listed a hundred to a page. */
+	const answered = (n: number) => {
+		for (let i = 0; i < n; i++) {
+			calendar.state.rsvps.set(`${BOB}/3lm${String(i).padStart(4, '0')}`, answerTo(`other${i}`));
+		}
+	};
+	const lists = () =>
+		calendar.state.sent.filter(([, nsid]) => nsid === 'com.atproto.space.listRecords');
+
+	it('takes a new answer at 999, and Remove right after reads all 1,000 and takes it back', async () => {
+		answered(999);
+		const cid = await shownCid();
+		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		expect(calendar.state.rsvps.size).toBe(1000);
+		calendar.state.sent.length = 0;
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		// Ten full pages, and the empty one their server names after the last.
+		expect(lists()).toHaveLength(11);
+		expect(calendar.state.rsvps.has(`${BOB}/${key}`)).toBe(false);
+		expect(calendar.state.rsvps.size).toBe(999);
+	}, 60_000);
+
+	it('takes no new answer at 1,000, and says why, but changes and takes back one there', async () => {
+		answered(1000);
+		const cid = await shownCid();
+		const refused = putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		await expect(refused).rejects.toMatchObject({ reason: 'full' });
+		await expect(refused).rejects.toThrow(/You have 1,000 RSVPs in this group's calendar/);
+		expect(writes()).toEqual([]);
+		// With none to the event, Remove reads them all and has nothing to do.
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		// One of them on the fifth page an answer to the event: changed in place, and taken back.
+		calendar.state.rsvps.set(`${BOB}/3lm0550`, answerTo('r1', 'interested'));
+		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })).toBe(
+			'3lm0550'
+		);
+		expect(calendar.state.rsvps.size).toBe(1000);
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(calendar.state.rsvps.size).toBe(999);
+	}, 60_000);
+
+	it('changes nothing at 1,001, which another app made, and the page says there may be more', async () => {
+		answered(1001);
+		calendar.state.rsvps.set(`${BOB}/3lm0500`, answerTo('r1', 'interested'));
+		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
+		expect(page?.answersPartial).toBe(true);
+		const cid = page!.event.cid!;
+		calendar.state.sent.length = 0;
+		await expect(
+			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })
+		).rejects.toMatchObject({ reason: 'over-limit' });
+		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+			reason: 'over-limit'
+		});
+		expect(writes()).toEqual([]);
+		expect(calendar.state.rsvps.size).toBe(1001);
+	}, 60_000);
 });
 
 describe('an answer of theirs changed between its read and its change', () => {
