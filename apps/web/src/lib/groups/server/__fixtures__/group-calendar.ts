@@ -196,8 +196,25 @@ export function fakeCalendar() {
 			const rkey = String(body.rkey ?? '');
 			if (who !== 'group') {
 				const key = `${who}/${rkey}`;
-				if (!spaceAt(body.space) || body.repo !== who) return fail(400, 'InvalidRequest');
+				if (body.space !== CALENDAR || body.repo !== who) return fail(400, 'InvalidRequest');
 				const kept = body.collection === EVENT ? state.memberEvents : state.rsvps;
+				// Their own records there, read and deleted with their own session, which asks the
+				// host nothing: their repo stays theirs once they are out, or the calendar is gone.
+				if (nsid === 'com.atproto.space.listRecords') {
+					const records = [...kept]
+						.filter(([at]) => at.startsWith(`${who}/`))
+						.map(([at, value]) => ({
+							collection: String(body.collection),
+							rkey: at.slice(who.length + 1),
+							value
+						}));
+					return Response.json({ records: await listed(records) });
+				}
+				if (nsid === 'com.atproto.space.deleteRecord') {
+					kept.delete(key);
+					return Response.json({});
+				}
+				if (!spaceAt(body.space)) return fail(400, 'InvalidRequest');
 				if (nsid === 'com.atproto.space.createRecord' && kept.has(key))
 					return fail(400, 'RecordAlreadyExists');
 				if (nsid === 'com.atproto.space.putRecord' || nsid === 'com.atproto.space.createRecord') {
@@ -205,7 +222,6 @@ export function fakeCalendar() {
 					const uri = `${body.space}/${who}/${body.collection}/${rkey}`;
 					return Response.json({ uri, cid: await recordCid(body.record) });
 				}
-				if (nsid === 'com.atproto.space.deleteRecord') kept.delete(key);
 				return Response.json({});
 			}
 			switch (nsid) {

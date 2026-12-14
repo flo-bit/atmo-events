@@ -436,6 +436,87 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
+
+	describe('once the host keeps them out of the calendar', () => {
+		const another = {
+			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
+			subject: { uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/r2`, cid: ANSWER_CID }
+		};
+		const deletes = () => writes().filter(([, nsid]) => nsid === 'com.atproto.space.deleteRecord');
+		const keptOut = {
+			'taken out of the group': () => calendar.state.readers.clear(),
+			'the calendar is gone': () => {
+				calendar.state.policy = null;
+			}
+		};
+
+		it.each(Object.entries(keptOut))(
+			'reads them from their own server, %s, and takes back each answer to the event, under any key',
+			async (_, keepOut) => {
+				// Under the event's key, another app's answer to another event; under keys of their
+				// own, two of theirs to the event, as atmo.garden keys them, or atmo once the event's
+				// key is taken.
+				calendar.state.rsvps.set(`${BOB}/r1`, another);
+				calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+				calendar.state.rsvps.set(`${BOB}/3lother`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+				keepOut();
+				calendar.state.sent.length = 0;
+				await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+				expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/r1`]);
+				expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(another);
+				expect(writes()).toContainEqual([
+					BOB,
+					'com.atproto.space.listRecords',
+					expect.objectContaining({
+						space: CALENDAR,
+						repo: BOB,
+						collection: 'community.lexicon.calendar.rsvp'
+					})
+				]);
+				expect(deletes().map(([, , body]) => body.rkey)).toEqual(['3lgarden', '3lother']);
+			}
+		);
+
+		it('deletes nothing when no answer of theirs is to the event', async () => {
+			calendar.state.rsvps.set(`${BOB}/r1`, another);
+			calendar.state.readers.clear();
+			await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+			expect(deletes()).toEqual([]);
+			expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(another);
+		});
+
+		it('is refused, and deletes nothing, when their own server does not give their answers', async () => {
+			calendar.state.rsvps.set(`${BOB}/r1`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+			calendar.state.readers.clear();
+			const refusedBy = async (answer: Response) => {
+				calendar.state.refuse.set('com.atproto.space.listRecords', answer);
+				return deleteMembersOnlyRsvp(bob(), GROUP, 'r1').catch((e: RsvpRefused) => e.reason);
+			};
+			expect(await refusedBy(new Response('busy', { status: 502 }))).toBe('unchecked');
+			expect(await refusedBy(Response.json({ error: 'SpaceNotFound' }, { status: 400 }))).toBe(
+				'refused'
+			);
+			expect(await refusedBy(Response.json({ error: 'ScopeMissing' }, { status: 403 }))).toBe(
+				'no-grant'
+			);
+			expect(deletes()).toEqual([]);
+			expect(calendar.state.rsvps.size).toBe(1);
+		});
+
+		it('is refused, and deletes nothing, past the most answers read', async () => {
+			for (let i = 0; i <= 1000; i++) {
+				calendar.state.rsvps.set(`${BOB}/3lmany${i}`, another);
+			}
+			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+			calendar.state.readers.clear();
+			const before = calendar.state.rsvps.size;
+			await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+				reason: 'unchecked'
+			});
+			expect(deletes()).toEqual([]);
+			expect(calendar.state.rsvps.size).toBe(before);
+		});
+	});
 });
 
 describe("who is going, on a members-only event's page", () => {

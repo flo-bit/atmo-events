@@ -75,7 +75,12 @@ export function createMembersOnlyRsvpAdapter(
 		},
 		async deleteRecord({ collection }) {
 			if (collection !== RSVP_COLLECTION) nothingElse();
-			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs });
+			// Refused, the page is fetched again, so it shows the event as it is for them now: not
+			// there, once the group keeps them out of its calendar.
+			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs }).catch(async (e) => {
+				if (isRefusal(e)) await invalidateAll();
+				throw e;
+			});
 		},
 		createRecord: nothingElse,
 		uploadBlob: nothingElse,

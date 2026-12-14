@@ -31,9 +31,11 @@ import {
 	readEventAnswers,
 	readListedEventAnswers,
 	readOwnAnswers,
+	readOwnAnswersAtTheirServer,
 	readWriters,
 	writesThere,
-	type CalendarPrivacy
+	type CalendarPrivacy,
+	type OwnAnswers
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
@@ -58,8 +60,9 @@ export class RsvpRefused extends Error {
 	}
 }
 
-/** A write their own server did not take, in the page's words: an outage is worth trying again;
- *  a sign-in that no longer holds the permission is theirs to allow again; anything else, refused. */
+/** A write their own server did not take, or a read of their own records there, in the page's
+ *  words: an outage is worth trying again; a sign-in that no longer holds the permission is theirs
+ *  to allow again; anything else, refused. */
 function writeRefused(e: unknown): RsvpRefused {
 	if (isUngranted(e) || isGroupsError(e, 'reauthorize')) return new RsvpRefused('no-grant');
 	if (isGroupsError(e, 'unavailable') || !isGroupsError(e)) return new RsvpRefused('unchecked');
@@ -328,9 +331,35 @@ export async function putMembersOnlyRsvp(
 	return key;
 }
 
+/** Their answers in the calendar, to take one back: read as any read of the calendar is, with a
+ *  credential from its host; kept out of it, as once taken out of the group or when the calendar
+ *  or the group is gone, read from their own server with their own sign-in. Unread there too,
+ *  refused, so nothing is deleted that was not read as theirs to the event. */
+async function answersToTakeBack(
+	caller: CallerSession,
+	group: GroupAt,
+	space: string
+): Promise<OwnAnswers> {
+	try {
+		return await readOwnAnswers(groups().person(caller).reader(group), caller.did, space);
+	} catch (e) {
+		if (isUngranted(e)) throw new RsvpRefused('no-grant');
+		if (!isKeptOut(e)) {
+			console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
+			throw new RsvpRefused('unchecked');
+		}
+	}
+	try {
+		return await readOwnAnswersAtTheirServer(caller, space);
+	} catch (e) {
+		console.error(`[groups] a member's answers unread at their own server: ${errorKind(e)}`);
+		throw writeRefused(e);
+	}
+}
+
 /** Takes back every answer of theirs to the event (by `author`, the group by default), whichever
- *  app wrote it, so none is left to read as theirs; with none found, nothing, so a record of
- *  another app's under the event's key stays. */
+ *  app wrote it and under whatever key, so none is left to read as theirs; with none found,
+ *  nothing, so a record of another app's under the event's key stays. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -346,23 +375,10 @@ export async function deleteMembersOnlyRsvp(
 	if (!group) return;
 	const space = calendarSpaceUri(groupDid);
 	const eventUri = membersOnlyEventUri(groupDid, rkey, space, author);
-	const fallback = await defaultAnswerKey(groupDid, author, rkey);
-	// Their answers to the event as read: only those are taken back. Kept out, which their own
-	// answers cannot be read past, the one under the key atmo writes it under.
-	const keys = await readOwnAnswers(groups().person(caller).reader(group), caller.did, space)
-		.then((found) => {
-			// Past the most read, an answer of theirs may be among those left, and would stay.
-			if (found.cutOff) throw new RsvpRefused('unchecked');
-			return (found.byEventUri.get(eventUri) ?? []).map((answer) => answer.key);
-		})
-		.catch((e) => {
-			if (e instanceof RsvpRefused) throw e;
-			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			// Taken out of the group, or it is gone: their own repo still takes the delete.
-			if (isKeptOut(e)) return [fallback];
-			console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
-			throw new RsvpRefused('unchecked');
-		});
+	const found = await answersToTakeBack(caller, group, space);
+	// Past the most read, an answer of theirs may be among those left, and would stay.
+	if (found.cutOff) throw new RsvpRefused('unchecked');
+	const keys = (found.byEventUri.get(eventUri) ?? []).map((answer) => answer.key);
 	for (const key of keys) {
 		try {
 			await createSpaceRepo(caller).delete(space, RSVP_COLLECTION, key);

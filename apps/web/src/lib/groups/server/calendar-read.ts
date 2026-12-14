@@ -670,6 +670,34 @@ export async function readOwnAnswers(
 		}
 		throw e;
 	}
+	return { byEventUri: answersByEvent(space, records), cutOff };
+}
+
+/** The member's own answers in the calendar as `readOwnAnswers` gives them, read from their own
+ *  server with their own sign-in: no credential, so it holds once the host keeps them out of the
+ *  calendar, or the calendar or the group is gone, as their repo there stays theirs. Only to take
+ *  their own answers back: what they may see of the calendar is the host's to say. */
+export async function readOwnAnswersAtTheirServer(
+	caller: CallerSession,
+	space: string
+): Promise<OwnAnswers> {
+	let records: SpaceRecord[];
+	let cutOff: boolean;
+	try {
+		({ records, cutOff } = await createSpaceRepo(caller).list(space, RSVP_COLLECTION, {
+			max: OWN_ANSWERS_LIMIT
+		}));
+	} catch (e) {
+		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
+			return { byEventUri: new Map(), cutOff: false };
+		}
+		throw e;
+	}
+	return { byEventUri: answersByEvent(space, records), cutOff };
+}
+
+/** Their valid answers among `records`, by the address of the event each names, newest first. */
+function answersByEvent(space: string, records: SpaceRecord[]): Map<string, OwnAnswer[]> {
 	const byEventUri = new Map<string, OwnAnswer[]>();
 	for (const { rkey, value } of records) {
 		const valid = validAnswer(value);
@@ -678,7 +706,7 @@ export async function readOwnAnswers(
 		byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, cutOff };
+	return byEventUri;
 }
 
 /** The address of the event that a record in a member's repo there answers, as `readOwnAnswers`
