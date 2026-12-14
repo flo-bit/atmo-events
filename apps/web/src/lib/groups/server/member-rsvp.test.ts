@@ -633,6 +633,40 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(other);
 	});
 
+	it.each<[string, () => Response, string]>([
+		[
+			'their server refuses the next delete',
+			() => Response.json({ error: 'ScopeMissing' }, { status: 403 }),
+			'no-grant'
+		],
+		['their server is down for the next', () => new Response('busy', { status: 502 }), 'unchecked']
+	])('says only part was removed, not that nothing changed, when %s', async (_, second, alone) => {
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+		calendar.state.rsvps.set(`${BOB}/3lother`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+		// Their server lists 3lother first, deletes it, and refuses the delete after.
+		const failing = (from: number) => {
+			let deletes = 0;
+			return {
+				...bob(),
+				handle: async (pathname: string, init: RequestInit) =>
+					pathname.includes('com.atproto.space.deleteRecord') && ++deletes >= from
+						? second()
+						: calendar.personHandle(BOB)(pathname, init)
+			};
+		};
+		const partly = deleteMembersOnlyRsvp(failing(2), GROUP, 'r1');
+		await expect(partly).rejects.toMatchObject({ reason: 'partly-removed' });
+		await expect(partly).rejects.toThrow(/Try again to remove the rest/);
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lgarden`]);
+		// With nothing deleted yet, it says what it says alone.
+		await expect(deleteMembersOnlyRsvp(failing(1), GROUP, 'r1')).rejects.toMatchObject({
+			reason: alone
+		});
+		// Tried again, the rest goes.
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(calendar.state.rsvps.size).toBe(0);
+	});
+
 	describe('read from their own server, whatever the group host says', () => {
 		const another = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),

@@ -53,6 +53,8 @@ const REFUSALS = {
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
 	refused: "Your server didn't take the change, so nothing changed.",
+	'partly-removed':
+		'Only part of your RSVP was removed, so it may still show. Try again to remove the rest.',
 	'other-account':
 		"You're signed in as another account than when this page loaded, so nothing changed. Reload to RSVP as that account.",
 	'not-cleaned':
@@ -379,7 +381,8 @@ export async function putMembersOnlyRsvp(
  *  once it keeps them out, and once the calendar or the group is gone or not found. Unread, or more
  *  than are read, it is refused, so nothing is deleted that was not read as theirs to the event.
  *  Each is read again just before it goes (`standing`): one that no longer names the event stays,
- *  and one changed since stops it there, refused. With none found, nothing, so a record of
+ *  and one changed since stops it there, refused. Stopped after some are deleted, it is refused
+ *  `partly-removed`, so the page says what is left. With none found, nothing, so a record of
  *  another app's under the event's key stays. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
@@ -397,17 +400,21 @@ export async function deleteMembersOnlyRsvp(
 	// Past the most read, an answer of theirs may be among those left, and would stay.
 	if (found.cutOff) throw new RsvpRefused('over-limit');
 	const repo = createSpaceRepo(caller);
+	let removed = 0;
+	const stopped = (refusal: RsvpRefused) =>
+		removed > 0 ? new RsvpRefused('partly-removed') : refusal;
 	for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
 		try {
 			const now = await standing(repo, space, eventUri, seen);
 			if (now === 'gone' || now === 'elsewhere') continue;
-			if (now === 'changed') throw new RsvpRefused('answer-changed');
+			if (now === 'changed') throw stopped(new RsvpRefused('answer-changed'));
 			await repo.delete(space, RSVP_COLLECTION, seen.key);
+			removed++;
 		} catch (e) {
 			if (e instanceof RsvpRefused) throw e;
 			if (isRefusal(e, 'record-not-found')) continue;
 			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
-			throw writeRefused(e);
+			throw stopped(writeRefused(e));
 		}
 	}
 }
