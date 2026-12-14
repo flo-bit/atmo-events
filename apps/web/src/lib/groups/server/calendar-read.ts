@@ -664,9 +664,10 @@ export function readOwnAnswers(
 }
 
 /** The member's own answers in the calendar as `readOwnAnswers` gives them, read from their own
- *  server with their own sign-in: no credential, so it holds once the host keeps them out of the
- *  calendar, or the calendar or the group is gone, as their repo there stays theirs. Only to take
- *  their own answers back: what they may see of the calendar is the host's to say. */
+ *  server with their own sign-in: no credential and no host asked, so it reads alike while the
+ *  host lets them read the calendar, once it keeps them out, and once the calendar or the group is
+ *  gone, as their repo there stays theirs. Only to take their own answers back: what they may see
+ *  of the calendar is the host's to say. */
 export function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string

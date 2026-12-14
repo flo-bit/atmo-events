@@ -33,8 +33,7 @@ import {
 	readOwnAnswersAtTheirServer,
 	readWriters,
 	writesThere,
-	type CalendarPrivacy,
-	type OwnAnswers
+	type CalendarPrivacy
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
@@ -298,40 +297,14 @@ export async function putMembersOnlyRsvp(
 	return key;
 }
 
-/** Their answers in the calendar, to take one back: read as any read of the calendar is, with a
- *  credential from its host; kept out of it, as once taken out of the group or when the calendar
- *  or the group is gone, or with no group host to ask (`group` null: the group not found, or at a
- *  host this site does not ask), read from their own server with their own sign-in, which asks no
- *  host. Unread there too, refused, so nothing is deleted that was not read as theirs to the event. */
-async function answersToTakeBack(
-	caller: CallerSession,
-	group: GroupAt | null,
-	space: string
-): Promise<OwnAnswers> {
-	if (group) {
-		try {
-			return await readOwnAnswers(groups().person(caller).reader(group), caller.did, space);
-		} catch (e) {
-			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			if (!isKeptOut(e)) {
-				console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
-				throw new RsvpRefused('unchecked');
-			}
-		}
-	}
-	try {
-		return await readOwnAnswersAtTheirServer(caller, space);
-	} catch (e) {
-		console.error(`[groups] a member's answers unread at their own server: ${errorKind(e)}`);
-		throw writeRefused(e);
-	}
-}
-
 /** Takes back every answer of theirs to the event (by `author`, the group by default), whichever
  *  app wrote it and under whatever key, so none is left to read as theirs: every record of theirs
  *  there that names the event, even one this site would not count (a status it does not know, a
- *  malformed CID), which another app may. With none found, nothing, so a record of another app's
- *  under the event's key stays. */
+ *  malformed CID), which another app may. Their answers are read from their own server with their
+ *  own sign-in, which asks no host, so it goes alike while the host lets them read the calendar,
+ *  once it keeps them out, and once the calendar or the group is gone or not found. Unread, or more
+ *  than are read, it is refused, so nothing is deleted that was not read as theirs to the event.
+ *  With none found, nothing, so a record of another app's under the event's key stays. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -339,19 +312,18 @@ export async function deleteMembersOnlyRsvp(
 	author = groupDid
 ): Promise<void> {
 	if (!holdsGuestGrant(caller.scope)) throw new RsvpRefused('no-grant');
-	const group = await pinnedGroup(groupDid).catch((e) => {
-		console.error(`[groups] the group unread to take back an RSVP: ${errorKind(e)}`);
-		throw new RsvpRefused('unchecked');
-	});
 	const space = calendarSpaceUri(groupDid);
 	const eventUri = membersOnlyEventUri(groupDid, rkey, space, author);
-	// Their answers are on their own server wherever the group is, or whether it is found at all.
-	const found = await answersToTakeBack(caller, group, space);
+	const found = await readOwnAnswersAtTheirServer(caller, space).catch((e: unknown) => {
+		console.error(`[groups] a member's answers unread at their own server: ${errorKind(e)}`);
+		throw writeRefused(e);
+	});
 	// Past the most read, an answer of theirs may be among those left, and would stay.
 	if (found.cutOff) throw new RsvpRefused('unchecked');
+	const repo = createSpaceRepo(caller);
 	for (const key of found.keysByEventUri.get(eventUri) ?? []) {
 		try {
-			await createSpaceRepo(caller).delete(space, RSVP_COLLECTION, key);
+			await repo.delete(space, RSVP_COLLECTION, key);
 		} catch (e) {
 			if (isRefusal(e, 'record-not-found')) continue;
 			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
