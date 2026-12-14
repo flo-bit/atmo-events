@@ -333,20 +333,23 @@ export async function putMembersOnlyRsvp(
 
 /** Their answers in the calendar, to take one back: read as any read of the calendar is, with a
  *  credential from its host; kept out of it, as once taken out of the group or when the calendar
- *  or the group is gone, read from their own server with their own sign-in. Unread there too,
- *  refused, so nothing is deleted that was not read as theirs to the event. */
+ *  or the group is gone, or with no group host to ask (`group` null: the group not found, or at a
+ *  host this site does not ask), read from their own server with their own sign-in, which asks no
+ *  host. Unread there too, refused, so nothing is deleted that was not read as theirs to the event. */
 async function answersToTakeBack(
 	caller: CallerSession,
-	group: GroupAt,
+	group: GroupAt | null,
 	space: string
 ): Promise<OwnAnswers> {
-	try {
-		return await readOwnAnswers(groups().person(caller).reader(group), caller.did, space);
-	} catch (e) {
-		if (isUngranted(e)) throw new RsvpRefused('no-grant');
-		if (!isKeptOut(e)) {
-			console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
-			throw new RsvpRefused('unchecked');
+	if (group) {
+		try {
+			return await readOwnAnswers(groups().person(caller).reader(group), caller.did, space);
+		} catch (e) {
+			if (isUngranted(e)) throw new RsvpRefused('no-grant');
+			if (!isKeptOut(e)) {
+				console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
+				throw new RsvpRefused('unchecked');
+			}
 		}
 	}
 	try {
@@ -371,10 +374,9 @@ export async function deleteMembersOnlyRsvp(
 		console.error(`[groups] the group unread to take back an RSVP: ${errorKind(e)}`);
 		throw new RsvpRefused('unchecked');
 	});
-	// At a host this site does not ask: nothing of theirs was written there from here.
-	if (!group) return;
 	const space = calendarSpaceUri(groupDid);
 	const eventUri = membersOnlyEventUri(groupDid, rkey, space, author);
+	// Their answers are on their own server wherever the group is, or whether it is found at all.
 	const found = await answersToTakeBack(caller, group, space);
 	// Past the most read, an answer of theirs may be among those left, and would stay.
 	if (found.cutOff) throw new RsvpRefused('unchecked');

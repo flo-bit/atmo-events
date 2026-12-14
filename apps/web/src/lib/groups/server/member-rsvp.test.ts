@@ -18,7 +18,12 @@ import { createSpaceRepo } from '@atmo-dev/groups/space';
 import * as TID from '@atcute/tid';
 import { forgetGroups, groups } from './groups';
 
-const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>(), namePeople: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	networkFetch: vi.fn<typeof fetch>(),
+	namePeople: vi.fn(),
+	/** Accounts whose DID is not found, as while the directory is down. */
+	unresolvable: new Set<string>()
+}));
 // Names from what atmo's index already holds: here, Carol's alone.
 vi.mock('#lib/private-events/server/events.js', () => ({ namePeople: mocks.namePeople }));
 vi.mock('#lib/atproto/network.js', () => ({
@@ -37,7 +42,10 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 		createDidDocumentResolver: () => ({ resolve: async (did: string) => didDocument(did) }),
 		createHandleResolver: () => ({ resolve: async () => null }),
 		createActorResolver: () => ({
-			resolve: async (did: string) => ({ did, handle: 'handle.invalid', pds: pds(did) })
+			resolve: async (did: string) => {
+				if (mocks.unresolvable.has(did)) throw new Error('no DID document');
+				return { did, handle: 'handle.invalid', pds: pds(did) };
+			}
 		})
 	};
 });
@@ -65,6 +73,7 @@ const writes = () =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	mocks.unresolvable.clear();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.spyOn(console, 'info').mockImplementation(() => {});
 	forgetGroups();
@@ -437,7 +446,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
 
-	describe('once the host keeps them out of the calendar', () => {
+	describe("once the calendar can't be read through its host", () => {
 		const another = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
 			subject: { uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/r2`, cid: ANSWER_CID }
@@ -447,7 +456,8 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			'taken out of the group': () => calendar.state.readers.clear(),
 			'the calendar is gone': () => {
 				calendar.state.policy = null;
-			}
+			},
+			'the group is not found': () => mocks.unresolvable.add(GROUP)
 		};
 
 		it.each(Object.entries(keptOut))(
@@ -499,6 +509,20 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			expect(await refusedBy(Response.json({ error: 'ScopeMissing' }, { status: 403 }))).toBe(
 				'no-grant'
 			);
+			expect(deletes()).toEqual([]);
+			expect(calendar.state.rsvps.size).toBe(1);
+		});
+
+		it('is refused, and deletes nothing, with the group not found and their own server not answering', async () => {
+			calendar.state.rsvps.set(`${BOB}/r1`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+			mocks.unresolvable.add(GROUP);
+			calendar.state.refuse.set(
+				'com.atproto.space.listRecords',
+				new Response('busy', { status: 502 })
+			);
+			await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+				reason: 'unchecked'
+			});
 			expect(deletes()).toEqual([]);
 			expect(calendar.state.rsvps.size).toBe(1);
 		});
