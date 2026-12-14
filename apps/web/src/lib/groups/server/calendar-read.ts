@@ -619,9 +619,14 @@ export function answeredEventUri(space: string, subject: unknown): string | null
 	return spaceRecordUri(space, named.repo, GROUP_EVENT_COLLECTION, named.rkey);
 }
 
-/** One of a member's answers in the calendar, by its own key. */
-export interface OwnAnswer {
+/** One of a member's records in the calendar, by its own key and the CID it had when read. */
+export interface OwnRecord {
 	key: string;
+	cid: string;
+}
+
+/** One of a member's answers in the calendar, by its own key. */
+export interface OwnAnswer extends OwnRecord {
 	status: RsvpStatus;
 	createdAt: string;
 }
@@ -651,9 +656,9 @@ const newestFirst = (a: OwnAnswer, b: OwnAnswer) =>
 export interface OwnAnswers {
 	/** By the address of the event each names (`answeredEventUri`), newest first. */
 	byEventUri: Map<string, OwnAnswer[]>;
-	/** The keys of every record of theirs there that names each event, a valid answer or not: what
-	 *  taking their answer back removes, so none is left that another app may still show. */
-	keysByEventUri: Map<string, string[]>;
+	/** Every record of theirs there that names each event, a valid answer or not: what taking
+	 *  their answer back removes, so none is left that another app may still show. */
+	recordsByEventUri: Map<string, OwnRecord[]>;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
 }
@@ -721,7 +726,7 @@ export async function readOwnAnswersAtTheirServer(
 ): Promise<OwnAnswers> {
 	const timed: XrpcHandle = (pathname, init) =>
 		caller.handle(pathname, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
-	const records: { rkey: string; value: Record<string, unknown> }[] = [];
+	const records: { rkey: string; cid: string; value: Record<string, unknown> }[] = [];
 	const keys = new Set<string>();
 	const cursors = new Set<string>();
 	let cursor: string | undefined;
@@ -758,7 +763,7 @@ export async function readOwnAnswersAtTheirServer(
 				throw new OwnRecordsUnclear("a value that is not its CID's");
 			if (records.length === OWN_ANSWERS_LIMIT) return answersOf(space, records, true);
 			keys.add(rkey);
-			records.push({ rkey, value });
+			records.push({ rkey, cid, value });
 		}
 		const next = found.cursor;
 		if (next === undefined || next === null || next === '') return answersOf(space, records, false);
@@ -791,20 +796,22 @@ async function ownAnswers(
 /** Their records, by the event each names. */
 function answersOf(
 	space: string,
-	records: { rkey: string; value: Record<string, unknown> }[],
+	records: { rkey: string; cid: string; value: Record<string, unknown> }[],
 	cutOff: boolean
 ): OwnAnswers {
 	const byEventUri = new Map<string, OwnAnswer[]>();
-	const keysByEventUri = new Map<string, string[]>();
-	for (const { rkey, value } of records) {
+	const recordsByEventUri = new Map<string, OwnRecord[]>();
+	for (const { rkey, cid, value } of records) {
 		const event = answeredEventUri(space, value.subject);
 		if (!event) continue;
-		keysByEventUri.set(event, [...(keysByEventUri.get(event) ?? []), rkey]);
+		recordsByEventUri.set(event, [...(recordsByEventUri.get(event) ?? []), { key: rkey, cid }]);
 		const valid = validAnswer(value);
-		if (valid) byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
+		if (valid) {
+			byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, cid, ...valid }]);
+		}
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, keysByEventUri, cutOff };
+	return { byEventUri, recordsByEventUri, cutOff };
 }
 
 /** The most members whose answers an event's page reads. */
@@ -928,7 +935,7 @@ export async function readListedEventAnswers(
 					if (!valid || answeredEventUri(space, record.value.subject) !== event) return;
 					byRepo.set(record.repo, [
 						...(byRepo.get(record.repo) ?? []),
-						{ key: record.rkey, ...valid }
+						{ key: record.rkey, cid: record.cid, ...valid }
 					]);
 				}
 			});

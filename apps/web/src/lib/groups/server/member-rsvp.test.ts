@@ -633,7 +633,9 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 				expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/r1`]);
 				expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(another);
 				// Their own records, with their own sign-in: no credential, and nothing to the host. Each
-				// goes as their server lists them, by key, last first.
+				// goes as their server lists them, by key, last first, read again just before.
+				const again = (rkey: string) =>
+					[BOB, 'com.atproto.space.getRecord', expect.objectContaining({ rkey })] as const;
 				expect(calendar.state.sent).toEqual([
 					[
 						BOB,
@@ -644,7 +646,9 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 							collection: 'community.lexicon.calendar.rsvp'
 						})
 					],
+					again('3lother'),
 					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lother' })],
+					again('3lgarden'),
 					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lgarden' })]
 				]);
 				expect(mocks.networkFetch).not.toHaveBeenCalled();
@@ -786,6 +790,82 @@ describe('their own answers, read whole before any of them is changed or taken b
 		const cid = await shownCid();
 		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
 		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/${key}`]);
+	});
+});
+
+describe('an answer of theirs changed between its read and its change', () => {
+	const RSVP = 'community.lexicon.calendar.rsvp';
+	const answerTo = (to: string, status = 'going', createdAt = '2026-11-01T00:00:00.000Z') => ({
+		$type: RSVP,
+		status: `${RSVP}#${status}`,
+		subject: {
+			uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/${to}`,
+			cid: ANSWER_CID
+		},
+		createdAt
+	});
+	/** Bob, whose answers another tab or app changes just after this one has listed them. */
+	const racing = (change: () => void) => ({
+		...bob(),
+		handle: async (pathname: string, init: RequestInit) => {
+			const answer = await calendar.personHandle(BOB)(pathname, init);
+			if (pathname.includes('com.atproto.space.listRecords')) change();
+			return answer;
+		}
+	});
+	const toAnother = answerTo('r2');
+	const changedTo = (key: string, value: Record<string, unknown>) => () =>
+		calendar.state.rsvps.set(`${BOB}/${key}`, value);
+
+	it.each([
+		['put under its key to another event', toAnother],
+		['changed in place', answerTo('r1', 'notgoing')]
+	])('is not written over by a save once it is %s', async (_, value) => {
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, answerTo('r1', 'interested'));
+		const cid = await shownCid();
+		calendar.state.sent.length = 0;
+		await expect(
+			putMembersOnlyRsvp(racing(changedTo('3lgarden', value)), GROUP, {
+				rkey: 'r1',
+				status: 'going',
+				cid
+			})
+		).rejects.toMatchObject({ reason: 'answer-changed' });
+		expect(writes()).toEqual([]);
+		expect(calendar.state.rsvps.get(`${BOB}/3lgarden`)).toEqual(value);
+	});
+
+	it('is not deleted after a save once it answers another event', async () => {
+		calendar.state.rsvps.set(
+			`${BOB}/3lnewer`,
+			answerTo('r1', 'interested', '2026-11-02T00:00:00Z')
+		);
+		calendar.state.rsvps.set(`${BOB}/3lolder`, answerTo('r1', 'going'));
+		const cid = await shownCid();
+		const saved = await putMembersOnlyRsvp(racing(changedTo('3lolder', toAnother)), GROUP, {
+			rkey: 'r1',
+			status: 'going',
+			cid
+		});
+		expect(saved).toBe('3lnewer');
+		expect(calendar.state.rsvps.get(`${BOB}/3lolder`)).toEqual(toAnother);
+		expect(writes().filter(([, nsid]) => nsid.endsWith('deleteRecord'))).toEqual([]);
+	});
+
+	it('is not taken back once it answers another event, and stops Remove once changed in place', async () => {
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, answerTo('r1', 'going', '2026-11-02T00:00:00Z'));
+		calendar.state.rsvps.set(`${BOB}/3lother`, answerTo('r1', 'interested'));
+		await deleteMembersOnlyRsvp(racing(changedTo('3lother', toAnother)), GROUP, 'r1');
+		expect([...calendar.state.rsvps]).toEqual([[`${BOB}/3lother`, toAnother]]);
+
+		const changed = answerTo('r1', 'notgoing');
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, answerTo('r1', 'going'));
+		calendar.state.sent.length = 0;
+		await expect(
+			deleteMembersOnlyRsvp(racing(changedTo('3lgarden', changed)), GROUP, 'r1')
+		).rejects.toMatchObject({ reason: 'answer-changed' });
+		expect(writes()).toEqual([]);
+		expect(calendar.state.rsvps.get(`${BOB}/3lgarden`)).toEqual(changed);
 	});
 });
 

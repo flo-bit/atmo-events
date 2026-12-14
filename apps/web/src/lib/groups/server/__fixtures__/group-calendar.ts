@@ -241,6 +241,12 @@ export function fakeCalendar() {
 					const answer = state.ownPage ? state.ownPage(n, honest) : honest;
 					return answer instanceof Response ? answer : Response.json(answer);
 				}
+				if (nsid === 'com.atproto.space.getRecord') {
+					const value = kept.get(key);
+					if (!value) return fail(400, 'RecordNotFound');
+					const uri = `${body.space}/${who}/${body.collection}/${rkey}`;
+					return Response.json({ uri, cid: await recordCid(value), value });
+				}
 				if (nsid === 'com.atproto.space.deleteRecord') {
 					kept.delete(key);
 					return Response.json({});

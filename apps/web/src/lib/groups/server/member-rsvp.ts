@@ -15,7 +15,7 @@ import {
 	type SpaceReader,
 	type SpaceWriter
 } from '@atmo-dev/groups';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import { createSpaceRepo, type SpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -23,6 +23,7 @@ import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
+	answeredEventUri,
 	isKeptOut,
 	isUngranted,
 	readCalendarPrivacy,
@@ -33,7 +34,8 @@ import {
 	readOwnAnswersAtTheirServer,
 	readWriters,
 	writesThere,
-	type CalendarPrivacy
+	type CalendarPrivacy,
+	type OwnRecord
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
@@ -44,6 +46,8 @@ const REFUSALS = {
 		"atmo doesn't have your permission to RSVP to members-only events yet, so nothing changed.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
 	changed: 'This event changed since you opened it. Reload to see the latest, then RSVP again.',
+	'answer-changed':
+		'Your RSVP was changed somewhere else since this page loaded. Reload to see it, then try again.',
 	unchecked: "Your RSVP couldn't be saved just now. Try again shortly.",
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
@@ -74,6 +78,24 @@ function writeRefused(e: unknown): RsvpRefused {
 	}
 	if (isGroupsError(e, 'unavailable') || !isGroupsError(e)) return new RsvpRefused('unchecked');
 	return new RsvpRefused('refused');
+}
+
+/** How one of their records stands now, read again at their own server just before it is
+ *  changed or deleted, against `seen`, as the listing gave it: the same record, by its CID; gone;
+ *  `elsewhere`, no longer naming the event, as when another app reused its key; or `changed`,
+ *  still naming it. The space's writes take no CID to swap against (`putRecord` and
+ *  `deleteRecord` in com.atproto.space, as PDS 0.4.600 has them), so this is the check made: a
+ *  change between it and the write still goes through. */
+async function standing(
+	repo: SpaceRepo,
+	space: string,
+	eventUri: string,
+	seen: OwnRecord
+): Promise<'same' | 'gone' | 'elsewhere' | 'changed'> {
+	const now = await repo.get(space, RSVP_COLLECTION, seen.key);
+	if (!now) return 'gone';
+	if (answeredEventUri(space, now.value.subject) !== eventUri) return 'elsewhere';
+	return now.cid === seen.cid ? 'same' : 'changed';
 }
 
 /** The group at its host, when that is a group host this site asks; null at any other, where it
@@ -280,6 +302,15 @@ export async function putMembersOnlyRsvp(
 	const theirs = own.byEventUri.get(eventUri)?.[0];
 	const key = theirs?.key ?? TID.now();
 	const repo = createSpaceRepo(caller);
+	// Theirs is written over only as it was read: not once it has changed, or another app has put
+	// an answer to another event under its key.
+	const unchanged = theirs
+		? await standing(repo, space, eventUri, theirs).catch((e: unknown) => {
+				console.error(`[groups] a members-only RSVP unread before its save: ${errorKind(e)}`);
+				throw writeRefused(e);
+			})
+		: 'same';
+	if (unchanged !== 'same') throw new RsvpRefused('answer-changed');
 	try {
 		const record = {
 			$type: RSVP_COLLECTION,
@@ -294,14 +325,23 @@ export async function putMembersOnlyRsvp(
 		throw writeRefused(e);
 	}
 	// Any other of theirs to the event goes: one another app left, one dated later than now that
-	// would still be taken for their newest, one two saves at once made. The answer is saved by
+	// would still be taken for their newest, one two saves at once made; each only as it was read,
+	// and one that no longer names the event is not theirs to the event. The answer is saved by
 	// now, so one not deleted is only logged, and goes with their next save or Remove.
-	for (const other of own.keysByEventUri.get(eventUri) ?? []) {
-		if (other === key) continue;
-		await repo.delete(space, RSVP_COLLECTION, other).catch((e: unknown) => {
-			if (isRefusal(e, 'record-not-found')) return;
+	for (const other of own.recordsByEventUri.get(eventUri) ?? []) {
+		if (other.key === key) continue;
+		try {
+			const now = await standing(repo, space, eventUri, other);
+			if (now === 'gone' || now === 'elsewhere') continue;
+			if (now === 'changed') {
+				console.error('[groups] another members-only RSVP to the event changed, not deleted');
+				continue;
+			}
+			await repo.delete(space, RSVP_COLLECTION, other.key);
+		} catch (e) {
+			if (isRefusal(e, 'record-not-found')) continue;
 			console.error(`[groups] another members-only RSVP to the event not deleted: ${errorKind(e)}`);
-		});
+		}
 	}
 	return key;
 }
@@ -313,7 +353,9 @@ export async function putMembersOnlyRsvp(
  *  own sign-in, which asks no host, so it goes alike while the host lets them read the calendar,
  *  once it keeps them out, and once the calendar or the group is gone or not found. Unread, or more
  *  than are read, it is refused, so nothing is deleted that was not read as theirs to the event.
- *  With none found, nothing, so a record of another app's under the event's key stays. */
+ *  Each is read again just before it goes (`standing`): one that no longer names the event stays,
+ *  and one changed since stops it there, refused. With none found, nothing, so a record of
+ *  another app's under the event's key stays. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -330,10 +372,14 @@ export async function deleteMembersOnlyRsvp(
 	// Past the most read, an answer of theirs may be among those left, and would stay.
 	if (found.cutOff) throw new RsvpRefused('unchecked');
 	const repo = createSpaceRepo(caller);
-	for (const key of found.keysByEventUri.get(eventUri) ?? []) {
+	for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
 		try {
-			await repo.delete(space, RSVP_COLLECTION, key);
+			const now = await standing(repo, space, eventUri, seen);
+			if (now === 'gone' || now === 'elsewhere') continue;
+			if (now === 'changed') throw new RsvpRefused('answer-changed');
+			await repo.delete(space, RSVP_COLLECTION, seen.key);
 		} catch (e) {
+			if (e instanceof RsvpRefused) throw e;
 			if (isRefusal(e, 'record-not-found')) continue;
 			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
 			throw writeRefused(e);
