@@ -11,6 +11,10 @@ import { calendarSpaceUri } from './calendar';
 import { cancelMembersOnlyRsvp, rsvpToMembersOnlyEvent } from './members-only.remote';
 
 const isRefusal = (e: unknown) => (e as { status?: unknown } | null)?.status === 409;
+const saidIn = (e: unknown) => {
+	const message = (e as { body?: { message?: unknown } } | null)?.body?.message;
+	return typeof message === 'string' ? message : "That didn't go through.";
+};
 
 function nothingElse(): never {
 	throw new Error('a members-only event page writes only RSVPs');
@@ -27,7 +31,8 @@ export function createMembersOnlyRsvpAdapter(
 	rkey: string,
 	viewer: EditorViewer,
 	author = groupDid,
-	refused?: () => void
+	/** Told a refusal's words once the page has reloaded, and null as each request starts. */
+	onRefusal?: (message: string | null) => void
 ): EditorAdapter {
 	const own = author === groupDid;
 	const theirs = own ? {} : { author };
@@ -35,7 +40,7 @@ export function createMembersOnlyRsvpAdapter(
 	const reload = async (e: unknown): Promise<never> => {
 		if (isRefusal(e)) {
 			await invalidateAll();
-			refused?.();
+			onRefusal?.(saidIn(e));
 		}
 		throw e;
 	};
@@ -63,6 +68,7 @@ export function createMembersOnlyRsvpAdapter(
 			if (!RSVP_STATUSES.includes(status)) throw new Error(`unknown RSVP ${record.status}`);
 			const subject = record.subject as { uri?: unknown; cid?: unknown } | undefined;
 			const cid = typeof subject?.cid === 'string' ? subject.cid : null;
+			onRefusal?.(null);
 			const { saved } = await rsvpToMembersOnlyEvent({
 				groupDid,
 				rkey,
@@ -78,6 +84,7 @@ export function createMembersOnlyRsvpAdapter(
 		},
 		async deleteRecord({ collection }) {
 			if (collection !== RSVP_COLLECTION) nothingElse();
+			onRefusal?.(null);
 			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs, viewerDid }).catch(reload);
 		},
 		createRecord: nothingElse,

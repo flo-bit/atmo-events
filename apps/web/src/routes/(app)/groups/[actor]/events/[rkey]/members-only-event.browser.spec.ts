@@ -224,3 +224,62 @@ describe("a members-only event's RSVP, once the page has changed under it", () =
 		expect(page.getByRole('button', { name: 'Remove' }).elements()).toHaveLength(0);
 	});
 });
+
+describe("a members-only event's page, when an RSVP is refused", () => {
+	const refusedWith = (message: string) => ({ status: 409, body: { message } });
+
+	it("shows the refusal in its own words, not the view's", async () => {
+		mocks.rsvp.mockRejectedValueOnce(
+			refusedWith(
+				'Your RSVP was saved, but another of yours could not be removed. Remove it, then RSVP again.'
+			)
+		);
+		render(EventPage, { data: memberView() as never });
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/Remove it, then RSVP again\./);
+		expect(shown()).not.toMatch(/Couldn.t save your RSVP/);
+	});
+
+	it('says only part was removed, until the next try', async () => {
+		render(EventPage, {
+			data: memberView({ viewerRsvpStatus: 'going', viewerRsvpRkey: '3lbob' }) as never
+		});
+		mocks.cancel.mockRejectedValueOnce(
+			refusedWith('Only part of your RSVP was removed. Try again to remove the rest.')
+		);
+		await page.getByRole('button', { name: 'Remove' }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/Try again to remove the rest\./);
+		expect(shown()).not.toMatch(/Couldn.t remove your RSVP/);
+		await page.getByRole('button', { name: 'Remove' }).click();
+		await expect.poll(() => mocks.cancel.mock.calls.length).toBe(2);
+		await expect.element(page.getByTestId('rsvp-refusal')).not.toBeInTheDocument();
+	});
+
+	it('still shows the refusal once the reload finds them kept out', async () => {
+		const screen = await render(EventPage, { data: memberView() as never });
+		mocks.rsvp.mockRejectedValueOnce(
+			refusedWith("This event isn't there for you anymore, so nothing was saved.")
+		);
+		mocks.invalidateAll.mockImplementationOnce(async () => {
+			await screen.rerender({
+				data: {
+					pageTitle: 'Members-only event',
+					group,
+					view: 'grant',
+					did: BOB,
+					access: 'ask',
+					spacesServer: null
+				}
+			} as never);
+		});
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/This event isn't there for you anymore/);
+		await expect.element(page.getByRole('button', { name: 'Allow joining groups' })).toBeVisible();
+	});
+});

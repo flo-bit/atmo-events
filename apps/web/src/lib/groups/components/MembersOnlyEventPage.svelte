@@ -25,11 +25,27 @@
 		avatar: user.profile?.avatar
 	});
 	// The view keeps an answer just made or removed past a reload of the page, so it is built anew
-	// for another account or event, and after each refusal.
+	// for another account or event, and after each refusal. The view says only that something
+	// failed, so the page shows the refusal's words, on the address they were said for.
 	let refusals = $state(0);
+	let refusal: { at: string; message: string } | null = $state(null);
+	function onRefusal(message: string | null) {
+		refusal = message === null ? null : { at: page.url.pathname, message };
+		if (message !== null) refusals++;
+	}
 </script>
 
 <svelte:head><meta name="robots" content="noindex" /></svelte:head>
+
+{#if refusal && refusal.at === page.url.pathname}
+	<p
+		role="alert"
+		data-testid="rsvp-refusal"
+		class="text-base-950 dark:text-base-50 mx-auto max-w-3xl px-6 pt-8 text-sm"
+	>
+		{refusal.message}
+	</p>
+{/if}
 
 {#if data.view === 'event'}
 	{@const adapter = createMembersOnlyRsvpAdapter(
@@ -37,7 +53,7 @@
 		data.rkey,
 		viewer,
 		data.actorDid,
-		() => refusals++
+		onRefusal
 	)}
 	{#key [viewer.did, data.group.did, data.actorDid, data.rkey, refusals].join(' ')}
 		<!-- It has no public page to share, so the page offers no Bluesky post. -->

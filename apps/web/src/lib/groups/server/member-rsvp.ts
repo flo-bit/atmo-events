@@ -45,9 +45,9 @@ const REFUSALS = {
 	'no-grant':
 		"atmo doesn't have your permission to RSVP to members-only events yet, so nothing changed.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
-	changed: 'This event changed since you opened it. Reload to see the latest, then RSVP again.',
+	changed: 'This event changed since you opened it, so nothing was saved. It now shows the latest.',
 	'answer-changed':
-		'Your RSVP was changed somewhere else since this page loaded. Reload to see it, then try again.',
+		'Your RSVP was changed somewhere else since this page loaded, so nothing changed. It now shows as it is.',
 	unchecked: "Your RSVP couldn't be saved just now. Try again shortly.",
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
@@ -55,9 +55,9 @@ const REFUSALS = {
 	'partly-removed':
 		'Only part of your RSVP was removed, so it may still show. Try again to remove the rest.',
 	'other-account':
-		"You're signed in as another account than when this page loaded, so nothing changed. Reload to RSVP as that account.",
+		"You're signed in as another account now, so nothing changed. The page now shows that account's RSVP.",
 	'not-cleaned':
-		'Your RSVP was saved, but another of yours to this event could not be removed, and may show instead. Save again to remove it.',
+		'Your RSVP was saved, but another of yours to this event could not be removed, and may show instead. Remove it, then RSVP again.',
 	full: `You have ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, the most atmo reads, so it won't add another. Remove one of them first.`,
 	'over-limit': `You have more than ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, more than atmo reads, so nothing changed. Remove some of them in another app first.`
 } as const;

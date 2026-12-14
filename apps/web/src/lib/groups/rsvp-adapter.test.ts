@@ -110,23 +110,24 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
 	});
 
-	it('tells the page of a refusal once it has reloaded, and of nothing else', async () => {
-		const order: string[] = [];
-		mocks.invalidateAll.mockImplementationOnce(async () => void order.push('reloaded'));
-		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, GROUP, () =>
-			order.push('told')
+	it('tells the page a refusal in its words once it has reloaded, and clears it as each request starts', async () => {
+		const told: (string | null)[] = [];
+		mocks.invalidateAll.mockImplementationOnce(async () => void told.push('reloaded'));
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, GROUP, (message) =>
+			told.push(message)
 		);
-		mocks.rsvpToMembersOnlyEvent.mockImplementationOnce(async () => error(409, 'other-account'));
+		mocks.rsvpToMembersOnlyEvent.mockImplementationOnce(async () => error(409, 'In its words.'));
 		await expect(
 			adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going })
 		).rejects.toMatchObject({ status: 409 });
-		expect(order).toEqual(['reloaded', 'told']);
+		expect(told).toEqual([null, 'reloaded', 'In its words.']);
+		told.length = 0;
 		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => {
 			throw new TypeError('Failed to fetch');
 		});
 		await expect(adapter.deleteRecord({ collection: RSVP, rkey: RKEY })).rejects.toThrow(TypeError);
 		await adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going });
-		expect(order).toEqual(['reloaded', 'told']);
+		expect(told).toEqual([null, null]);
 	});
 
 	it('links the event to its own members-only page, not a public one', () => {
