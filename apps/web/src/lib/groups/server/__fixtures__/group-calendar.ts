@@ -200,6 +200,11 @@ export function fakeCalendar() {
 				const kept = body.collection === EVENT ? state.memberEvents : state.rsvps;
 				// Their own records there, read and deleted with their own session, which asks the
 				// host nothing: their repo stays theirs once they are out, or the calendar is gone.
+				// A real PDS does so too, as seen live on 2026-12-14 (bluesky PDS 0.4.600, group host
+				// 0.15.0, in the groups walk on a local snowglobe network): with the member taken out
+				// of the group, with the calendar deleted, and with the group deleted, the host refused
+				// them the calendar (SpaceNotFound, SpaceDeleted) while their own PDS still listed
+				// their records there and deleted them.
 				if (nsid === 'com.atproto.space.listRecords') {
 					const records = [...kept]
 						.filter(([at]) => at.startsWith(`${who}/`))
