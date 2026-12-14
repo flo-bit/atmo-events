@@ -709,12 +709,6 @@ function answersByEvent(space: string, records: SpaceRecord[]): Map<string, OwnA
 	return byEventUri;
 }
 
-/** The address of the event that a record in a member's repo there answers, as `readOwnAnswers`
- *  counts it; null when it is no valid answer to one. */
-export function answerEventUri(space: string, value: Record<string, unknown>): string | null {
-	return validAnswer(value) ? answeredEventUri(space, value.subject) : null;
-}
-
 /** The most members whose answers an event's page reads. */
 export const ANSWERING_LIMIT = 100;
 

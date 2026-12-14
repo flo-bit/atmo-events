@@ -9,11 +9,8 @@ const mocks = vi.hoisted(() => ({
 	createRecord: vi.fn(),
 	deleteRecord: vi.fn(),
 	uploadBlob: vi.fn(),
-	// The key the server saved it under: the one the page showed, else the event's.
-	rsvpToMembersOnlyEvent: vi.fn(async (input: { rkey: string; answer?: string | null }) => ({
-		ok: true,
-		saved: input.answer ?? input.rkey
-	})),
+	// The key the server saved it under, its own pick: their answer's, or a new one.
+	rsvpToMembersOnlyEvent: vi.fn(async () => ({ ok: true, saved: '3lsaved' })),
 	cancelMembersOnlyRsvp: vi.fn(async () => ({ ok: true })),
 	invalidateAll: vi.fn()
 }));
@@ -62,7 +59,7 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledOnce();
 		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({ groupDid: GROUP, rkey: RKEY });
 		expect(saved.uri).toBe(
-			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/${RKEY}`
+			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/3lsaved`
 		);
 		expect(mocks.notify).not.toHaveBeenCalled();
 		for (const write of [mocks.putRecord, mocks.createRecord, mocks.deleteRecord]) {
@@ -70,13 +67,16 @@ describe("a member's RSVP to a members-only event", () => {
 		}
 	});
 
-	it("sends the key of the answer the page loaded, not the view's own", async () => {
-		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, '3lgarden');
+	it("sends no key for the answer, not the view's own either, and takes the one the server gave", async () => {
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
-		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith(
-			expect.objectContaining({ rkey: RKEY, answer: '3lgarden' })
-		);
-		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lgarden$`));
+		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: RKEY,
+			status: 'going',
+			cid: 'c'
+		});
+		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lsaved$`));
 	});
 
 	it('writes nothing else, and reloads the page on a refusal', async () => {
@@ -113,7 +113,7 @@ describe("a member's RSVP to a members-only event", () => {
 
 	it("names a member's event by its author too, under the group, and offers no edit of it", async () => {
 		const ALICE = 'did:plc:alice';
-		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, null, ALICE);
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, ALICE);
 		// The kit asks with the host it shows, the member: the address stays under the group.
 		expect(adapter.urls?.event?.('alice.test', RKEY)).toBe(
 			`/(app)/groups/${GROUP}/events/${ALICE}/${RKEY}`

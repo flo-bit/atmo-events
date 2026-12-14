@@ -36,9 +36,7 @@ export const rsvpToMembersOnlyEvent = command(
 		/** Who posted it, for an event a member posted; the group's own otherwise. */
 		author: v.optional(didSchema),
 		status: v.picklist(RSVP_STATUSES),
-		cid: v.nullable(v.string()),
-		/** The key of their own answer the page showed; the server checks it is theirs. */
-		answer: v.optional(v.nullable(rkeySchema))
+		cid: v.nullable(v.string())
 	}),
 	async ({ groupDid, ...input }) => {
 		const caller = await member();

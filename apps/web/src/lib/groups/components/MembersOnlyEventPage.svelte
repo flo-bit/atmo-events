@@ -29,13 +29,7 @@
 <svelte:head><meta name="robots" content="noindex" /></svelte:head>
 
 {#if data.view === 'event'}
-	{@const adapter = createMembersOnlyRsvpAdapter(
-		data.group.did,
-		data.rkey,
-		viewer,
-		data.viewerRsvpRkey,
-		data.actorDid
-	)}
+	{@const adapter = createMembersOnlyRsvpAdapter(data.group.did, data.rkey, viewer, data.actorDid)}
 	<!-- It has no public page to share, so the page offers no Bluesky post. -->
 	<EventView {data} {adapter} {viewer} pageUrl={new URL(page.url.href)} share={false}>
 		{#snippet extraActions()}

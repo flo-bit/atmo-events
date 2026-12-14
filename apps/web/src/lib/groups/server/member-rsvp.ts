@@ -3,10 +3,10 @@
 // a private event, never into their public repo, which would publish the event's address and who
 // is going. The event is the group's own, or one a member wrote in their own repo there (as
 // atmo.garden lets any member), named by its author and key. The server picks the space, the key
-// (the member's own answer's, as the page showed it and atmo.garden may have given it, once read
-// back as theirs to the event, else one of the event's) and the subject (the event's URI and CID,
-// read with the member's own access, which also proves the host lets them see it, and for a
-// member's event only from a repo the calendar's authority lists as a writer).
+// (their answer's own, found by what it answers, whichever app made it; for a new answer a fresh
+// TID, as atmo.garden gives each) and the subject (the event's URI and CID, read with the member's
+// own access, which also proves the host lets them see it, and for a member's event only from a
+// repo the calendar's authority lists as a writer).
 import * as TID from '@atcute/tid';
 import {
 	isGroupsError,
@@ -23,7 +23,6 @@ import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
-	answerEventUri,
 	isKeptOut,
 	isUngranted,
 	readCalendarPrivacy,
@@ -156,28 +155,6 @@ class NotThere extends Error {
 	}
 }
 
-/** The key an answer to the event goes under when the page showed none of theirs: the event's own
- *  key for the group's event, as atmo has always written it; for a member's, a TID made from the
- *  author and the key, the same every time, so a page loaded twice saves one answer, never one
- *  that could be taken for an answer to the group's event under that key. */
-export async function defaultAnswerKey(
-	groupDid: string,
-	author: string,
-	rkey: string
-): Promise<string> {
-	if (author === groupDid) return rkey;
-	return hashedAnswerKey(`${author} ${rkey}`);
-}
-
-async function hashedAnswerKey(seed: string): Promise<string> {
-	const digest = new Uint8Array(
-		await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed))
-	);
-	// 63 bits: 53 of time, 10 of clock, as a TID holds them.
-	const bits = new DataView(digest.buffer).getBigUint64(0) >> 1n;
-	return TID.create(Number(bits >> 10n), Number(bits & 1023n));
-}
-
 /** Null when the member may not see it, or it is not there, alike: for a member's event, also
  *  when the calendar's authority does not list `author` as a writer there, before their repo is
  *  asked anything. The event is read from its author's repo in the calendar, and the other
@@ -237,35 +214,11 @@ export async function readMembersOnlyEventPage(
 	};
 }
 
-/** Reuse an answer only after checking its subject. A second deterministic key keeps repeated saves together when another client occupies the default. */
-async function answerKey(
-	reader: SpaceReader,
-	memberDid: string,
-	space: string,
-	eventUri: string,
-	fallback: string,
-	answer: string | null | undefined
-) {
-	const get = (rkey: string) =>
-		reader.get({ space, repo: memberDid, collection: RSVP_COLLECTION, rkey });
-	if (answer && answer !== fallback) {
-		const shown = await get(answer);
-		if (shown && answerEventUri(space, shown.value) === eventUri)
-			return { key: answer, create: false };
-	}
-	const current = await get(fallback);
-	if (!current || answerEventUri(space, current.value) === eventUri)
-		return { key: fallback, create: !current };
-	const key = await hashedAnswerKey(eventUri);
-	const alternate = await get(key);
-	if (alternate && answerEventUri(space, alternate.value) !== eventUri)
-		throw new RsvpRefused('unchecked');
-	return { key, create: !alternate };
-}
-
 /** `cid` is the event's as the page showed it, so no one answers a version they never saw. `author`
  *  is who posted it, the group by default. The subject is the event's space address and CID, as
- *  atmo.garden writes it, so each app counts the other's answers. Gives the key it went under. */
+ *  atmo.garden writes it, so each app counts the other's answers. Their answer to the event, as read
+ *  now by what it answers, is changed under its own key, whichever app made it; with none, a new
+ *  one goes under a fresh TID, as atmo.garden makes one. Gives the key it went under. */
 export async function putMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -274,7 +227,6 @@ export async function putMembersOnlyRsvp(
 		author?: string;
 		status: RsvpStatus;
 		cid: string | null;
-		answer?: string | null;
 	}
 ): Promise<string> {
 	const author = input.author ?? groupDid;
@@ -301,19 +253,23 @@ export async function putMembersOnlyRsvp(
 	if (!event?.cid) throw new RsvpRefused('no-event');
 	if (input.cid !== event.cid) throw new RsvpRefused('changed');
 	const eventUri = membersOnlyEventUri(groupDid, input.rkey, space, author);
-	const fallback = await defaultAnswerKey(groupDid, author, input.rkey);
-	// And the calendar's policy as published now: an answer goes in only while the calendar is for
-	// its members alone, since it says who is going to what to whoever may read it.
-	const [{ key, create }, privacy] = await Promise.all([
-		answerKey(reader, caller.did, space, eventUri, fallback, input.answer).catch((e) => {
+	// Their answers as read now, for the one to change; and the calendar's policy as published now:
+	// an answer goes in only while the calendar is for its members alone, since it says who is going
+	// to what to whoever may read it.
+	const [own, privacy] = await Promise.all([
+		readOwnAnswers(reader, caller.did, space).catch((e) => {
 			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			console.error(`[groups] a member's answer unread for an RSVP: ${errorKind(e)}`);
+			console.error(`[groups] a member's answers unread for an RSVP: ${errorKind(e)}`);
 			throw new RsvpRefused('unchecked');
 		}),
 		readCalendarPrivacy(reader, groupDid, space)
 	]);
 	if (privacy === 'public') throw new RsvpRefused('not-private');
 	if (privacy !== 'private') throw new RsvpRefused('unchecked');
+	// Past the most read, theirs may be among those left, and a new one would be a second answer.
+	if (own.cutOff) throw new RsvpRefused('unchecked');
+	const theirs = own.byEventUri.get(eventUri)?.[0];
+	const key = theirs?.key ?? TID.now();
 	try {
 		const repo = createSpaceRepo(caller);
 		const record = {
@@ -322,8 +278,8 @@ export async function putMembersOnlyRsvp(
 			subject: { uri: eventUri, cid: event.cid },
 			createdAt: new Date().toISOString()
 		};
-		if (create) await repo.create(space, RSVP_COLLECTION, record, key);
-		else await repo.put(space, RSVP_COLLECTION, key, record);
+		if (theirs) await repo.put(space, RSVP_COLLECTION, key, record);
+		else await repo.create(space, RSVP_COLLECTION, record, key);
 	} catch (e) {
 		console.error(`[groups] a members-only RSVP not saved: ${errorKind(e)}`);
 		throw writeRefused(e);
