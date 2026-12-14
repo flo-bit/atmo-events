@@ -259,7 +259,7 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(calendar.state.rsvps.size).toBe(before);
 	});
 
-	it('saved from two pages at once makes two answers, of which the newest shows and counts, and Remove takes both', async () => {
+	it('saved from two pages at once makes two answers, of which the newest shows and counts, until the next save', async () => {
 		const cid = await shownCid();
 		// Each save reads their answers before either writes, as two tabs saving at once can.
 		let bothAsked!: () => void;
@@ -287,20 +287,19 @@ describe("a member's RSVP to a members-only event", () => {
 			viewerKey: newest,
 			attendees: { going: [{ did: BOB }], goingCount: 1 }
 		});
-		// The next save changes the newest alone, and the older is no longer counted.
+		// The next save changes the newest, and deletes the older: one answer again.
 		calendar.state.sent.length = 0;
 		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'interested', cid })).toBe(
 			newest
 		);
-		expect(writes().filter(([, nsid]) => nsid === 'com.atproto.space.putRecord')).toEqual([
-			[BOB, 'com.atproto.space.putRecord', expect.objectContaining({ rkey: newest })]
+		expect(writes().filter(([, nsid]) => nsid !== 'com.atproto.space.listRecords')).toEqual([
+			[BOB, 'com.atproto.space.putRecord', expect.objectContaining({ rkey: newest })],
+			[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: older })]
 		]);
-		expect(calendar.state.rsvps.get(`${BOB}/${older}`)?.status).toBe(
-			'community.lexicon.calendar.rsvp#going'
-		);
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/${newest}`]);
 		expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toMatchObject({
 			viewerStatus: 'interested',
-			attendees: { goingCount: 0 }
+			attendees: { goingCount: 0, interestedCount: 1 }
 		});
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 		expect(calendar.state.rsvps.size).toBe(0);
@@ -492,17 +491,62 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		}
 	);
 
-	it('with two of theirs to the event, changes the newest, the one both apps count', async () => {
+	it('with several of theirs to the event, changes the newest and deletes the rest, none of another', async () => {
 		calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${BOB}/3lnewer`, gardenAnswer('interested', '2026-11-02T00:00:00Z'));
+		// One this site does not count, which another app may.
+		calendar.state.rsvps.set(`${BOB}/3lodd`, {
+			...gardenAnswer('going', '2026-11-03T00:00:00Z'),
+			status: 'community.lexicon.calendar.rsvp#maybe'
+		});
+		const other = {
+			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
+			subject: { uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/r2`, cid: ANSWER_CID }
+		};
+		calendar.state.rsvps.set(`${BOB}/3lother`, other);
 		const cid = await shownCid();
 		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })).toBe(
 			'3lnewer'
 		);
-		expect(calendar.state.rsvps.get(`${BOB}/3lolder`)).toEqual(
-			gardenAnswer('going', '2026-11-01T00:00:00Z')
+		expect([...calendar.state.rsvps.keys()].sort()).toEqual([`${BOB}/3lnewer`, `${BOB}/3lother`]);
+		expect(calendar.state.rsvps.get(`${BOB}/3lother`)).toEqual(other);
+		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
+	});
+
+	it('changed while two of theirs are dated after now, shows the change, the other gone', async () => {
+		// Another app's clock ahead: rewritten as of now, the newest would no longer be the newest.
+		calendar.state.rsvps.set(`${BOB}/3lahead1`, gardenAnswer('going', '2099-01-01T00:00:00Z'));
+		calendar.state.rsvps.set(`${BOB}/3lahead2`, gardenAnswer('interested', '2099-01-02T00:00:00Z'));
+		const cid = await shownCid();
+		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })).toBe(
+			'3lahead2'
+		);
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lahead2`]);
+		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
+	});
+
+	it('is saved when another of theirs to the event is not deleted, which goes with the next save', async () => {
+		calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+		calendar.state.rsvps.set(`${BOB}/3lnewer`, gardenAnswer('interested', '2026-11-02T00:00:00Z'));
+		const cid = await shownCid();
+		calendar.state.refuse.set(
+			'com.atproto.space.deleteRecord',
+			new Response('busy', { status: 502 })
+		);
+		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })).toBe(
+			'3lnewer'
+		);
+		expect(calendar.state.rsvps.get(`${BOB}/3lnewer`)?.status).toBe(
+			'community.lexicon.calendar.rsvp#notgoing'
+		);
+		expect(calendar.state.rsvps.has(`${BOB}/3lolder`)).toBe(true);
+		expect(console.error).toHaveBeenCalledWith(
+			expect.stringContaining('another members-only RSVP to the event not deleted')
 		);
 		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
+		calendar.state.refuse.delete('com.atproto.space.deleteRecord');
+		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lnewer`]);
 	});
 
 	it("writes over none of their answers to another event, under any key, the event's own included", async () => {

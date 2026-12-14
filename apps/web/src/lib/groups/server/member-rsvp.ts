@@ -218,7 +218,8 @@ export async function readMembersOnlyEventPage(
  *  is who posted it, the group by default. The subject is the event's space address and CID, as
  *  atmo.garden writes it, so each app counts the other's answers. Their answer to the event, as read
  *  now by what it answers, is changed under its own key, whichever app made it; with none, a new
- *  one goes under a fresh TID, as atmo.garden makes one. Gives the key it went under. */
+ *  one goes under a fresh TID, as atmo.garden makes one. Their other records naming the event are
+ *  then deleted, so it is their one answer there. Gives the key it went under. */
 export async function putMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -270,8 +271,8 @@ export async function putMembersOnlyRsvp(
 	if (own.cutOff) throw new RsvpRefused('unchecked');
 	const theirs = own.byEventUri.get(eventUri)?.[0];
 	const key = theirs?.key ?? TID.now();
+	const repo = createSpaceRepo(caller);
 	try {
-		const repo = createSpaceRepo(caller);
 		const record = {
 			$type: RSVP_COLLECTION,
 			status: `${RSVP_COLLECTION}#${input.status}`,
@@ -283,6 +284,16 @@ export async function putMembersOnlyRsvp(
 	} catch (e) {
 		console.error(`[groups] a members-only RSVP not saved: ${errorKind(e)}`);
 		throw writeRefused(e);
+	}
+	// Any other of theirs to the event goes: one another app left, one dated later than now that
+	// would still be taken for their newest, one two saves at once made. The answer is saved by
+	// now, so one not deleted is only logged, and goes with their next save or Remove.
+	for (const other of own.keysByEventUri.get(eventUri) ?? []) {
+		if (other === key) continue;
+		await repo.delete(space, RSVP_COLLECTION, other).catch((e: unknown) => {
+			if (isRefusal(e, 'record-not-found')) return;
+			console.error(`[groups] another members-only RSVP to the event not deleted: ${errorKind(e)}`);
+		});
 	}
 	return key;
 }
