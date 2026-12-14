@@ -1,20 +1,33 @@
-# Optional group reporting
+# Group reporting and public moderation
 
-Leave `REPORT_ORIGIN`, `REPORT_GROUP` and `REPORT_HANDLE` unset for the existing local inbox. The switch affects new in-app reports of public accounts and events only. It does not migrate records, change `/mod`, publish moderation actions or change enforcement. Partial or invalid destination settings block in-app sends rather than falling back. Email remains a separate choice.
+`apps/web/wrangler.jsonc` configures the production Worker. Private intake and public enforcement are separate choices. Sending a report never creates a public action or automatically hides anything. Old reports stay in `REPORTS_DB` and `/mod` remains available to personal moderators. Email remains a separate choice.
 
 ## Operator settings
 
-Set all three server-side Worker variables together. Pin one canonical HTTPS origin without a port, path or trailing slash, the receiving group's DID and a display handle including `@`. The handle is not resolved at runtime. Verify its mapping before enabling. The destination is shared across apps, without an RSVP-specific queue or membership requirement.
+Set the three `REPORT_*` destination variables together. Pin one canonical HTTPS origin without a port, path or trailing slash, the receiving group's DID and a display handle including `@`. The handle is not resolved at runtime. Verify its mapping before enabling. The destination is shared across apps, without an RSVP-specific queue or membership requirement.
 
-Example values for a future trial only, **not local test endpoints**:
+Production settings, **not local test endpoints**. The group is hosted at `https://gh1.host.atmo.garden`. Send to the reporting service, not to the group host:
 
 ```ini
 REPORT_ORIGIN=https://mod.atmo.works
 REPORT_GROUP=did:plc:yk5bfk7xzezvcoyfr36wv2r3
-REPORT_HANDLE=@moderation-dev.atmo.garden
+REPORT_HANDLE=@moderation.atmo.foundation
+MODERATOR_DIDS=did:plc:b63bmauox6z5rbibwrhxrdnw
+MODERATION_SOURCE_DIDS=did:plc:yk5bfk7xzezvcoyfr36wv2r3
 ```
 
-### Rotation and disabling
+`MODERATOR_DIDS` gives personal accounts access to `/mod` and trusts their public actions. `MODERATION_SOURCE_DIDS` adds public action authors only. Both take comma-separated DIDs. Never put a group in the personal list to trust it. `REPORT_GROUP` neither grants access nor makes a source trusted. No Groups client, membership, delegated grant, group host binding or additional app credential is required.
+
+### Projection and rollout
+
+The existing Contrail 0.41.0 moderation configuration already registers `tools.atmo.moderation.action` with public report methods disabled. Only records authored by a trusted DID qualify. The shared group's public repo is the source, not a member's personal account, the host, a private case or a Community label. `!hide` and `!takedown` affect public visibility; `spam` alone is not a hide. A record decision may target a specific CID. Account status filtering remains independent. A decision is not scoped to RSVP and may affect other apps that trust the author.
+
+1. Review the operational and privacy requirements below. Verify current public actions in both trusted repos before switching: the group may already have decisions from other apps. Confirm the deployment uses the intended production variables and existing D1, OAuth, KV and cron bindings. Do not mix Workers or CLI writers with different policies against one database.
+2. From the repository root run `pnpm install --frozen-lockfile`, checks below and `pnpm build`. **A push to `main` automatically deploys through Cloudflare. No manual Wrangler deploy is needed.** Complete review before pushing. The canonical `apps/web/wrangler.jsonc` points at the generated `.svelte-kit/worker.js` wrapper, which must retain `scheduled()` and the one-minute cron. No new secret, database, schema migration, cursor reset, generation switch or backfill is required for incremental ingestion.
+3. On first Contrail initialization the existing projection updates `moderation_sources` and the `moderation_policy_applied` key in `_contrail_meta`. Expect a source-change warning. Verify both rows with `SELECT did, moderator, enforced FROM moderation_sources WHERE moderator = 1` and the current reporting RPC in `/oauth-client-metadata.json`. Keep the projection epoch and check cron logs for ingest and reconciliation failures. Jetstream includes new actions; cron also reconciles public records from the authors' PDSes within a shared time budget (up to 10 pages and 1,000 records per author). This can apply existing actions, not just future reports. A timeout, cap or incomplete listing can delay updates and deletions. A successful cron HTTP response alone is not evidence that reconciliation completed.
+4. Runtime queries, notifications and scheduled ingestion share the Worker config. Generation and Contrail CLI commands use shell variables instead of Wrangler's production vars. Keep both DID lists identical for any writer. The remote CLI configuration refuses implicit defaults; the local wrapper also reads these variables from `.env`. No CLI write is part of this rollout.
+
+### Rotation and rollback
 
 Before changing or clearing the origin, add the outgoing origin to `REPORT_PREVIOUS_ORIGINS`. Maintain this comma-separated list on every instance while old sessions can exist, including when reporting is disabled. For example:
 
@@ -22,7 +35,9 @@ Before changing or clearing the origin, add the outgoing origin to `REPORT_PREVI
 REPORT_PREVIOUS_ORIGINS=https://old-mod.example.com,https://older-mod.example.com
 ```
 
-These origins **never receive reports** and add no client metadata or login permissions. Invalid entries are ignored. Check the list carefully: omitting a former origin can block unrelated incremental upgrades for old sessions. Clearing the three active settings restores local intake for new pages. Stale submissions cannot switch inboxes. No session migration or new storage binding is needed.
+These origins **never receive reports** and add no client metadata or login permissions. Invalid entries are ignored. Check the list carefully: omitting a former origin can block unrelated incremental upgrades for old sessions. Stale submissions cannot switch inboxes. No session migration or new storage binding is needed.
+
+Only clearing all three intake settings returns new reports to the local inbox. A partial destination blocks sends. To stop trusting the group separately, remove it from `MODERATION_SOURCE_DIDS` and leave `MODERATOR_DIDS` intact. Check the source rows again. **This does not undo materialized hides.** Contrail does not retroactively rebuild `moderation_hidden` on a policy change. If decisions were already ingested, review affected subjects and plan correction separately. Do not delete public group decisions to roll back one app, clear tables, rewind the stream or promise a full historical rebuild from an incremental switch. Keep privacy and reporting copy aligned with any rollback.
 
 The personal OAuth client declares only the current `rpc?aud=did:web:<host>%23atmo_mod&lxm=tools.atmo.moderation.createReport` in addition to existing permissions. It supplies exact current and former method/audience selectors to `replayGrantedRpc`. The delegated group client is unchanged. Login and signup explicitly select normal scopes. After partial consent, an unrelated permission request does not retry the declined RPC. If already granted and still declared, it is retained. An upgrade can drop a retired standalone grant with matching history, not unrelated permissions. Changing the group on the same origin does not change the OAuth audience. Disabling is not revocation. Deploy settings consistently: stale concurrent flows, incomplete history or loopback client ID changes can still require restarting authorization.
 
@@ -34,19 +49,19 @@ The same-origin remote command checks the session and grant, validates the publi
 
 A receipt confirms intake only. A timeout, malformed receipt or `DeliveryUnconfirmed` may follow a write. The form blocks another dispatch for that mounted subject after an uncertain result. Check with the moderators before retrying. The service deduplicates identical submissions for 24 hours; changed input, expiry or lost service state can allow duplicates. There is no durable app outbox, automatic retry or exactly-once guarantee.
 
-## Before enabling outside an isolated test
+## Before production deployment
 
 - Verify service routing, group identity, sync and intake approvals, and who monitors the group, local and email queues. Confirm escalation, appeals and response procedures. A group report does not automatically restrict anyone in RSVP.
-- Review Terms and Privacy in `apps/web/src/lib/legal/config.ts`. Decide who operates the service and group host, who can access reports, the legal basis, transfers, retention and deletion (including deduplication metadata and logs). Explain the optional permission, reporter identity, public subject, category and details shared with that group, the tab-local return marker and the separate email route. Access control is not end-to-end encryption. The existing email link pre-fills the subject link and entered details in the mail client. Review and approve the checked-in `documents.json` snapshot separately: installing Kit does not change it.
+- Review Terms and Privacy in `apps/web/src/lib/legal/config.ts`. Decide who operates the service and group host, who can access reports, the legal basis, transfers, retention and deletion (including deduplication metadata and logs). Explain the optional permission, reporter identity, public subject, category and details shared with that group, the tab-local return marker and the separate email route. Access control is not end-to-end encryption. The existing email link pre-fills the subject link and entered details in the mail client. The reporting sections in the checked-in `documents.json` snapshot and authoring input are updated, but still drafts. Existing routes render that text with noindex; approval, operator address, jurisdiction, notices and revision dates are not settled by this change. Do not mark drafts published without approval.
 - Check Worker and upstream logging, timeouts and rate limits. Never log request bodies, tokens, receipts or callback URLs. Verify real incremental OAuth and transport on disposable infrastructure first.
 
 ## Local verification
 
-Use the pinned registry packages. No accounts, network fixtures or report variables are needed for these tests:
+Use the pinned registry packages. For local dev copy `.env.example` or update existing `.env` or `.dev.vars` files to explicitly clear all five production values above. Wrangler otherwise supplies its production defaults. Local dev and noncanonical preview origins cannot submit to the production service. No accounts, network fixtures or report variables are needed for these tests:
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm --filter web exec vitest run src/lib/moderation src/lib/groups/oauth-metadata.test.ts src/routes/layout.server.test.ts src/lib/atproto/auth.svelte.test.ts
+pnpm --filter web exec vitest run src/lib/moderation src/lib/contrail src/lib/legal src/lib/groups/oauth-metadata.test.ts src/routes/layout.server.test.ts src/lib/atproto/auth.svelte.test.ts
 pnpm --filter web test:browser ReportButton
 pnpm check
 pnpm build
@@ -54,4 +69,4 @@ pnpm build
 
 `report-upgrade.test.ts` exercises the installed OAuth server's history, cookies, callbacks and concurrent upgrades with in-memory stores and a synthetic SDK exchange. Chromium renders the installed Kit with mocked OAuth and command boundaries. The Cloudflare build does not prove workerd transport, PDS consent or delivery to a group Space.
 
-For disposable integration, use a separate copy, isolated browser context, fresh local bindings, secrets and `LOCAL_STATE_DIR`. Use the fixture network's public endpoint overrides at build and runtime. For Vite loopback set `OAUTH_PUBLIC_URL` empty and `ATMO_DEV_PORT` to the chosen free port, matching the redirect. In a clean copy without `.dev.vars`, `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` passes the harness's Worker variables through. Use only a synthetic group and a local HTTPS service on its canonical hostname (no custom port in `REPORT_ORIGIN`), with trusted local routing for both the app and service. The stock `snowglobe.yml` leaves some helpers public: block external egress and replace or disable those helpers before running. Never use the trial destination. Verify denial, explicit retry, successful return without dispatch, one confirmed send, revoked access, and a lost receipt. Check private responses and the receiving inbox, not just the UI.
+For disposable integration, use a separate copy, isolated browser context, fresh local bindings, secrets and `LOCAL_STATE_DIR`. Use the fixture network's public endpoint overrides at build and runtime. For Vite loopback set `OAUTH_PUBLIC_URL` empty and `ATMO_DEV_PORT` to the chosen free port, matching the redirect. In a clean copy without `.dev.vars`, `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` passes the harness's Worker variables through. Use only a synthetic group and a local HTTPS service on its canonical hostname (no custom port in `REPORT_ORIGIN`), with trusted local routing for both the app and service. The stock `snowglobe.yml` leaves some helpers public: block external egress and replace or disable those helpers before running. Never use the production destination. Verify denial, explicit retry, successful return without dispatch, one confirmed send, revoked access, and a lost receipt. Check private responses and the receiving inbox, not just the UI.

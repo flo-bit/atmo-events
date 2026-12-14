@@ -15,7 +15,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('$app/server', () => ({
 	command: (_schema: unknown, handler: (...args: unknown[]) => unknown) =>
 		Object.assign(handler, { __: { type: 'command' } }),
-	getRequestEvent: () => ({ locals: mocks.locals, setHeaders: mocks.setHeaders })
+	getRequestEvent: () => ({
+		locals: mocks.locals,
+		setHeaders: mocks.setHeaders,
+		url: new URL('http://127.0.0.1:5454')
+	})
 }));
 vi.mock('./operations', () => ({
 	submitForSession: mocks.submit,
@@ -27,6 +31,7 @@ vi.mock('./operations', () => ({
 
 import {
 	submitReport,
+	sendGroupReport,
 	loadReports,
 	resolveReport,
 	hideSubject,
@@ -60,6 +65,23 @@ describe('report remote commands', () => {
 		} finally {
 			delete env.REPORT_ORIGIN;
 		}
+	});
+
+	it('never dispatches to live intake from a local preview inheriting production settings', async () => {
+		Object.assign(env, {
+			REPORT_ORIGIN: 'https://mod.atmo.works',
+			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_HANDLE: '@mods.example'
+		});
+		expect(
+			await sendGroupReport({
+				viewer: mocks.locals.did,
+				version: 'test',
+				subject: { $type: 'com.atproto.admin.defs#repoRef', did: mocks.locals.did },
+				reasonType: 'com.atproto.moderation.defs#reasonSpam'
+			})
+		).toBe('unavailable');
+		expect(mocks.submit).not.toHaveBeenCalled();
 	});
 
 	it('also leaves headers alone for inbox commands', async () => {

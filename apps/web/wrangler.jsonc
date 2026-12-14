@@ -19,8 +19,14 @@
 	},
 	"vars": {
 		"OAUTH_PUBLIC_URL": "https://atmo.rsvp",
-		// Official moderator: @atmo.rsvp. Trust stable DIDs, not mutable handles.
+		// Personal dashboard access and public actions: @atmo.rsvp.
 		"MODERATOR_DIDS": "did:plc:b63bmauox6z5rbibwrhxrdnw",
+		// Additional public action authors only. This grants no dashboard access.
+		"MODERATION_SOURCE_DIDS": "did:plc:yk5bfk7xzezvcoyfr36wv2r3",
+		// Private intake, independent of public action trust. See docs/group-reporting.md.
+		"REPORT_ORIGIN": "https://mod.atmo.works",
+		"REPORT_GROUP": "did:plc:yk5bfk7xzezvcoyfr36wv2r3",
+		"REPORT_HANDLE": "@moderation.atmo.foundation",
 		// Reply bot. BOT_APP_PASSWORD is a secret: `wrangler secret put BOT_APP_PASSWORD`.
 		"BOT_IDENTIFIER": "going.atmo.rsvp",
 		"BOT_PDS_URL": "https://eurosky.social",

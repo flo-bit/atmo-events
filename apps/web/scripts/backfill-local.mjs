@@ -28,11 +28,15 @@ export function localDatabaseId(database) {
 	return database.preview_database_id ?? database.database_id;
 }
 
-/** LOCAL_STATE_DIR and the network settings as the dev server reads them (vite.config.ts and
+/** LOCAL_STATE_DIR, public action authors and network settings as the dev server reads them (vite.config.ts and
  * src/env.ts): from the shell, else from .env in `directory`. Nothing else, since .env also holds
  * the Worker's secrets. */
 export function devServerEnv(directory = process.cwd()) {
-	return loadEnv('development', directory, ['LOCAL_STATE_DIR', 'PUBLIC_']);
+	const names = ['LOCAL_STATE_DIR', 'MODERATOR_DIDS', 'MODERATION_SOURCE_DIDS'];
+	const values = loadEnv('development', directory, [...names, 'PUBLIC_']);
+	return Object.fromEntries(
+		Object.entries(values).filter(([name]) => names.includes(name) || name.startsWith('PUBLIC_'))
+	);
 }
 
 /** contrail's CLI script, to run with this node: its bin shim needs a shell on Windows. */

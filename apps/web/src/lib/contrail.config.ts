@@ -1,6 +1,6 @@
 import type { ContrailConfig } from '@atmo-dev/contrail';
 import { discoverableSql } from './contrail/discoverability';
-import { moderatorDids } from './moderation/config';
+import { moderationConfig } from './moderation/config';
 import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
 import { hasParentEventSql, parentEventSql } from './legacy-conference';
@@ -32,12 +32,10 @@ export const config: ContrailConfig = {
 	// it can't blow D1's per-query CPU budget. Defaults are fine.
 	maintenance: { optimize: true },
 	// Reports use the app's authenticated sessions, not public report XRPCs.
-	moderation: {
-		moderators: moderatorDids(
-			typeof process !== 'undefined' ? process.env.MODERATOR_DIDS : undefined
-		),
-		reports: false
-	},
+	moderation: moderationConfig({
+		MODERATOR_DIDS: globalThis.process?.env.MODERATOR_DIDS,
+		MODERATION_SOURCE_DIDS: globalThis.process?.env.MODERATION_SOURCE_DIDS
+	}),
 	collections: {
 		event: {
 			collection: 'community.lexicon.calendar.event',

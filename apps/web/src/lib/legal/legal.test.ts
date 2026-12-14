@@ -35,6 +35,16 @@ describe('RSVP legal document snapshots', () => {
 			);
 		}
 	);
+	it('keeps the reporting disclosures in sync without publishing the draft', () => {
+		const draft = createRsvpLegalDrafts(legalDraftConfig);
+		for (const kind of ['privacy', 'terms'] as const) {
+			const ids = kind === 'privacy' ? ['reports', 'device-storage'] : ['reporting', 'actions'];
+			const sections = legalDocuments[kind].sections.filter((s) => ids.includes(s.id));
+			expect(sections).toEqual(draft[kind].sections.filter((s) => ids.includes(s.id)));
+			expect(JSON.stringify(sections)).toContain('@moderation.atmo.foundation');
+			expect(legalDocuments[kind].status).toBe('draft');
+		}
+	});
 	it('does not pretend the missing postal address or publication review is complete', () => {
 		expect(getLegalDraftIssues(legalDraftConfig)).toContain(
 			'The operator postal address must be supplied and reviewed.'

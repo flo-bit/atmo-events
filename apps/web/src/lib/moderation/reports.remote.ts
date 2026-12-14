@@ -1,4 +1,5 @@
 import { command, getRequestEvent } from '$app/server';
+import { dev } from '$app/env';
 import { error } from '@sveltejs/kit';
 import { destination } from './destination.server';
 import { deliver } from './deliver.server';
@@ -43,7 +44,20 @@ export const sendGroupReport = command(
 		reasonType: v.picklist(REPORT_REASON_TYPES),
 		reason: v.optional(bounded(2000))
 	}),
-	(input) => deliver(getRequestEvent().locals, input)
+	(input) => {
+		const event = getRequestEvent();
+		const target = destination();
+		// Wrangler's production vars can also be present in local previews. Never send a
+		// development or preview submission to the live service, even with a valid grant.
+		if (
+			target &&
+			target !== 'invalid' &&
+			target.origin === 'https://mod.atmo.works' &&
+			(dev || event.url.origin !== 'https://atmo.rsvp')
+		)
+			return 'unavailable' as const;
+		return deliver(event.locals, input);
+	}
 );
 
 // A command rather than a query: no shared query cache contains private reports.

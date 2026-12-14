@@ -52,6 +52,12 @@ apps:
       LOCAL_STATE_DIR: &atmo-state .wrangler/snowglobe
       # Empty: atmo's loopback OAuth client at http://127.0.0.1:5454, which needs no keys.
       OAUTH_PUBLIC_URL: ''
+      # Do not inherit production report routing or public action authors from Wrangler.
+      REPORT_ORIGIN: ''
+      REPORT_GROUP: ''
+      REPORT_HANDLE: ''
+      MODERATOR_DIDS: ''
+      MODERATION_SOURCE_DIDS: ''
       PUBLIC_PLC_URL: ${services.plc.url}
       PUBLIC_SLINGSHOT_URL: ${services.slingshot.url}
       PUBLIC_JETSTREAM_URL: ${services.jetstream.url}

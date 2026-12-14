@@ -11,13 +11,43 @@ afterEach(() => {
 /** The config contrail's CLI loads, in a shell with only these network settings. */
 async function cliConfig(settings: Record<string, string>) {
 	vi.resetModules();
-	for (const name of [...Object.keys(variables), 'GROUP_HOST_URL', 'GROUPS']) {
+	for (const name of [
+		...Object.keys(variables),
+		'GROUP_HOST_URL',
+		'GROUPS',
+		'MODERATOR_DIDS',
+		'MODERATION_SOURCE_DIDS'
+	]) {
 		vi.stubEnv(name, settings[name] ?? '');
 	}
 	return (await import('./cli.config')).config;
 }
 
 describe('the config contrail’s CLI loads', () => {
+	it('refuses implicit remote trust changes when a shell setting is missing', async () => {
+		vi.resetModules();
+		vi.stubEnv('MODERATION_SOURCE_DIDS', undefined);
+		const argv = process.argv;
+		process.argv = ['node', 'contrail', 'backfill', '--remote'];
+		try {
+			await expect(import('./cli.config')).rejects.toThrow('MODERATION_SOURCE_DIDS');
+		} finally {
+			process.argv = argv;
+		}
+	});
+
+	it('uses both public action sources for CLI ingestion and generation', async () => {
+		const personal = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const group = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
+		const cli = await cliConfig({
+			MODERATOR_DIDS: personal,
+			MODERATION_SOURCE_DIDS: `${personal}, ${group}`
+		});
+		const generated = (await import('../contrail.config')).config;
+		expect(cli.moderation).toEqual({ moderators: [personal, group], reports: false });
+		expect(generated.moderation).toEqual(cli.moderation);
+	});
+
 	it('is the app’s config on contrail’s defaults when no network is set', async () => {
 		const cli = await cliConfig({});
 		const { servedConfig } = await import('../contrail.config');

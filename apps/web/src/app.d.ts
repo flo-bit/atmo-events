@@ -45,7 +45,9 @@ declare global {
 			REPORT_PREVIOUS_ORIGINS?: string;
 			REPORT_GROUP?: string;
 			REPORT_HANDLE?: string;
-			/** Comma-separated trusted moderator DIDs; empty grants nobody access. */
+			/** Additional public action authors. Never grants dashboard access. */
+			MODERATION_SOURCE_DIDS?: string;
+			/** Personal dashboard access and public action authors. */
 			MODERATOR_DIDS?: string;
 			ASSETS?: Fetcher;
 			OG_IMAGES?: R2Bucket;

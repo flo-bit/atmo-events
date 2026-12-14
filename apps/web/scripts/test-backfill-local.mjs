@@ -64,10 +64,16 @@ test('devServerEnv reads LOCAL_STATE_DIR and the network settings as the dev ser
 			'LOCAL_STATE_DIR=.wrangler/elsewhere',
 			'PUBLIC_PLC_URL=http://plc.from-dotenv',
 			'PUBLIC_RELAY_URLS=http://relay.from-dotenv',
+			'MODERATOR_DIDS=did:plc:person',
+			'MODERATION_SOURCE_DIDS=did:plc:group',
+			'MODERATION_SOURCE_DIDS_SECRET=not-for-contrail',
+			'REPORT_GROUP=did:plc:recipient',
 			'CRON_SECRET=not-for-contrail'
 		].join('\n')
 	);
 	const shell = {
+		MODERATOR_DIDS: process.env.MODERATOR_DIDS,
+		MODERATION_SOURCE_DIDS: process.env.MODERATION_SOURCE_DIDS,
 		LOCAL_STATE_DIR: process.env.LOCAL_STATE_DIR,
 		PUBLIC_PLC_URL: process.env.PUBLIC_PLC_URL
 	};
@@ -78,6 +84,8 @@ test('devServerEnv reads LOCAL_STATE_DIR and the network settings as the dev ser
 		}
 	});
 	delete process.env.LOCAL_STATE_DIR;
+	delete process.env.MODERATOR_DIDS;
+	delete process.env.MODERATION_SOURCE_DIDS;
 	process.env.PUBLIC_PLC_URL = 'http://plc.from-shell';
 
 	const env = devServerEnv(directory);
@@ -86,6 +94,10 @@ test('devServerEnv reads LOCAL_STATE_DIR and the network settings as the dev ser
 	// The shell wins over .env, as it does for the dev server.
 	assert.equal(env.PUBLIC_PLC_URL, 'http://plc.from-shell');
 	// Nothing else from .env: it holds the Worker's secrets too.
+	assert.equal(env.MODERATOR_DIDS, 'did:plc:person');
+	assert.equal(env.MODERATION_SOURCE_DIDS, 'did:plc:group');
+	assert.equal(env.MODERATION_SOURCE_DIDS_SECRET, undefined);
+	assert.equal(env.REPORT_GROUP, undefined);
 	assert.equal(env.CRON_SECRET, undefined);
 });
 

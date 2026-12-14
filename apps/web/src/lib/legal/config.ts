@@ -33,8 +33,9 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'reports',
 			title: 'Reports and moderation',
 			paragraphs: [
-				'Reports include your account identifier or email address, the reported content, and your explanation. Reports and case notes are available to moderators and are not published.',
-				'Moderation actions may publicly identify the affected event or account, but do not include private report text or notes.'
+				'When you send a report in the app, atmo.rsvp sends your account identifier, the event or account reference, the reason and any details through mod.atmo.works to @moderation.atmo.foundation. This group handles reports from multiple apps.',
+				'Reports are private, not anonymous. Group moderators and the operators of the app, reporting service and group host (gh1.host.atmo.garden) may have access. Email goes separately to reports@atmo.social and includes your email address and anything you send.',
+				'A moderation decision can publicly identify an event or account and affect other apps that trust the same group. The public action does not include your private report or case notes.'
 			]
 		},
 		{
@@ -52,7 +53,7 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'device-storage',
 			title: 'Cookies and browser storage',
 			paragraphs: [
-				'We use cookies to keep you signed in and browser storage to remember your theme and recent accounts.'
+				'We use cookies to keep you signed in and browser storage to remember your theme and recent accounts. When you request reporting access, we store a temporary marker in this tab to reopen the right form on return. It does not contain your report text.'
 			]
 		}
 	],
@@ -70,7 +71,8 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'reporting',
 			title: 'How to report',
 			paragraphs: [
-				'Use the report button on an event or profile, or email us with the content link and your reason. You do not need an account to report by email.',
+				'Use Report on an event or profile to contact @moderation.atmo.foundation. Reporting permission is optional. Continuing to your account provider does not send anything to the moderators. Choose Send report to submit.',
+				'You can also email us the link and your reason without signing in. Check the message before sending: the email link may include details you typed in the form.',
 				'For illegal content, explain why you believe it is illegal. Do not attach or redistribute illegal imagery.'
 			],
 			links: [{ label: 'reports@atmo.social', href: 'mailto:reports@atmo.social' }]
@@ -79,7 +81,7 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'actions',
 			title: 'Restrictions in this app',
 			paragraphs: [
-				'Moderators may hide events or accounts from this app. Restrictions can be public, but report details stay private. This does not delete content from its account provider or other apps.',
+				'A report does not automatically hide anything. We apply public moderation decisions from @atmo.rsvp and @moderation.atmo.foundation. A decision can hide an event or account here and in other apps that follow the same moderator. It does not delete content from the account provider.',
 				'If you think a restriction is wrong, email us with the content link and your explanation.'
 			]
 		}

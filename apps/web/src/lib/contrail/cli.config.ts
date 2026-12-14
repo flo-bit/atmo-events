@@ -26,6 +26,17 @@ export function networkSettingsFrom(env: Record<string, unknown>): NetworkSettin
 	return settings as NetworkSettings;
 }
 
+// Initializing an existing remote projection with empty defaults would replace its trusted
+// action authors. Require an explicit selection (empty strings only for intentional removal).
+if (
+	process.argv.includes('--remote') &&
+	(process.env.MODERATOR_DIDS === undefined || process.env.MODERATION_SOURCE_DIDS === undefined)
+) {
+	throw new Error(
+		'Set MODERATOR_DIDS and MODERATION_SOURCE_DIDS to match the deployed Worker first.'
+	);
+}
+
 // Groups' declarations only when the shell turns groups on, as the Worker serves them, so a
 // backfill with groups off adds no table and fetches no declarations.
 export const config: ContrailConfig = {

@@ -28,7 +28,7 @@ Shared event UI, types and helpers live in `@atmo-dev/kit/events` and `@atmo-dev
 
 Installs use the published `@atmo-dev/kit@0.47.0`, `@svelte-atproto/oauth@0.11.0` and `@atmo-dev/contrail@0.41.0` releases without local patches. Event pages render the hydrated attendee preview and load the larger lists only when a list is opened. For local changes, build Kit with `pnpm prepack`, then run `pnpm kit:local` here. `pnpm kit:registry` restores the published version from the lockfile. Restart the dev server after switching modes.
 
-Account and event reports use the local inbox by default. See [optional group reporting](docs/group-reporting.md) for operator settings, permission rotation, privacy review and isolated tests.
+The production Worker is configured for private reports to @moderation.atmo.foundation and public decisions from the group and @atmo.rsvp. Local development uses the local inbox with the supplied `.env.example` overrides. See [group reporting](docs/group-reporting.md) for rollout, rollback and isolated tests.
 
 ## Contributing
 

@@ -4,7 +4,7 @@ import { createHandler } from '@atmo-dev/contrail/server';
 import { Client } from '@atcute/client';
 import { servedConfig } from '../contrail.config';
 import { groupsEnabled } from '../groups/server/enabled';
-import { moderatorDids } from '../moderation/config';
+import { moderationConfig } from '../moderation/config';
 import { contrailNetwork } from '../atproto/network';
 
 // Bind lazily: runtime bindings are unavailable during build/prerender. Cache by
@@ -25,7 +25,7 @@ function instance(db: D1Database) {
 		const contrail = new Contrail({
 			...servedConfig(groupsEnabled()),
 			...contrailNetwork(),
-			moderation: { moderators: moderatorDids(env.MODERATOR_DIDS), reports: false }
+			moderation: moderationConfig(env)
 		});
 		state = { contrail, handle: createHandler(contrail) };
 		instances.set(db, state);
