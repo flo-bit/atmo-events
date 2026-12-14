@@ -53,6 +53,8 @@ const REFUSALS = {
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
 	refused: "Your server didn't take the change, so nothing changed.",
+	'not-cleaned':
+		'Your RSVP was saved, but another of yours to this event could not be removed, and may show instead. Save again to remove it.',
 	full: `You have ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, the most atmo reads, so it won't add another. Remove one of them first.`,
 	'over-limit': `You have more than ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, more than atmo reads, so nothing changed. Remove some of them in another app first.`
 } as const;
@@ -254,7 +256,8 @@ export async function readMembersOnlyEventPage(
  *  atmo.garden writes it, so each app counts the other's answers. Their answer to the event, as read
  *  now by what it answers, is changed under its own key, whichever app made it; with none, a new
  *  one goes under a fresh TID, as atmo.garden makes one. Their other records naming the event are
- *  then deleted, so it is their one answer there. Gives the key it went under. */
+ *  then deleted, so it is their one answer there. Gives the key it went under; with one of those
+ *  left, refused `not-cleaned`, saved all the same. */
 export async function putMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -334,8 +337,10 @@ export async function putMembersOnlyRsvp(
 	}
 	// Any other of theirs to the event goes: one another app left, one dated later than now that
 	// would still be taken for their newest, one two saves at once made; each only as it was read,
-	// and one that no longer names the event is not theirs to the event. The answer is saved by
-	// now, so one not deleted is only logged, and goes with their next save or Remove.
+	// and one that no longer names the event is not theirs to the event. One left may show in
+	// place of the answer just saved, as one dated later than now would, so the save says so, and
+	// the page is fetched again to show what is there; the next save or Remove takes it.
+	let left = 0;
 	for (const other of own.recordsByEventUri.get(eventUri) ?? []) {
 		if (other.key === key) continue;
 		try {
@@ -343,14 +348,17 @@ export async function putMembersOnlyRsvp(
 			if (now === 'gone' || now === 'elsewhere') continue;
 			if (now === 'changed') {
 				console.error('[groups] another members-only RSVP to the event changed, not deleted');
+				left++;
 				continue;
 			}
 			await repo.delete(space, RSVP_COLLECTION, other.key);
 		} catch (e) {
 			if (isRefusal(e, 'record-not-found')) continue;
 			console.error(`[groups] another members-only RSVP to the event not deleted: ${errorKind(e)}`);
+			left++;
 		}
 	}
+	if (left > 0) throw new RsvpRefused('not-cleaned');
 	return key;
 }
 

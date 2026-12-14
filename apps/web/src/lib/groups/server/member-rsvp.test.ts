@@ -507,28 +507,97 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
 	});
 
-	it('is saved when another of theirs to the event is not deleted, which goes with the next save', async () => {
-		calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
-		calendar.state.rsvps.set(`${BOB}/3lnewer`, gardenAnswer('interested', '2026-11-02T00:00:00Z'));
-		const cid = await shownCid();
-		calendar.state.refuse.set(
-			'com.atproto.space.deleteRecord',
-			new Response('busy', { status: 502 })
-		);
-		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })).toBe(
-			'3lnewer'
-		);
-		expect(calendar.state.rsvps.get(`${BOB}/3lnewer`)?.status).toBe(
-			'community.lexicon.calendar.rsvp#notgoing'
-		);
-		expect(calendar.state.rsvps.has(`${BOB}/3lolder`)).toBe(true);
-		expect(console.error).toHaveBeenCalledWith(
-			expect.stringContaining('another members-only RSVP to the event not deleted')
-		);
-		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
-		calendar.state.refuse.delete('com.atproto.space.deleteRecord');
-		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
-		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lnewer`]);
+	it.each<[string, (cid: string) => ReturnType<typeof bob>]>([
+		[
+			'their server does not delete it',
+			() => {
+				calendar.state.refuse.set(
+					'com.atproto.space.deleteRecord',
+					new Response('busy', { status: 502 })
+				);
+				return bob();
+			}
+		],
+		[
+			'it changed since it was read',
+			() => ({
+				...bob(),
+				// Another tab changes it just after this one has listed their answers.
+				handle: async (pathname: string, init: RequestInit) => {
+					const answer = await calendar.personHandle(BOB)(pathname, init);
+					if (pathname.includes('com.atproto.space.listRecords')) {
+						calendar.state.rsvps.set(
+							`${BOB}/3lolder`,
+							gardenAnswer('notgoing', '2026-11-01T00:00:00Z')
+						);
+					}
+					return answer;
+				}
+			})
+		]
+	])(
+		'is saved, and says another of theirs to the event is left, when %s, which goes with the next save',
+		async (_, given) => {
+			calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
+			calendar.state.rsvps.set(
+				`${BOB}/3lnewer`,
+				gardenAnswer('interested', '2026-11-02T00:00:00Z')
+			);
+			const cid = await shownCid();
+			await expect(
+				putMembersOnlyRsvp(given(cid), GROUP, { rkey: 'r1', status: 'notgoing', cid })
+			).rejects.toMatchObject({ reason: 'not-cleaned' });
+			expect(calendar.state.rsvps.get(`${BOB}/3lnewer`)?.status).toBe(
+				'community.lexicon.calendar.rsvp#notgoing'
+			);
+			expect(calendar.state.rsvps.has(`${BOB}/3lolder`)).toBe(true);
+			expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBe('notgoing');
+			calendar.state.refuse.delete('com.atproto.space.deleteRecord');
+			expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })).toBe(
+				'3lnewer'
+			);
+			expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lnewer`]);
+		}
+	);
+
+	it('says so when one of theirs dated after now is left, and the page shows that one, until the next save', async () => {
+		// Another app's clock ahead; this one's fixed, so "now" is before both.
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-14T12:00:00.000Z'));
+		try {
+			calendar.state.rsvps.set(`${BOB}/3lahead1`, gardenAnswer('going', '2099-01-01T00:00:00Z'));
+			calendar.state.rsvps.set(
+				`${BOB}/3lahead2`,
+				gardenAnswer('interested', '2099-01-02T00:00:00Z')
+			);
+			const cid = await shownCid();
+			calendar.state.refuse.set(
+				'com.atproto.space.deleteRecord',
+				new Response('busy', { status: 502 })
+			);
+			await expect(
+				putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })
+			).rejects.toMatchObject({ reason: 'not-cleaned' });
+			// Saved, dated now: no longer their newest. The one left is, and the page shows it.
+			expect(calendar.state.rsvps.get(`${BOB}/3lahead2`)).toMatchObject({
+				status: 'community.lexicon.calendar.rsvp#notgoing',
+				createdAt: '2026-12-14T12:00:00.000Z'
+			});
+			expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toMatchObject({
+				viewerStatus: 'going',
+				viewerKey: '3lahead1',
+				attendees: { going: [{ did: BOB }], goingCount: 1 }
+			});
+			calendar.state.refuse.delete('com.atproto.space.deleteRecord');
+			await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid });
+			expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lahead1`]);
+			expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toMatchObject({
+				viewerStatus: 'notgoing',
+				attendees: { goingCount: 0 }
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("writes over none of their answers to another event, under any key, the event's own included", async () => {
