@@ -22,7 +22,9 @@ function nothingElse(): never {
  *  an event that changed since it loaded refuses the version this page holds until the page has the
  *  new one. No key is sent: the server finds their answer to the event by what it answers, whichever
  *  app made it, and gives a new one a key of its own. `author` is who posted it: the group, or a
- *  member, whose event is answered here and edited only in atmo.garden. */
+ *  member, whose event is answered here and edited only in atmo.garden. Each names `viewer`, whom
+ *  the page was loaded for, so the server refuses one sent after another tab signed in as someone
+ *  else, and the page is fetched again for them. */
 export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,
@@ -31,6 +33,7 @@ export function createMembersOnlyRsvpAdapter(
 ): EditorAdapter {
 	const own = author === groupDid;
 	const theirs = own ? {} : { author };
+	const viewerDid = viewer.did ?? '';
 	return {
 		...createInAppAdapter({ viewer }),
 		// The kit links the event to its public page unless told otherwise, which has none. Its
@@ -60,7 +63,8 @@ export function createMembersOnlyRsvpAdapter(
 				rkey,
 				...theirs,
 				status,
-				cid
+				cid,
+				viewerDid
 			}).catch(async (e) => {
 				if (isRefusal(e)) await invalidateAll();
 				throw e;
@@ -74,7 +78,7 @@ export function createMembersOnlyRsvpAdapter(
 			if (collection !== RSVP_COLLECTION) nothingElse();
 			// Refused, the page is fetched again, so it shows the event as it is for them now: not
 			// there, once the group keeps them out of its calendar.
-			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs }).catch(async (e) => {
+			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs, viewerDid }).catch(async (e) => {
 				if (isRefusal(e)) await invalidateAll();
 				throw e;
 			});

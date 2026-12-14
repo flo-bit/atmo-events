@@ -57,7 +57,11 @@ describe("a member's RSVP to a members-only event", () => {
 		// What it sends is checked where the page's RSVP button sends it
 		// (members-only-event.browser.spec.ts).
 		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledOnce();
-		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({ groupDid: GROUP, rkey: RKEY });
+		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: RKEY,
+			viewerDid: BOB
+		});
 		expect(saved.uri).toBe(
 			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/3lsaved`
 		);
@@ -70,11 +74,13 @@ describe("a member's RSVP to a members-only event", () => {
 	it("sends no key for the answer, not the view's own either, and takes the one the server gave", async () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
+		// Who the page was loaded for, which the server holds to who is signed in now.
 		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith({
 			groupDid: GROUP,
 			rkey: RKEY,
 			status: 'going',
-			cid: 'c'
+			cid: 'c',
+			viewerDid: BOB
 		});
 		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lsaved$`));
 	});
@@ -127,7 +133,8 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({
 			groupDid: GROUP,
 			rkey: RKEY,
-			author: ALICE
+			author: ALICE,
+			viewerDid: BOB
 		});
 	});
 });

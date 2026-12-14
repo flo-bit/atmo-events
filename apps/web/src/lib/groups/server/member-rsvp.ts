@@ -53,6 +53,8 @@ const REFUSALS = {
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
 	refused: "Your server didn't take the change, so nothing changed.",
+	'other-account':
+		"You're signed in as another account than when this page loaded, so nothing changed. Reload to RSVP as that account.",
 	'not-cleaned':
 		'Your RSVP was saved, but another of yours to this event could not be removed, and may show instead. Save again to remove it.',
 	full: `You have ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, the most atmo reads, so it won't add another. Remove one of them first.`,
@@ -101,6 +103,13 @@ async function standing(
 	if (!now) return 'gone';
 	if (answeredEventUri(space, now.value.subject) !== eventUri) return 'elsewhere';
 	return now.cid === seen.cid ? 'same' : 'changed';
+}
+
+/** Refused unless `viewerDid`, whom the page was loaded for, is who is signed in now: a page left
+ *  open while another tab signs in as someone else would else save or take back that person's
+ *  answer, which the page never showed. */
+export function forTheViewer(caller: CallerSession, viewerDid: string): void {
+	if (caller.did !== viewerDid) throw new RsvpRefused('other-account');
 }
 
 /** The group at its host, when that is a group host this site asks; null at any other, where it
