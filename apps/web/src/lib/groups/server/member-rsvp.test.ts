@@ -992,6 +992,67 @@ describe('an answer of theirs changed between its read and its change', () => {
 		expect(writes()).toEqual([]);
 		expect(calendar.state.rsvps.get(`${BOB}/3lgarden`)).toEqual(changed);
 	});
+
+	/** Bob, whose `n`th read of one of his records (from 1) is answered by `as` instead. */
+	const readingBack = (n: number, as: (found: Record<string, unknown>) => Response) => {
+		let reads = 0;
+		return {
+			...bob(),
+			handle: async (pathname: string, init: RequestInit) => {
+				const answer = await calendar.personHandle(BOB)(pathname, init);
+				if (!pathname.includes('com.atproto.space.getRecord') || ++reads !== n) return answer;
+				return as(await answer.json());
+			}
+		};
+	};
+	const noValue = (found: Record<string, unknown>) =>
+		Response.json({ uri: found.uri, cid: found.cid });
+	const noBlob = () => Response.json({ error: 'BlobNotFound' }, { status: 400 });
+
+	it.each([
+		['without its value', noValue, 'unchecked'],
+		['as a blob not found', noBlob, 'refused']
+	])(
+		'stops Remove when one is read back %s, before or after another goes',
+		async (_, as, first) => {
+			const garden = answerTo('r1', 'going', '2026-11-02T00:00:00Z');
+			const other = answerTo('r1', 'interested');
+			calendar.state.rsvps.set(`${BOB}/3lgarden`, garden);
+			calendar.state.rsvps.set(`${BOB}/3lother`, other);
+			await expect(deleteMembersOnlyRsvp(readingBack(1, as), GROUP, 'r1')).rejects.toMatchObject({
+				reason: first
+			});
+			expect(calendar.state.rsvps.size).toBe(2);
+			await expect(deleteMembersOnlyRsvp(readingBack(2, as), GROUP, 'r1')).rejects.toMatchObject({
+				reason: 'partly-removed'
+			});
+			expect([...calendar.state.rsvps]).toEqual([[`${BOB}/3lgarden`, garden]]);
+		}
+	);
+
+	it('saves nothing when theirs is read back without its value', async () => {
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, answerTo('r1', 'interested'));
+		const cid = await shownCid();
+		calendar.state.sent.length = 0;
+		await expect(
+			putMembersOnlyRsvp(readingBack(1, noValue), GROUP, { rkey: 'r1', status: 'going', cid })
+		).rejects.toMatchObject({ reason: 'unchecked' });
+		expect(writes()).toEqual([]);
+	});
+
+	it('says another is left after a save when it is read back without its value', async () => {
+		calendar.state.rsvps.set(
+			`${BOB}/3lnewer`,
+			answerTo('r1', 'interested', '2026-11-02T00:00:00Z')
+		);
+		const older = answerTo('r1', 'going');
+		calendar.state.rsvps.set(`${BOB}/3lolder`, older);
+		const cid = await shownCid();
+		await expect(
+			putMembersOnlyRsvp(readingBack(2, noValue), GROUP, { rkey: 'r1', status: 'going', cid })
+		).rejects.toMatchObject({ reason: 'not-cleaned' });
+		expect(calendar.state.rsvps.get(`${BOB}/3lolder`)).toEqual(older);
+	});
 });
 
 describe("who is going, on a members-only event's page", () => {

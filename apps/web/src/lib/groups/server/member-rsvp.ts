@@ -14,7 +14,7 @@ import {
 	type SpaceReader,
 	type SpaceWriter
 } from '@atmo-dev/groups';
-import { createSpaceRepo, type SpaceRepo } from '@atmo-dev/groups/space';
+import { createSpaceRepo, recordCid, type SpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -95,9 +95,16 @@ async function standing(
 ): Promise<'same' | 'gone' | 'elsewhere' | 'changed'> {
 	const now = await repo.get(space, RSVP_COLLECTION, seen.key);
 	if (!now) return 'gone';
+	// The package reads a missing value as an empty one, which would name no event.
+	if ((await recordCid(now.value).catch(() => null)) !== now.cid) {
+		throw new Error('their record was read back unlike its CID');
+	}
 	if (answeredEventUri(space, now.value.subject) !== eventUri) return 'elsewhere';
 	return now.cid === seen.cid ? 'same' : 'changed';
 }
+
+/** Only the record not there: the package reads RepoNotFound and BlobNotFound the same way. */
+const isGone = (e: unknown) => isRefusal(e, 'record-not-found') && e.error === 'RecordNotFound';
 
 /** Refused when another tab has signed in as someone else since the page loaded. */
 export function forTheViewer(caller: CallerSession, viewerDid: string): void {
@@ -343,7 +350,7 @@ export async function putMembersOnlyRsvp(
 			}
 			await repo.delete(space, RSVP_COLLECTION, other.key);
 		} catch (e) {
-			if (isRefusal(e, 'record-not-found')) continue;
+			if (isGone(e)) continue;
 			console.error(`[groups] another members-only RSVP to the event not deleted: ${errorKind(e)}`);
 			left++;
 		}
@@ -383,7 +390,7 @@ export async function deleteMembersOnlyRsvp(
 			removed++;
 		} catch (e) {
 			if (e instanceof RsvpRefused) throw e;
-			if (isRefusal(e, 'record-not-found')) continue;
+			if (isGone(e)) continue;
 			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
 			throw stopped(writeRefused(e));
 		}
