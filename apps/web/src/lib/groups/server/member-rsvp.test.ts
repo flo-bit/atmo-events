@@ -72,7 +72,6 @@ const bob = (scope = `atproto ${GUEST_SCOPE}`) => ({
 	scope,
 	handle: calendar.personHandle(BOB)
 });
-/** What was written as a person or the group, and deleted. */
 const writes = () =>
 	calendar.state.sent.filter(([, nsid]) =>
 		['createRecord', 'putRecord', 'deleteRecord'].some((write) => nsid.endsWith(`.${write}`))
@@ -110,7 +109,6 @@ describe("a member's RSVP to a members-only event", () => {
 	it('goes into their own repo in the calendar space under a fresh TID, naming the event as they saw it', async () => {
 		const cid = await shownCid();
 		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
-		// As atmo.garden keys a new answer: never the event's key.
 		expect(TID.validate(key)).toBe(true);
 		expect(key).not.toBe('r1');
 		expect(writes()).toEqual([
@@ -205,7 +203,7 @@ describe("a member's RSVP to a members-only event", () => {
 			);
 			return { get: origins('getRecord'), list: origins('listRecords'), own: own.length };
 		};
-		// The first save makes their answer, the second changes it: the same reads each time.
+		// A create, then a put: the same reads.
 		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set(), own: 1 });
 		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set(), own: 1 });
 	});
@@ -248,7 +246,7 @@ describe("a member's RSVP to a members-only event", () => {
 
 	it('saved from two pages at once makes two answers, of which the newest shows and counts, until the next save', async () => {
 		const cid = await shownCid();
-		// Each save reads their answers before either writes, as two tabs saving at once can.
+		// Both saves list before either writes.
 		let bothAsked!: () => void;
 		const asked = new Promise<void>((resolve) => (bothAsked = resolve));
 		let lists = 0;
@@ -268,7 +266,7 @@ describe("a member's RSVP to a members-only event", () => {
 		]);
 		expect(new Set(keys).size).toBe(2);
 		expect(calendar.state.rsvps.size).toBe(2);
-		// Made in the same moment, the later key is the newer, as both apps order them.
+		// Made at once: the later key is the newer.
 		const [older, newest] = keys.toSorted();
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
 		expect(page).toMatchObject({
@@ -276,7 +274,6 @@ describe("a member's RSVP to a members-only event", () => {
 			viewerKey: newest,
 			attendees: { going: [{ did: BOB }], goingCount: 1 }
 		});
-		// The next save changes the newest, and deletes the older: one answer again.
 		calendar.state.sent.length = 0;
 		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'interested', cid })).toBe(
 			newest
@@ -341,8 +338,6 @@ describe('an event a member posted in the calendar, as atmo.garden lets any memb
 				})
 			]
 		]);
-		// A fresh TID, never the event's key, and the same one on the next save, found as theirs by
-		// what it answers.
 		expect(TID.validate(key)).toBe(true);
 		expect(key).not.toBe(PICNIC);
 		expect(
@@ -459,7 +454,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 	});
 
 	it('takes back a record of theirs naming the event that this site does not count', async () => {
-		// Another app's, which may count them: a status this site does not know, a malformed CID.
+		// Not an answer this site counts, but another app may.
 		calendar.state.rsvps.set(`${BOB}/3lodd`, {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
 			status: 'community.lexicon.calendar.rsvp#maybe'
@@ -476,7 +471,6 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 	it('with several of theirs to the event, changes the newest and deletes the rest, none of another', async () => {
 		calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${BOB}/3lnewer`, gardenAnswer('interested', '2026-11-02T00:00:00Z'));
-		// One this site does not count, which another app may.
 		calendar.state.rsvps.set(`${BOB}/3lodd`, {
 			...gardenAnswer('going', '2026-11-03T00:00:00Z'),
 			status: 'community.lexicon.calendar.rsvp#maybe'
@@ -496,7 +490,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 	});
 
 	it('changed while two of theirs are dated after now, shows the change, the other gone', async () => {
-		// Another app's clock ahead: rewritten as of now, the newest would no longer be the newest.
+		// Dated after now, as by an app whose clock runs ahead.
 		calendar.state.rsvps.set(`${BOB}/3lahead1`, gardenAnswer('going', '2099-01-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${BOB}/3lahead2`, gardenAnswer('interested', '2099-01-02T00:00:00Z'));
 		const cid = await shownCid();
@@ -522,7 +516,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			'it changed since it was read',
 			() => ({
 				...bob(),
-				// Another tab changes it just after this one has listed their answers.
+				// Changed just after the listing.
 				handle: async (pathname: string, init: RequestInit) => {
 					const answer = await calendar.personHandle(BOB)(pathname, init);
 					if (pathname.includes('com.atproto.space.listRecords')) {
@@ -561,7 +555,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 	);
 
 	it('says so when one of theirs dated after now is left, and the page shows that one, until the next save', async () => {
-		// Another app's clock ahead; this one's fixed, so "now" is before both.
+		// A fixed clock, so both are dated after now.
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date('2026-12-14T12:00:00.000Z'));
 		try {
@@ -578,7 +572,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			await expect(
 				putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })
 			).rejects.toMatchObject({ reason: 'not-cleaned' });
-			// Saved, dated now: no longer their newest. The one left is, and the page shows it.
+			// Saved, but the one left is newer and shows.
 			expect(calendar.state.rsvps.get(`${BOB}/3lahead2`)).toMatchObject({
 				status: 'community.lexicon.calendar.rsvp#notgoing',
 				createdAt: '2026-12-14T12:00:00.000Z'
@@ -643,7 +637,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 	])('says only part was removed, not that nothing changed, when %s', async (_, second, alone) => {
 		calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
 		calendar.state.rsvps.set(`${BOB}/3lother`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
-		// Their server lists 3lother first, deletes it, and refuses the delete after.
+		// The first delete goes, the second fails.
 		const failing = (from: number) => {
 			let deletes = 0;
 			return {
@@ -658,7 +652,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		await expect(partly).rejects.toMatchObject({ reason: 'partly-removed' });
 		await expect(partly).rejects.toThrow(/Try again to remove the rest/);
 		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lgarden`]);
-		// With nothing deleted yet, it says what it says alone.
+		// The first delete fails: the plain refusal.
 		await expect(deleteMembersOnlyRsvp(failing(1), GROUP, 'r1')).rejects.toMatchObject({
 			reason: alone
 		});
@@ -685,8 +679,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		it.each(Object.entries(hostSays))(
 			'%s: takes back each answer of theirs to the event, under any key, asking the host nothing',
 			async (_, setUp) => {
-				// Under the event's key, another app's answer to another event; under keys of their
-				// own, two of theirs to the event, as atmo.garden keys them.
+				// Under r1, another app's answer to another event; two of theirs under other keys.
 				calendar.state.rsvps.set(`${BOB}/r1`, another);
 				calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
 				calendar.state.rsvps.set(`${BOB}/3lother`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
@@ -696,8 +689,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 				await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 				expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/r1`]);
 				expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(another);
-				// Their own records, with their own sign-in: no credential, and nothing to the host. Each
-				// goes as their server lists them, by key, last first, read again just before.
+				// Each is read again before its delete; nothing goes to the host.
 				const again = (rkey: string) =>
 					[BOB, 'com.atproto.space.getRecord', expect.objectContaining({ rkey })] as const;
 				expect(calendar.state.sent).toEqual([
@@ -751,11 +743,10 @@ describe('their own answers, read whole before any of them is changed or taken b
 	});
 	const lists = () =>
 		calendar.state.sent.filter(([, nsid]) => nsid === 'com.atproto.space.listRecords');
-	/** The first page's cursor: the address of its last record, as their server names it. */
+	/** The cursor after the first page: its last record's address. */
 	const FIRST_CURSOR = `${CALENDAR}/${BOB}/${RSVP}/3lm051`;
 
-	// Their server lists them by key, last first, a hundred to a page: an answer to the event on
-	// the first page and another on the second, among their answers to 150 other events.
+	// 152 records, 100 a page: an answer to the event on the first page and one on the second.
 	beforeEach(() => {
 		calendar.state.rsvps.set(`${BOB}/3lzfirst`, answerTo('r1', 'going', '2026-11-02T00:00:00Z'));
 		for (let i = 0; i < 150; i++) {
@@ -832,7 +823,7 @@ describe('their own answers, read whole before any of them is changed or taken b
 	it('are not taken as read past the most pages a listing of the most answers takes', async () => {
 		const value = answerTo('elsewhere');
 		const cid = await recordCid(value);
-		// One record a page, each naming a further page: a server that never ends.
+		// A server that never ends: one record a page, always a cursor.
 		calendar.state.ownPage = (n) => ({
 			records: [{ collection: RSVP, rkey: `3lpage${String(n).padStart(4, '0')}`, cid, value }],
 			cursor: `page${n}`
@@ -868,7 +859,7 @@ describe('the most answers of theirs in the calendar that atmo reads', () => {
 		},
 		createdAt: '2026-11-01T00:00:00.000Z'
 	});
-	/** `n` answers of Bob's to other events, listed a hundred to a page. */
+	/** `n` answers of Bob's to other events. */
 	const answered = (n: number) => {
 		for (let i = 0; i < n; i++) {
 			calendar.state.rsvps.set(`${BOB}/3lm${String(i).padStart(4, '0')}`, answerTo(`other${i}`));
@@ -884,7 +875,7 @@ describe('the most answers of theirs in the calendar that atmo reads', () => {
 		expect(calendar.state.rsvps.size).toBe(1000);
 		calendar.state.sent.length = 0;
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
-		// Ten full pages, and the empty one their server names after the last.
+		// Ten full pages, then the empty one.
 		expect(lists()).toHaveLength(11);
 		expect(calendar.state.rsvps.has(`${BOB}/${key}`)).toBe(false);
 		expect(calendar.state.rsvps.size).toBe(999);
@@ -897,9 +888,9 @@ describe('the most answers of theirs in the calendar that atmo reads', () => {
 		await expect(refused).rejects.toMatchObject({ reason: 'full' });
 		await expect(refused).rejects.toThrow(/You have 1,000 RSVPs in this group's calendar/);
 		expect(writes()).toEqual([]);
-		// With none to the event, Remove reads them all and has nothing to do.
+		// Remove still works at 1,000.
 		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
-		// One of them on the fifth page an answer to the event: changed in place, and taken back.
+		// An answer on the fifth page can still be changed and taken back.
 		calendar.state.rsvps.set(`${BOB}/3lm0550`, answerTo('r1', 'interested'));
 		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })).toBe(
 			'3lm0550'
@@ -938,7 +929,7 @@ describe('an answer of theirs changed between its read and its change', () => {
 		},
 		createdAt
 	});
-	/** Bob, whose answers another tab or app changes just after this one has listed them. */
+	/** Bob, with `change` run just after his records are listed. */
 	const racing = (change: () => void) => ({
 		...bob(),
 		handle: async (pathname: string, init: RequestInit) => {

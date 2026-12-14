@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
 	createRecord: vi.fn(),
 	deleteRecord: vi.fn(),
 	uploadBlob: vi.fn(),
-	// The key the server saved it under, its own pick: their answer's, or a new one.
 	rsvpToMembersOnlyEvent: vi.fn(async () => ({ ok: true, saved: '3lsaved' })),
 	cancelMembersOnlyRsvp: vi.fn(async () => ({ ok: true })),
 	invalidateAll: vi.fn()
@@ -74,7 +73,6 @@ describe("a member's RSVP to a members-only event", () => {
 	it("sends no key for the answer, not the view's own either, and takes the one the server gave", async () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
-		// Who the page was loaded for, which the server holds to who is signed in now.
 		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith({
 			groupDid: GROUP,
 			rkey: RKEY,
@@ -104,7 +102,7 @@ describe("a member's RSVP to a members-only event", () => {
 		const refused = adapter.deleteRecord({ collection: RSVP, rkey: RKEY });
 		await expect(refused).rejects.toMatchObject({ status: 409 });
 		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
-		// Anything else, say the request never arrived, is the view's to show as it is.
+		// Not a refusal: no reload.
 		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => {
 			throw new TypeError('Failed to fetch');
 		});

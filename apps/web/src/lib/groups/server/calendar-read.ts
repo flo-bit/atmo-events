@@ -619,7 +619,6 @@ export function answeredEventUri(space: string, subject: unknown): string | null
 	return spaceRecordUri(space, named.repo, GROUP_EVENT_COLLECTION, named.rkey);
 }
 
-/** One of a member's records in the calendar, by its own key and the CID it had when read. */
 export interface OwnRecord {
 	key: string;
 	cid: string;
@@ -656,11 +655,9 @@ const newestFirst = (a: OwnAnswer, b: OwnAnswer) =>
 export interface OwnAnswers {
 	/** By the address of the event each names (`answeredEventUri`), newest first. */
 	byEventUri: Map<string, OwnAnswer[]>;
-	/** Every record of theirs there that names each event, a valid answer or not: what taking
-	 *  their answer back removes, so none is left that another app may still show. */
+	/** Every record naming each event, valid answer or not, as another app may count it. */
 	recordsByEventUri: Map<string, OwnRecord[]>;
-	/** How many records of theirs there are there, to any event or none: past `OWN_ANSWERS_LIMIT`
-	 *  no listing of them is whole, so a save adds none at it. */
+	/** All their RSVP records in the calendar, to any event. */
 	total: number;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
@@ -682,18 +679,11 @@ export function readOwnAnswers(
 }
 
 const LIST_RECORDS = 'com.atproto.space.listRecords';
-/** Their own records are asked for a page at a time, so many. */
 const OWN_PAGE = 100;
-/** The most pages a read of their own records takes: as many as `OWN_ANSWERS_LIMIT` fills at the
- *  page size asked and one more to see whether there are more, twice over for a server that sends
- *  shorter pages than asked. A server that needs more is not read as having given them all. */
+/** Room for `OWN_ANSWERS_LIMIT` and one more page, doubled for a server that sends short pages. */
 export const OWN_PAGES_MAX = 2 * (Math.ceil(OWN_ANSWERS_LIMIT / OWN_PAGE) + 1);
 
-/** Their own records were listed, but not so that the listing can be taken as all of them: an
- *  answer with no list of records, a record without its collection, key, CID or value, a value
- *  that is not its CID's, a key listed twice, a cursor that is no string or comes round again, an
- *  empty page that names a further one, a page past the first that says there is nothing there,
- *  or more pages than `OWN_PAGES_MAX`. */
+/** A listing of their own records that cannot be taken as complete. */
 export class OwnRecordsUnclear extends Error {
 	constructor(what: string) {
 		super(`their own records were not listed whole: ${what}`);
@@ -704,25 +694,14 @@ export class OwnRecordsUnclear extends Error {
 const isObject = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** A repo with nothing in the space yet, as a server may say it: only ever on the first page,
- *  since on a later one it would say that what came before is gone. */
+/** A repo with nothing in the space yet: believed only on the first page. */
 const isNothingThere = (e: unknown) =>
 	e instanceof XrpcError &&
 	e.status === 400 &&
 	(e.error === 'RecordNotFound' || e.error === 'RepoNotFound');
 
-/** The member's own answers in the calendar as `readOwnAnswers` gives them, read from their own
- *  server with their own sign-in: no credential and no host asked, so it reads alike while the
- *  host lets them read the calendar, once it keeps them out, and once the calendar or the group is
- *  gone, as their repo there stays theirs. Only to change or take back their own answers: what
- *  they may see of the calendar is the host's to say.
- *
- *  What is changed or deleted is chosen from this, so it is all of their records there or it
- *  throws: every page is read, each record checked against its CID, and the listing ends only
- *  where the server says it does, with a page that names no further one (the reference PDS names
- *  one after each full page, so the last is an empty one). A refusal, an outage, or anything
- *  `OwnRecordsUnclear` names throws; nothing is read as none but a first page that says so.
- *  `cutOff` past `OWN_ANSWERS_LIMIT`. */
+/** Their own answers, read from their own server with their own session, which works after the
+ *  host keeps them out. Only for choosing what to change or delete, so it is complete or throws. */
 export async function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string
@@ -779,7 +758,7 @@ export async function readOwnAnswersAtTheirServer(
 	}
 }
 
-/** Their records `list` gives, by the event each names; none when it says there are none there. */
+/** None when the listing says "not found". */
 async function ownAnswers(
 	space: string,
 	list: () => Promise<{ records: SpaceRecord[]; cutOff: boolean }>

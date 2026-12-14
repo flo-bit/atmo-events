@@ -1,7 +1,7 @@
 // A member's RSVP to one of a group's members-only events, written with their own session into
 // their repo in the group's calendar space (./server/member-rsvp.ts). An event is named by its key
-// and, for one a member posted there, its author; the server checks both. Each names the member the
-// page was loaded for (`viewerDid`), and is refused unless they are who is signed in now.
+// and, for one a member posted there, its author; the server checks both. `viewerDid` is who the
+// page was loaded for.
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';

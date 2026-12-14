@@ -20,11 +20,8 @@ function nothingElse(): never {
  *  writes goes to the server, which puts it in the member's repo in the group's calendar space. A
  *  refusal throws, so the view never shows an RSVP that was not saved, and fetches the page again:
  *  an event that changed since it loaded refuses the version this page holds until the page has the
- *  new one. No key is sent: the server finds their answer to the event by what it answers, whichever
- *  app made it, and gives a new one a key of its own. `author` is who posted it: the group, or a
- *  member, whose event is answered here and edited only in atmo.garden. Each names `viewer`, whom
- *  the page was loaded for, so the server refuses one sent after another tab signed in as someone
- *  else, and the page is fetched again for them. */
+ *  new one. No key is sent: the server finds their answer. `author` is who posted it: the group,
+ *  or a member, whose event is answered here and edited only in atmo.garden. */
 export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,
@@ -76,8 +73,6 @@ export function createMembersOnlyRsvpAdapter(
 		},
 		async deleteRecord({ collection }) {
 			if (collection !== RSVP_COLLECTION) nothingElse();
-			// Refused, the page is fetched again, so it shows the event as it is for them now: not
-			// there, once the group keeps them out of its calendar.
 			await cancelMembersOnlyRsvp({ groupDid, rkey, ...theirs, viewerDid }).catch(async (e) => {
 				if (isRefusal(e)) await invalidateAll();
 				throw e;

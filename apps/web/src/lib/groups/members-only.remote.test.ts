@@ -1,5 +1,3 @@
-// The RSVP commands with the page loaded for one account and the command sent signed in as another,
-// as a page left open while another tab signs in as someone else sends it.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ALICE = 'did:plc:alice';
@@ -33,7 +31,6 @@ beforeEach(() => vi.clearAllMocks());
 
 describe("an RSVP sent from a members-only event's page", () => {
 	it('is refused, unsent, when the page was loaded for another account than the one signed in now', async () => {
-		// Loaded for Alice; another tab has since signed in as Bob.
 		const refused = { status: 409, body: { message: expect.stringContaining('another account') } };
 		await expect(rsvpToMembersOnlyEvent({ ...going, viewerDid: ALICE })).rejects.toMatchObject(
 			refused

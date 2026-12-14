@@ -138,8 +138,7 @@ export function fakeCalendar() {
 		lastCursor: 'absent' as 'absent' | 'null',
 		/** Every call made as the group or a person, as `[who, nsid, body or query]`. */
 		sent: [] as [string, string, Body][],
-		/** What a person's own server answers for page `n` (from 0) of a listing of their own
-		 *  records, given the page it would send: that page, another, or any answer. */
+		/** Replaces what a person's own server sends for page `n` (from 0) of their own listing. */
 		ownPage: null as ((n: number, page: Body) => Body | Response) | null,
 		/** What the next call as the group or a person answers instead, by method. */
 		refuse: new Map<string, Response>()
@@ -173,10 +172,7 @@ export function fakeCalendar() {
 	const listed = async (records: Listed[]) =>
 		Promise.all(records.map(async (record) => ({ ...record, cid: await recordCid(record.value) })));
 
-	/** A repo's records of a collection in the calendar as the reference PDS lists them (bluesky PDS
-	 *  0.4.600, `com.atproto.space.listRecords`): by address, last first, `limit` at a time, from
-	 *  after `cursor`; a full page names the next by its last record's address, so a listing that
-	 *  fills its last page ends with an empty one. */
+	/** Pages as PDS 0.4.600 lists them: by address, last first, a cursor after a full page. */
 	const page = async (
 		repo: string,
 		kept: Map<string, Body>,
@@ -196,7 +192,7 @@ export function fakeCalendar() {
 			...(shown.length === limit ? { cursor: uri(shown.at(-1)!.rkey) } : {})
 		};
 	};
-	/** The page of the listing of their own records each person was last sent, from 0. */
+	/** Each person's last own-listing page, from 0. */
 	const ownPages = new Map<string, number>();
 
 	const pds =
@@ -227,13 +223,8 @@ export function fakeCalendar() {
 				const key = `${who}/${rkey}`;
 				if (body.space !== CALENDAR || body.repo !== who) return fail(400, 'InvalidRequest');
 				const kept = body.collection === EVENT ? state.memberEvents : state.rsvps;
-				// Their own records there, read and deleted with their own session, which asks the
-				// host nothing: their repo stays theirs once they are out, or the calendar is gone.
-				// A real PDS does so too, as seen live on 2026-12-14 (bluesky PDS 0.4.600, group host
-				// 0.15.0, in the groups walk on a local snowglobe network): with the member taken out
-				// of the group, with the calendar deleted, and with the group deleted, the host refused
-				// them the calendar (SpaceNotFound, SpaceDeleted) while their own PDS still listed
-				// their records there and deleted them.
+				// Their own records, with their own session, which asks the host nothing: PDS 0.4.600
+				// still lists and deletes them after the host keeps them out or the calendar is gone.
 				if (nsid === 'com.atproto.space.listRecords') {
 					const n = body.cursor ? (ownPages.get(who) ?? 0) + 1 : 0;
 					ownPages.set(who, n);
