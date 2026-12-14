@@ -9,9 +9,9 @@ import {
 	type StoredState
 } from '@atcute/oauth-node-client';
 import { CONNECTION_SCOPE } from '../meet/connection';
-import { destination } from './destination.server';
+import { destination, reportPermissions } from './destination.server';
 
-// Characterize the pinned server library, not a local imitation of its scope rules. Only the
+// Exercise the installed server library with RSVP's actual reporting policy. Only the
 // SDK transport and request boundary are synthetic. Exercise the real session-store decorator,
 // callback, signed cookies, history, scope union and stale/reduced-grant checks.
 const fake = vi.hoisted(() => ({
@@ -50,22 +50,29 @@ vi.mock('@atcute/oauth-node-client', async (original) => ({
 	}
 }));
 
-const reports = destination({
+const settings = {
 	REPORT_ORIGIN: 'https://mod.example.com',
 	REPORT_GROUP: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb',
 	REPORT_HANDLE: '@mods.example.com'
-});
+};
+const reports = destination(settings);
 if (!reports || reports === 'invalid') throw Error('Invalid test destination');
 const report = reports.scope;
 const askReport = { scope: report, requirements: [reports.capability] };
-const existing = ['atproto', 'repo:at.example.existing'];
+const existing = [
+	'atproto',
+	'repo:at.example.existing',
+	'rpc:at.example.other?aud=did:web:mod.example.com%23atmo_mod'
+];
 let sessions: MemoryStore<typeof fake.did, StoredSession>;
-function configured(extra: string[] = [report]) {
+function configured(config: Parameters<typeof reportPermissions>[0] = settings) {
+	const policy = reportPermissions(config);
 	return createAtprotoAuth({
 		origin: 'https://app.example.com',
 		clientAssertionKey: '{}',
 		cookieSecret: 'synthetic-only-cookie-secret-for-test',
-		scope: [...existing, CONNECTION_SCOPE, ...extra],
+		scope: [...existing, CONNECTION_SCOPE, ...policy.scope],
+		replayGrantedRpc: policy.replayGrantedRpc,
 		sessions
 	});
 }
@@ -98,52 +105,77 @@ beforeEach(async () => {
 	await finish(await auth.api.startLogin({ handle: fake.did, scope: existing }), existing);
 });
 
-it('rollout blocker: permissions_missing leaves a declined report RPC in the next unrelated request', async () => {
+async function addMeet() {
+	const next = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
+	const expected = [...existing, CONNECTION_SCOPE];
+	expect(fake.requests.get(new URL(next.url!).searchParams.get('state')!)).toEqual(expected);
+	await finish(next, expected);
+	expect(await auth.api.getPermissions()).toMatchObject({
+		requestedScope: expected,
+		grantedScope: expected
+	});
+}
+
+it('partial consent omits reporting from Meet and preserves Meet on explicit retry', async () => {
 	await finish(
 		await auth.api.requestPermissions(askReport),
 		existing,
 		'/?error=permissions_missing'
 	);
 	expect(await auth.api.getPermissions()).toMatchObject({
-		requestedScope: [...existing, report],
+		requestedScope: existing,
 		grantedScope: existing
 	});
-	const next = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
-	expect(fake.requests.get(new URL(next.url!).searchParams.get('state')!)).toEqual([
-		...existing,
-		report,
-		CONNECTION_SCOPE
-	]);
-	// previousScope is not an escape hatch: the callback rejects the filtered history.
-	const filtered = await auth.api.requestPermissions({
-		scope: CONNECTION_SCOPE,
-		previousScope: existing
-	});
-	await finish(filtered, [...existing, CONNECTION_SCOPE], '/?error=auth_failed');
-	expect(fake.failure).toBe('stale_upgrade');
+	await addMeet();
+	const retry = await auth.api.requestPermissions(askReport);
+	const expected = [...existing, CONNECTION_SCOPE, report];
+	expect(fake.requests.get(new URL(retry.url!).searchParams.get('state')!)).toEqual(expected);
+	await finish(retry, expected);
+	expect((await auth.api.getPermissions()).grantedScope).toEqual(expected);
+	expect(await auth.api.requestPermissions(askReport)).toEqual({ url: null });
 });
 
-const replacement = report.replace('mod.example.com', 'other.example.com');
 it.each([
-	{ extra: [], approved: false },
-	{ extra: [], approved: true },
-	{ extra: [replacement], approved: false },
-	{ extra: [replacement], approved: true }
+	{ rotate: false, approved: false },
+	{ rotate: false, approved: true },
+	{ rotate: true, approved: false },
+	{ rotate: true, approved: true }
 ])(
-	'rollout blocker: removing or changing the audience rejects later upgrades ($extra, approved=$approved)',
-	async ({ extra, approved }) => {
+	'Meet upgrades without either audience after disabling or rotating (rotate=$rotate, approved=$approved)',
+	async ({ rotate, approved }) => {
 		await finish(
 			await auth.api.requestPermissions(askReport),
 			approved ? [...existing, report] : existing,
 			approved ? '/' : '/?error=permissions_missing'
 		);
-		auth = configured(extra);
-		await expect(auth.api.requestPermissions({ scope: CONNECTION_SCOPE })).rejects.toThrow(
+		auth = configured({
+			...(rotate ? { ...settings, REPORT_ORIGIN: 'https://other.example.com' } : {}),
+			REPORT_PREVIOUS_ORIGINS: settings.REPORT_ORIGIN
+		});
+		await addMeet();
+		await expect(auth.api.requestPermissions(askReport)).rejects.toThrow(
 			'not declared in client metadata'
 		);
-		expect(fake.requests.size).toBe(2);
 	}
 );
+
+it('retains a granted current RPC on other upgrades without starting another report flow', async () => {
+	await finish(await auth.api.requestPermissions(askReport), [...existing, report]);
+	const next = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
+	const expected = [...existing, report, CONNECTION_SCOPE];
+	expect(fake.requests.get(new URL(next.url!).searchParams.get('state')!)).toEqual(expected);
+	await finish(next, expected);
+	expect(await auth.api.requestPermissions(askReport)).toEqual({ url: null });
+});
+
+it('retiring reporting cannot drop another method at the same service', async () => {
+	await finish(await auth.api.requestPermissions(askReport), [...existing, report]);
+	auth = configured({ REPORT_PREVIOUS_ORIGINS: settings.REPORT_ORIGIN });
+	const next = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
+	await finish(next, [...existing.slice(0, 2), CONNECTION_SCOPE], '/?error=auth_failed');
+	expect(fake.failure).toBe('reduced_grant');
+	expect((await auth.api.getPermissions()).grantedScope).toEqual([...existing, report]);
+});
 
 it('an explicit reporting upgrade cannot discard an unrelated existing grant', async () => {
 	await finish(
@@ -163,7 +195,7 @@ it('a concurrent report approval must not be overwritten by a stale unrelated fl
 	expect((await auth.api.getPermissions()).grantedScope).toEqual([...existing, report]);
 });
 
-it('a concurrent grant with identical request history is still protected by grant conservation', async () => {
+it('a concurrent approval after partial consent invalidates a stale Meet upgrade', async () => {
 	await finish(
 		await auth.api.requestPermissions(askReport),
 		existing,
@@ -172,6 +204,14 @@ it('a concurrent grant with identical request history is still protected by gran
 	const unrelated = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
 	await finish(await auth.api.requestPermissions(askReport), [...existing, report]);
 	await finish(unrelated, [...existing, CONNECTION_SCOPE], '/?error=auth_failed');
+	expect(fake.failure).toBe('stale_upgrade');
+	expect((await auth.api.getPermissions()).grantedScope).toEqual([...existing, report]);
+});
+
+it('a second explicit request cannot overwrite a concurrent approval with a partial grant', async () => {
+	const early = await auth.api.requestPermissions(askReport);
+	await finish(await auth.api.requestPermissions(askReport), [...existing, report]);
+	await finish(early, existing, '/?error=auth_failed');
 	expect(fake.failure).toBe('reduced_grant');
 	expect((await auth.api.getPermissions()).grantedScope).toEqual([...existing, report]);
 });

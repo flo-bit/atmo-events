@@ -41,6 +41,8 @@ declare global {
 			/** Stable private report storage; never swap with projection generations. */
 			REPORTS_DB: D1Database;
 			REPORT_ORIGIN?: string;
+			/** Comma-separated former service origins, for OAuth replay policy only. */
+			REPORT_PREVIOUS_ORIGINS?: string;
 			REPORT_GROUP?: string;
 			REPORT_HANDLE?: string;
 			/** Comma-separated trusted moderator DIDs; empty grants nobody access. */

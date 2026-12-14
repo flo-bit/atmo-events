@@ -262,6 +262,19 @@ describe('OAuth client integration', () => {
 			returnTo: '/events'
 		});
 	});
+	it('never requests reporting at login or signup even if supplied as a selection', async () => {
+		const scopes = [
+			'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport'
+		];
+		await login('alice.test', { scopes });
+		await signup({ scopes });
+		expect(mocks.login).toHaveBeenCalledWith(
+			'alice.test',
+			expect.objectContaining({ scope: requiredScopes })
+		);
+		expect(mocks.signup).toHaveBeenCalledWith(expect.objectContaining({ scope: requiredScopes }));
+		expect(mocks.requestPermissions).not.toHaveBeenCalled();
+	});
 	it('requests ordinary signup scopes without the optional moderator grant', async () => {
 		await signup();
 		expect([...requiredScopes, ...HOST_SCOPES, blueskyPostingScope]).not.toContain(

@@ -109,10 +109,8 @@
 	email={REPORT_EMAIL}
 	subjectUrl={reportSubjectUrl(subject)}
 	onsignin={() => atProtoLoginModalState.show()}
-	{...reports
-		? {
-				permission: { granted: reports.granted && !missing, request, recipient: reports.recipient }
-			}
-		: {}}
+	permission={reports
+		? { granted: reports.granted && !missing, request, recipient: reports.recipient }
+		: undefined}
 	{submit}
 />

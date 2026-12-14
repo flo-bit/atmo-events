@@ -95,12 +95,13 @@ it.each([event, account])(
 	}
 );
 
-it.each(['account', 'subject', 'cid', 'denied', 'destination', 'expired'])(
+it.each(['account', 'subject', 'cid', 'denied', 'partial', 'destination', 'expired'])(
 	'discards a return on %s',
 	async (change) => {
 		const attempt = await beginReport(mocks.user.did, event, reporting.version);
 		const url = new URL(attempt.returnTo, location.origin);
 		if (change === 'denied') url.search = '?error=auth_denied';
+		if (change === 'partial') url.search = '?error=permissions_missing';
 		if (change === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 700_000);
 		history.replaceState(null, '', url);
 		expect(
@@ -131,8 +132,7 @@ it('a prior grant goes straight to the form; a lost reply prevents a second disp
 	expect(mocks.request).not.toHaveBeenCalled();
 });
 
-// Enable unconditionally once the permission prop ships in the pinned Kit release.
-describe.skipIf(!import.meta.env.VITE_TEST_REPORT_PERMISSION)('Kit permission step', () => {
+describe('Kit permission step', () => {
 	it('cannot dismiss or start again while Continue is navigating', async () => {
 		mocks.data.reporting = { ...reporting, granted: false };
 		let cancel!: () => void;
@@ -175,6 +175,18 @@ describe.skipIf(!import.meta.env.VITE_TEST_REPORT_PERMISSION)('Kit permission st
 		});
 		expect(sessionStorage.getItem('rsvp:report-return')).toBeNull();
 		expect(mocks.send).not.toHaveBeenCalled();
+	});
+	it('offers fresh sign-in for a revoked session without starting OAuth or resending', async () => {
+		mocks.send.mockResolvedValueOnce('revoked');
+		render(ReportButton, { subject: account });
+		await button('Report').click();
+		await button('Send report').click();
+		await expect.element(button('Sign in again')).toBeVisible();
+		expect(mocks.show).not.toHaveBeenCalled();
+		await button('Sign in again').click();
+		expect(mocks.show).toHaveBeenCalledOnce();
+		expect(mocks.request).not.toHaveBeenCalled();
+		expect(mocks.send).toHaveBeenCalledOnce();
 	});
 	it('asks before reapproval, never on a service failure', async () => {
 		mocks.send.mockResolvedValueOnce('unavailable').mockResolvedValueOnce('permission');

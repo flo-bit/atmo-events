@@ -9,7 +9,12 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
 
 /** What the sign-in library is set up with, with these settings. */
-async function configured(settings: { groupHost?: string; groups?: string; reports?: boolean }) {
+async function configured(settings: {
+	groupHost?: string;
+	groups?: string;
+	reports?: boolean;
+	previous?: string;
+}) {
 	// A fresh module each time: the auth is made once per isolate.
 	vi.resetModules();
 	mocks.create.mockClear();
@@ -19,7 +24,8 @@ async function configured(settings: { groupHost?: string; groups?: string; repor
 		COOKIE_SECRET: 'secret',
 		CLIENT_ASSERTION_KEY: 'private-key',
 		GROUP_HOST_URL: settings.groupHost,
-		GROUPS: settings.groups
+		GROUPS: settings.groups,
+		REPORT_PREVIOUS_ORIGINS: settings.previous
 	});
 	if (settings.reports)
 		Object.assign(env, {
@@ -43,15 +49,24 @@ afterEach(async () => {
 	delete env.REPORT_ORIGIN;
 	delete env.REPORT_GROUP;
 	delete env.REPORT_HANDLE;
+	delete env.REPORT_PREVIOUS_ORIGINS;
 });
 
-it('declares only the pinned reporting RPC when the destination is configured', async () => {
-	expect((await configured({ reports: true })).scope).toEqual([
-		...scopes,
-		'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport',
-		...HOST_SCOPES,
-		LEGACY_BETA_SCOPE
-	]);
+it('declares only the current RPC, with exact replay selectors only on the personal client', async () => {
+	const current =
+		'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport';
+	const former = current.replace('mod.example.com', 'old.example.com');
+	const previous =
+		'https://old.example.com, https://old.example.com, rpc:other.example.method?aud=*, https://bad.example/xrpc';
+	const enabled = await configured({ reports: true, previous });
+	expect(enabled.replayGrantedRpc).toEqual([current, former]);
+	const off = await configured({ previous, groups: 'true' });
+	expect(off.scope).not.toContain(former);
+	expect(off.scope).not.toContain(current);
+	expect(off.replayGrantedRpc).toEqual([former]);
+	expect(off.delegated).not.toHaveProperty('replayGrantedRpc');
+	expect(off.delegated?.scope).not.toContain(former);
+	expect(enabled.scope).toEqual([...scopes, current, ...HOST_SCOPES, LEGACY_BETA_SCOPE]);
 });
 
 describe("a person's sign-in permissions, with groups", () => {
