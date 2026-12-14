@@ -470,6 +470,28 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBeNull();
 	});
 
+	it.each([
+		['read as the calendar is', () => {}],
+		['kept out, read at their own server', () => calendar.state.readers.clear()]
+	])(
+		'takes back a record of theirs naming the event that this site does not count, %s',
+		async (_, keepOut) => {
+			// Another app's, which may count them: a status this site does not know, a malformed CID.
+			calendar.state.rsvps.set(`${BOB}/3lodd`, {
+				...gardenAnswer('going', '2026-11-01T00:00:00Z'),
+				status: 'community.lexicon.calendar.rsvp#maybe'
+			});
+			calendar.state.rsvps.set(`${BOB}/3lbadcid`, {
+				...gardenAnswer('going', '2026-11-02T00:00:00Z'),
+				subject: { uri: EVENT_URI, cid: 'not-a-cid' }
+			});
+			expect((await readMembersOnlyEventPage(bob(), PINNED, 'r1'))?.viewerStatus).toBeNull();
+			keepOut();
+			await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+			expect(calendar.state.rsvps.size).toBe(0);
+		}
+	);
+
 	it('with two of theirs to the event, changes the newest, the one both apps count', async () => {
 		calendar.state.rsvps.set(`${BOB}/3lolder`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
 		calendar.state.rsvps.set(`${BOB}/3lnewer`, gardenAnswer('interested', '2026-11-02T00:00:00Z'));

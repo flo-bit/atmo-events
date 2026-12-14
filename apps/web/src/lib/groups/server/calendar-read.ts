@@ -641,6 +641,9 @@ const newestFirst = (a: OwnAnswer, b: OwnAnswer) =>
 export interface OwnAnswers {
 	/** By the address of the event each names (`answeredEventUri`), newest first. */
 	byEventUri: Map<string, OwnAnswer[]>;
+	/** The keys of every record of theirs there that names each event, a valid answer or not: what
+	 *  taking their answer back removes, so none is left that another app may still show. */
+	keysByEventUri: Map<string, string[]>;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
 }
@@ -673,7 +676,7 @@ export function readOwnAnswersAtTheirServer(
 	);
 }
 
-/** Their valid answers among the records `list` gives, by the event each names, newest first. */
+/** Their records `list` gives, by the event each names. */
 async function ownAnswers(
 	space: string,
 	list: () => Promise<{ records: SpaceRecord[]; cutOff: boolean }>
@@ -683,19 +686,21 @@ async function ownAnswers(
 		listed = await list();
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEventUri: new Map(), cutOff: false };
+			return { byEventUri: new Map(), keysByEventUri: new Map(), cutOff: false };
 		}
 		throw e;
 	}
 	const byEventUri = new Map<string, OwnAnswer[]>();
+	const keysByEventUri = new Map<string, string[]>();
 	for (const { rkey, value } of listed.records) {
+		const event = answeredEventUri(space, value.subject);
+		if (!event) continue;
+		keysByEventUri.set(event, [...(keysByEventUri.get(event) ?? []), rkey]);
 		const valid = validAnswer(value);
-		const event = valid && answeredEventUri(space, value.subject);
-		if (!valid || !event) continue;
-		byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
+		if (valid) byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, cutOff: listed.cutOff };
+	return { byEventUri, keysByEventUri, cutOff: listed.cutOff };
 }
 
 /** The most members whose answers an event's page reads. */

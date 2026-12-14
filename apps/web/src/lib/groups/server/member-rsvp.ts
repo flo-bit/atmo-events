@@ -317,8 +317,10 @@ async function answersToTakeBack(
 }
 
 /** Takes back every answer of theirs to the event (by `author`, the group by default), whichever
- *  app wrote it and under whatever key, so none is left to read as theirs; with none found,
- *  nothing, so a record of another app's under the event's key stays. */
+ *  app wrote it and under whatever key, so none is left to read as theirs: every record of theirs
+ *  there that names the event, even one this site would not count (a status it does not know, a
+ *  malformed CID), which another app may. With none found, nothing, so a record of another app's
+ *  under the event's key stays. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -336,8 +338,7 @@ export async function deleteMembersOnlyRsvp(
 	const found = await answersToTakeBack(caller, group, space);
 	// Past the most read, an answer of theirs may be among those left, and would stay.
 	if (found.cutOff) throw new RsvpRefused('unchecked');
-	const keys = (found.byEventUri.get(eventUri) ?? []).map((answer) => answer.key);
-	for (const key of keys) {
+	for (const key of found.keysByEventUri.get(eventUri) ?? []) {
 		try {
 			await createSpaceRepo(caller).delete(space, RSVP_COLLECTION, key);
 		} catch (e) {
