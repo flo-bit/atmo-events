@@ -650,63 +650,52 @@ export interface OwnAnswers {
  *  event's: atmo.garden gives each a new one and takes a person's newest, as this does, so an
  *  answer made there is theirs here too. None when their repo holds nothing there, which a host
  *  may say as "not found"; any other failure throws. */
-export async function readOwnAnswers(
+export function readOwnAnswers(
 	reader: SpaceReader,
 	memberDid: string,
 	space: string
 ): Promise<OwnAnswers> {
-	let records: SpaceRecord[];
-	let cutOff: boolean;
-	try {
-		({ records, cutOff } = await reader.list({
-			space,
-			repo: memberDid,
-			collection: RSVP_COLLECTION,
-			max: OWN_ANSWERS_LIMIT
-		}));
-	} catch (e) {
-		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEventUri: new Map(), cutOff: false };
-		}
-		throw e;
-	}
-	return { byEventUri: answersByEvent(space, records), cutOff };
+	return ownAnswers(space, () =>
+		reader.list({ space, repo: memberDid, collection: RSVP_COLLECTION, max: OWN_ANSWERS_LIMIT })
+	);
 }
 
 /** The member's own answers in the calendar as `readOwnAnswers` gives them, read from their own
  *  server with their own sign-in: no credential, so it holds once the host keeps them out of the
  *  calendar, or the calendar or the group is gone, as their repo there stays theirs. Only to take
  *  their own answers back: what they may see of the calendar is the host's to say. */
-export async function readOwnAnswersAtTheirServer(
+export function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string
 ): Promise<OwnAnswers> {
-	let records: SpaceRecord[];
-	let cutOff: boolean;
+	return ownAnswers(space, () =>
+		createSpaceRepo(caller).list(space, RSVP_COLLECTION, { max: OWN_ANSWERS_LIMIT })
+	);
+}
+
+/** Their valid answers among the records `list` gives, by the event each names, newest first. */
+async function ownAnswers(
+	space: string,
+	list: () => Promise<{ records: SpaceRecord[]; cutOff: boolean }>
+): Promise<OwnAnswers> {
+	let listed: { records: SpaceRecord[]; cutOff: boolean };
 	try {
-		({ records, cutOff } = await createSpaceRepo(caller).list(space, RSVP_COLLECTION, {
-			max: OWN_ANSWERS_LIMIT
-		}));
+		listed = await list();
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
 			return { byEventUri: new Map(), cutOff: false };
 		}
 		throw e;
 	}
-	return { byEventUri: answersByEvent(space, records), cutOff };
-}
-
-/** Their valid answers among `records`, by the address of the event each names, newest first. */
-function answersByEvent(space: string, records: SpaceRecord[]): Map<string, OwnAnswer[]> {
 	const byEventUri = new Map<string, OwnAnswer[]>();
-	for (const { rkey, value } of records) {
+	for (const { rkey, value } of listed.records) {
 		const valid = validAnswer(value);
 		const event = valid && answeredEventUri(space, value.subject);
 		if (!valid || !event) continue;
 		byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return byEventUri;
+	return { byEventUri, cutOff: listed.cutOff };
 }
 
 /** The most members whose answers an event's page reads. */

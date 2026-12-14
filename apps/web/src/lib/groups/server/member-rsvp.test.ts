@@ -499,6 +499,7 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		expect(calendar.state.rsvps.get(`${BOB}/3lother`)).toEqual(other);
 		expect(calendar.state.rsvps.size).toBe(3);
 	});
+
 	it('takes back their answer to this event, and none of another under its key', async () => {
 		const other = {
 			...gardenAnswer('going', '2026-11-01T00:00:00Z'),
