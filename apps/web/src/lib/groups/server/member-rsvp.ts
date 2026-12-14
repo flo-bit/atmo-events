@@ -70,8 +70,8 @@ export class RsvpRefused extends Error {
 	}
 }
 
-/** A failed write or read at their own server, in the page's words. The listing fails as
- *  `XrpcError`, the rest as the package's errors. */
+/** A failed write or read at their own server, in the page's words: a lost permission, a plain
+ *  refusal, or else something worth trying again, such as an outage or a listing not read whole. */
 function writeRefused(e: unknown): RsvpRefused {
 	if (isUngranted(e) || isGroupsError(e, 'reauthorize') || isLinkBroken(e))
 		return new RsvpRefused('no-grant');

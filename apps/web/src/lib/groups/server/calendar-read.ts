@@ -657,7 +657,7 @@ export interface OwnAnswers {
 	byEventUri: Map<string, OwnAnswer[]>;
 	/** Every record naming each event, valid answer or not, as another app may count it. */
 	recordsByEventUri: Map<string, OwnRecord[]>;
-	/** All their RSVP records in the calendar, to any event. */
+	/** Their RSVP records read in the calendar, to any event: all of them unless `cutOff`. */
 	total: number;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
@@ -701,7 +701,8 @@ const isNothingThere = (e: unknown) =>
 	(e.error === 'RecordNotFound' || e.error === 'RepoNotFound');
 
 /** Their own answers, read from their own server with their own session, which works after the
- *  host keeps them out. Only for choosing what to change or delete, so it is complete or throws. */
+ *  host keeps them out. Only for choosing what to change or delete, so it is complete, cut off
+ *  past `OWN_ANSWERS_LIMIT` (`cutOff`), or it throws. */
 export async function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string

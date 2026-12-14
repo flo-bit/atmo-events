@@ -22,10 +22,10 @@ function nothingElse(): never {
 
 /** For a members-only event's page, as private events' RSVP adapter is for theirs: the RSVP the view
  *  writes goes to the server, which puts it in the member's repo in the group's calendar space. A
- *  refusal throws, so the view never shows an RSVP that was not saved, and fetches the page again:
- *  an event that changed since it loaded refuses the version this page holds until the page has the
- *  new one. No key is sent: the server finds their answer. `author` is who posted it: the group,
- *  or a member, whose event is answered here and edited only in atmo.garden. */
+ *  refusal throws, so the view never shows an RSVP that was not saved, and reloads the page's data;
+ *  `onRefusal` lets the page rebuild the view, which would else keep what it showed. No key is
+ *  sent: the server finds their answer. `author` is who posted it: the group, or a member, whose
+ *  event is answered here and edited only in atmo.garden. */
 export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,

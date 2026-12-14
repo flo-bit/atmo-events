@@ -25,7 +25,7 @@ async function member(): Promise<CallerSession> {
 	return caller;
 }
 
-/** A refusal in its own words, which the page shows; it never reads as saved. */
+/** A refusal as a 409 in its own words, for the page to show; it never reads as saved. */
 async function rsvp<T>(run: () => Promise<T>): Promise<{ ok: true; saved: T }> {
 	try {
 		return { ok: true, saved: await run() };
