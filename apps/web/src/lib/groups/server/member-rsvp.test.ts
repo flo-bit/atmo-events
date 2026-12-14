@@ -10,11 +10,10 @@ import {
 	GROUP,
 	HOST,
 	LISTING_SCOPE,
-	MEMBER_PDS,
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import { createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
 import * as TID from '@atcute/tid';
 import { forgetGroups, groups } from './groups';
 
@@ -50,7 +49,12 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import { LISTED_ANSWERS_LIMIT, readEventAnswers, readListedEventAnswers } from './calendar-read';
+import {
+	LISTED_ANSWERS_LIMIT,
+	OWN_PAGES_MAX,
+	readEventAnswers,
+	readListedEventAnswers
+} from './calendar-read';
 import {
 	deleteMembersOnlyRsvp,
 	putMembersOnlyRsvp,
@@ -68,8 +72,11 @@ const bob = (scope = `atproto ${GUEST_SCOPE}`) => ({
 	scope,
 	handle: calendar.personHandle(BOB)
 });
+/** What was written as a person or the group, and deleted. */
 const writes = () =>
-	calendar.state.sent.filter(([, nsid]) => nsid !== 'com.atproto.space.getDelegationToken');
+	calendar.state.sent.filter(([, nsid]) =>
+		['createRecord', 'putRecord', 'deleteRecord'].some((write) => nsid.endsWith(`.${write}`))
+	);
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -184,19 +191,23 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(calendar.state.rsvps.size).toBe(0);
 	});
 
-	it("reads the event and its policy at the group's host as pinned, and their answers at their server", async () => {
+	it("reads the event and its policy at the group's host as pinned, and their answers with their own sign-in", async () => {
 		const cid = await shownCid();
 		const reads = async () => {
 			mocks.networkFetch.mockClear();
+			calendar.state.sent.length = 0;
 			await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
 			const urls = mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
 			const origins = (method: string) =>
 				new Set(urls.filter((url) => url.pathname.endsWith(method)).map((url) => url.origin));
-			return { get: origins('getRecord'), list: origins('listRecords') };
+			const own = calendar.state.sent.filter(
+				([, nsid]) => nsid === 'com.atproto.space.listRecords'
+			);
+			return { get: origins('getRecord'), list: origins('listRecords'), own: own.length };
 		};
 		// The first save makes their answer, the second changes it: the same reads each time.
-		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set([MEMBER_PDS]) });
-		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set([MEMBER_PDS]) });
+		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set(), own: 1 });
+		expect(await reads()).toEqual({ get: new Set([HOST]), list: new Set(), own: 1 });
 	});
 
 	it('says try again for an outage, ask again for a lost permission, and refused for a refusal', async () => {
@@ -219,11 +230,7 @@ describe("a member's RSVP to a members-only event", () => {
 	it('is refused, unsent, when their answers there are not read, rather than risk a second one', async () => {
 		const cid = await shownCid();
 		const refusedBy = async (res: Response) => {
-			mocks.networkFetch.mockImplementation((input, init) =>
-				String(input).includes('com.atproto.space.listRecords')
-					? Promise.resolve(res.clone())
-					: calendar.fetch(input, init)
-			);
+			calendar.state.ownPage = () => res.clone();
 			return putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid }).catch(
 				(e: RsvpRefused) => e.reason
 			);
@@ -265,18 +272,20 @@ describe("a member's RSVP to a members-only event", () => {
 		let bothAsked!: () => void;
 		const asked = new Promise<void>((resolve) => (bothAsked = resolve));
 		let lists = 0;
-		mocks.networkFetch.mockImplementation(async (input, init) => {
-			if (String(input).includes('com.atproto.space.listRecords')) {
-				if (++lists === 2) bothAsked();
-				await asked;
+		const tab = () => ({
+			...bob(),
+			handle: async (pathname: string, init: RequestInit) => {
+				if (pathname.includes('com.atproto.space.listRecords')) {
+					if (++lists === 2) bothAsked();
+					await asked;
+				}
+				return calendar.personHandle(BOB)(pathname, init);
 			}
-			return calendar.fetch(input, init);
 		});
 		const keys = await Promise.all([
-			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid }),
-			putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })
+			putMembersOnlyRsvp(tab(), GROUP, { rkey: 'r1', status: 'going', cid }),
+			putMembersOnlyRsvp(tab(), GROUP, { rkey: 'r1', status: 'going', cid })
 		]);
-		mocks.networkFetch.mockImplementation(calendar.fetch);
 		expect(new Set(keys).size).toBe(2);
 		expect(calendar.state.rsvps.size).toBe(2);
 		// Made in the same moment, the later key is the newer, as both apps order them.
@@ -292,7 +301,7 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'interested', cid })).toBe(
 			newest
 		);
-		expect(writes().filter(([, nsid]) => nsid !== 'com.atproto.space.listRecords')).toEqual([
+		expect(writes()).toEqual([
 			[BOB, 'com.atproto.space.putRecord', expect.objectContaining({ rkey: newest })],
 			[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: older })]
 		]);
@@ -623,7 +632,8 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 				await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
 				expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/r1`]);
 				expect(calendar.state.rsvps.get(`${BOB}/r1`)).toEqual(another);
-				// Their own records, with their own sign-in: no credential, and nothing to the host.
+				// Their own records, with their own sign-in: no credential, and nothing to the host. Each
+				// goes as their server lists them, by key, last first.
 				expect(calendar.state.sent).toEqual([
 					[
 						BOB,
@@ -634,8 +644,8 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 							collection: 'community.lexicon.calendar.rsvp'
 						})
 					],
-					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lgarden' })],
-					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lother' })]
+					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lother' })],
+					[BOB, 'com.atproto.space.deleteRecord', expect.objectContaining({ rkey: '3lgarden' })]
 				]);
 				expect(mocks.networkFetch).not.toHaveBeenCalled();
 			}
@@ -657,6 +667,125 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			expect(deletes()).toEqual([]);
 			expect(calendar.state.rsvps.size).toBe(1);
 		});
+	});
+});
+
+describe('their own answers, read whole before any of them is changed or taken back', () => {
+	const RSVP = 'community.lexicon.calendar.rsvp';
+	const answerTo = (to: string, status = 'going', createdAt = '2026-11-01T00:00:00.000Z') => ({
+		$type: RSVP,
+		status: `${RSVP}#${status}`,
+		subject: {
+			uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/${to}`,
+			cid: ANSWER_CID
+		},
+		createdAt
+	});
+	const lists = () =>
+		calendar.state.sent.filter(([, nsid]) => nsid === 'com.atproto.space.listRecords');
+	/** The first page's cursor: the address of its last record, as their server names it. */
+	const FIRST_CURSOR = `${CALENDAR}/${BOB}/${RSVP}/3lm051`;
+
+	// Their server lists them by key, last first, a hundred to a page: an answer to the event on
+	// the first page and another on the second, among their answers to 150 other events.
+	beforeEach(() => {
+		calendar.state.rsvps.set(`${BOB}/3lzfirst`, answerTo('r1', 'going', '2026-11-02T00:00:00Z'));
+		for (let i = 0; i < 150; i++) {
+			calendar.state.rsvps.set(`${BOB}/3lm${String(i).padStart(3, '0')}`, answerTo(`other${i}`));
+		}
+		calendar.state.rsvps.set(`${BOB}/3lasecond`, answerTo('r1', 'interested'));
+	});
+
+	it('are found on every page, for a save to leave one answer and Remove to take back all', async () => {
+		const cid = await shownCid();
+		calendar.state.sent.length = 0;
+		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })).toBe(
+			'3lzfirst'
+		);
+		expect(lists().map(([, , query]) => [query.limit, query.cursor ?? null])).toEqual([
+			['100', null],
+			['100', FIRST_CURSOR]
+		]);
+		expect(calendar.state.rsvps.has(`${BOB}/3lasecond`)).toBe(false);
+		calendar.state.rsvps.set(`${BOB}/3lasecond`, answerTo('r1', 'interested'));
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(calendar.state.rsvps.size).toBe(150);
+		expect(calendar.state.rsvps.has(`${BOB}/3lzfirst`)).toBe(false);
+	});
+
+	type Page = Record<string, unknown> & { records: Record<string, unknown>[] };
+	it.each<[string, (page: Page, first: Page) => Record<string, unknown> | Response]>([
+		['an outage', () => new Response('busy', { status: 502 })],
+		['"nothing there"', () => Response.json({ error: 'RecordNotFound' }, { status: 400 })],
+		['no list of records', () => ({})],
+		['a cursor that comes round again', (page) => ({ ...page, cursor: FIRST_CURSOR })],
+		['an empty page that names a further one', () => ({ records: [], cursor: 'more' })],
+		['a cursor that is no string', (page) => ({ ...page, cursor: 7 })],
+		[
+			'a record without its CID',
+			(page) => ({
+				...page,
+				records: page.records.map((record) => ({ ...record, cid: undefined }))
+			})
+		],
+		[
+			"a value that is not its CID's",
+			(page) => ({
+				...page,
+				records: page.records.map((record) => ({ ...record, cid: ANSWER_CID }))
+			})
+		],
+		[
+			'the answer to the event from the first page again',
+			(page, first) => ({ ...page, records: [...page.records, first.records[0]] })
+		]
+	])(
+		'are not taken as read, so nothing changes, with %s after a page with an answer to the event',
+		async (_, second) => {
+			const cid = await shownCid();
+			let first!: Page;
+			calendar.state.ownPage = (n, page) => {
+				if (n === 0) first = page as Page;
+				return n === 1 ? second(page as Page, first) : page;
+			};
+			const before = new Map(calendar.state.rsvps);
+			calendar.state.sent.length = 0;
+			await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+				reason: 'unchecked'
+			});
+			await expect(
+				putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'notgoing', cid })
+			).rejects.toMatchObject({ reason: 'unchecked' });
+			expect(writes()).toEqual([]);
+			expect(calendar.state.rsvps).toEqual(before);
+		}
+	);
+
+	it('are not taken as read past the most pages a listing of the most answers takes', async () => {
+		const value = answerTo('elsewhere');
+		const cid = await recordCid(value);
+		// One record a page, each naming a further page: a server that never ends.
+		calendar.state.ownPage = (n) => ({
+			records: [{ collection: RSVP, rkey: `3lpage${String(n).padStart(4, '0')}`, cid, value }],
+			cursor: `page${n}`
+		});
+		calendar.state.sent.length = 0;
+		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+			reason: 'unchecked'
+		});
+		expect(lists()).toHaveLength(OWN_PAGES_MAX);
+		expect(writes()).toEqual([]);
+	});
+
+	it('are none when the first page says there is nothing there', async () => {
+		calendar.state.rsvps.clear();
+		calendar.state.ownPage = (n, page) =>
+			n === 0 ? Response.json({ error: 'RepoNotFound' }, { status: 400 }) : page;
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(writes()).toEqual([]);
+		const cid = await shownCid();
+		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/${key}`]);
 	});
 });
 

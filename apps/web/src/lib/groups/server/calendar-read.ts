@@ -27,8 +27,18 @@ import {
 	type SpaceRecord,
 	type SpaceWriter
 } from '@atmo-dev/groups';
-import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION, spaceRecordUri } from '@atmo-dev/groups/ids';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import {
+	isRecordKey,
+	parseSpaceRecordUri,
+	SPACE_POLICY_COLLECTION,
+	spaceRecordUri
+} from '@atmo-dev/groups/ids';
+import {
+	createSpaceRepo,
+	DEFAULT_ANSWER_LIMIT_BYTES,
+	DEFAULT_TIMEOUT_MS,
+	recordCid
+} from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -40,7 +50,7 @@ import type { GroupWriter } from './context';
 import { groups, hostsWithoutListing } from './groups';
 import { isPermissionRefusal } from './person';
 import { within } from './limits';
-import { errorKind } from './xrpc';
+import { errorKind, xrpc, XrpcError, type XrpcHandle } from './xrpc';
 
 /** A refusal by the reader's own server of what their sign-in grants this site, or by the group
  *  host of what a link's approval grants: theirs to allow, never a sign they are not a member.
@@ -663,21 +673,105 @@ export function readOwnAnswers(
 	);
 }
 
+const LIST_RECORDS = 'com.atproto.space.listRecords';
+/** Their own records are asked for a page at a time, so many. */
+const OWN_PAGE = 100;
+/** The most pages a read of their own records takes: as many as `OWN_ANSWERS_LIMIT` fills at the
+ *  page size asked and one more to see whether there are more, twice over for a server that sends
+ *  shorter pages than asked. A server that needs more is not read as having given them all. */
+export const OWN_PAGES_MAX = 2 * (Math.ceil(OWN_ANSWERS_LIMIT / OWN_PAGE) + 1);
+
+/** Their own records were listed, but not so that the listing can be taken as all of them: an
+ *  answer with no list of records, a record without its collection, key, CID or value, a value
+ *  that is not its CID's, a key listed twice, a cursor that is no string or comes round again, an
+ *  empty page that names a further one, a page past the first that says there is nothing there,
+ *  or more pages than `OWN_PAGES_MAX`. */
+export class OwnRecordsUnclear extends Error {
+	constructor(what: string) {
+		super(`their own records were not listed whole: ${what}`);
+		this.name = 'OwnRecordsUnclear';
+	}
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A repo with nothing in the space yet, as a server may say it: only ever on the first page,
+ *  since on a later one it would say that what came before is gone. */
+const isNothingThere = (e: unknown) =>
+	e instanceof XrpcError &&
+	e.status === 400 &&
+	(e.error === 'RecordNotFound' || e.error === 'RepoNotFound');
+
 /** The member's own answers in the calendar as `readOwnAnswers` gives them, read from their own
  *  server with their own sign-in: no credential and no host asked, so it reads alike while the
  *  host lets them read the calendar, once it keeps them out, and once the calendar or the group is
- *  gone, as their repo there stays theirs. Only to take their own answers back: what they may see
- *  of the calendar is the host's to say. */
-export function readOwnAnswersAtTheirServer(
+ *  gone, as their repo there stays theirs. Only to change or take back their own answers: what
+ *  they may see of the calendar is the host's to say.
+ *
+ *  What is changed or deleted is chosen from this, so it is all of their records there or it
+ *  throws: every page is read, each record checked against its CID, and the listing ends only
+ *  where the server says it does, with a page that names no further one (the reference PDS names
+ *  one after each full page, so the last is an empty one). A refusal, an outage, or anything
+ *  `OwnRecordsUnclear` names throws; nothing is read as none but a first page that says so.
+ *  `cutOff` past `OWN_ANSWERS_LIMIT`. */
+export async function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string
 ): Promise<OwnAnswers> {
-	return ownAnswers(space, () =>
-		createSpaceRepo(caller).list(space, RSVP_COLLECTION, { max: OWN_ANSWERS_LIMIT })
-	);
+	const timed: XrpcHandle = (pathname, init) =>
+		caller.handle(pathname, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
+	const records: { rkey: string; value: Record<string, unknown> }[] = [];
+	const keys = new Set<string>();
+	const cursors = new Set<string>();
+	let cursor: string | undefined;
+	for (let page = 0; ; page++) {
+		if (page === OWN_PAGES_MAX) throw new OwnRecordsUnclear('too many pages');
+		let found: Record<string, unknown>;
+		try {
+			found = await xrpc(
+				timed,
+				LIST_RECORDS,
+				{
+					query: {
+						space,
+						repo: caller.did,
+						collection: RSVP_COLLECTION,
+						limit: String(OWN_PAGE),
+						...(cursor ? { cursor } : {})
+					}
+				},
+				{ maxBytes: DEFAULT_ANSWER_LIMIT_BYTES }
+			);
+		} catch (e) {
+			if (!isNothingThere(e)) throw e;
+			if (page === 0) return answersOf(space, [], false);
+			throw new OwnRecordsUnclear('a page past the first that says there is nothing there');
+		}
+		if (!Array.isArray(found.records)) throw new OwnRecordsUnclear('no records');
+		for (const entry of found.records as unknown[]) {
+			const { collection, rkey, cid, value } = isObject(entry) ? entry : {};
+			if (collection !== RSVP_COLLECTION || !isRecordKey(rkey) || !isCid(cid) || !isObject(value))
+				throw new OwnRecordsUnclear('a record without its collection, key, CID or value');
+			if (keys.has(rkey)) throw new OwnRecordsUnclear('a key listed twice');
+			if ((await recordCid(value).catch(() => null)) !== cid)
+				throw new OwnRecordsUnclear("a value that is not its CID's");
+			if (records.length === OWN_ANSWERS_LIMIT) return answersOf(space, records, true);
+			keys.add(rkey);
+			records.push({ rkey, value });
+		}
+		const next = found.cursor;
+		if (next === undefined || next === null || next === '') return answersOf(space, records, false);
+		if (typeof next !== 'string') throw new OwnRecordsUnclear('a cursor that is no string');
+		if (found.records.length === 0)
+			throw new OwnRecordsUnclear('an empty page that names a further one');
+		if (cursors.has(next) || next === cursor) throw new OwnRecordsUnclear('a cursor that repeats');
+		cursors.add(next);
+		cursor = next;
+	}
 }
 
-/** Their records `list` gives, by the event each names. */
+/** Their records `list` gives, by the event each names; none when it says there are none there. */
 async function ownAnswers(
 	space: string,
 	list: () => Promise<{ records: SpaceRecord[]; cutOff: boolean }>
@@ -687,13 +781,22 @@ async function ownAnswers(
 		listed = await list();
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEventUri: new Map(), keysByEventUri: new Map(), cutOff: false };
+			return answersOf(space, [], false);
 		}
 		throw e;
 	}
+	return answersOf(space, listed.records, listed.cutOff);
+}
+
+/** Their records, by the event each names. */
+function answersOf(
+	space: string,
+	records: { rkey: string; value: Record<string, unknown> }[],
+	cutOff: boolean
+): OwnAnswers {
 	const byEventUri = new Map<string, OwnAnswer[]>();
 	const keysByEventUri = new Map<string, string[]>();
-	for (const { rkey, value } of listed.records) {
+	for (const { rkey, value } of records) {
 		const event = answeredEventUri(space, value.subject);
 		if (!event) continue;
 		keysByEventUri.set(event, [...(keysByEventUri.get(event) ?? []), rkey]);
@@ -701,7 +804,7 @@ async function ownAnswers(
 		if (valid) byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
 	}
 	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, keysByEventUri, cutOff: listed.cutOff };
+	return { byEventUri, keysByEventUri, cutOff };
 }
 
 /** The most members whose answers an event's page reads. */

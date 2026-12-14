@@ -138,6 +138,9 @@ export function fakeCalendar() {
 		lastCursor: 'absent' as 'absent' | 'null',
 		/** Every call made as the group or a person, as `[who, nsid, body or query]`. */
 		sent: [] as [string, string, Body][],
+		/** What a person's own server answers for page `n` (from 0) of a listing of their own
+		 *  records, given the page it would send: that page, another, or any answer. */
+		ownPage: null as ((n: number, page: Body) => Body | Response) | null,
 		/** What the next call as the group or a person answers instead, by method. */
 		refuse: new Map<string, Response>()
 	};
@@ -169,6 +172,32 @@ export function fakeCalendar() {
 
 	const listed = async (records: Listed[]) =>
 		Promise.all(records.map(async (record) => ({ ...record, cid: await recordCid(record.value) })));
+
+	/** A repo's records of a collection in the calendar as the reference PDS lists them (bluesky PDS
+	 *  0.4.600, `com.atproto.space.listRecords`): by address, last first, `limit` at a time, from
+	 *  after `cursor`; a full page names the next by its last record's address, so a listing that
+	 *  fills its last page ends with an empty one. */
+	const page = async (
+		repo: string,
+		kept: Map<string, Body>,
+		collection: string,
+		query: { limit?: unknown; cursor?: unknown }
+	): Promise<Body> => {
+		const uri = (rkey: string) => `${CALENDAR}/${repo}/${collection}/${rkey}`;
+		const all = [...kept]
+			.filter(([at]) => at.startsWith(`${repo}/`))
+			.map(([at, value]) => ({ collection, rkey: at.slice(repo.length + 1), value }))
+			.sort((a, b) => (a.rkey < b.rkey ? 1 : a.rkey > b.rkey ? -1 : 0));
+		const after = query.cursor ? String(query.cursor) : null;
+		const limit = Math.min(Number(query.limit ?? 50), 1000);
+		const shown = all.filter((record) => !after || uri(record.rkey) < after).slice(0, limit);
+		return {
+			records: await listed(shown),
+			...(shown.length === limit ? { cursor: uri(shown.at(-1)!.rkey) } : {})
+		};
+	};
+	/** The page of the listing of their own records each person was last sent, from 0. */
+	const ownPages = new Map<string, number>();
 
 	const pds =
 		(who: string): XrpcHandle =>
@@ -206,14 +235,11 @@ export function fakeCalendar() {
 				// them the calendar (SpaceNotFound, SpaceDeleted) while their own PDS still listed
 				// their records there and deleted them.
 				if (nsid === 'com.atproto.space.listRecords') {
-					const records = [...kept]
-						.filter(([at]) => at.startsWith(`${who}/`))
-						.map(([at, value]) => ({
-							collection: String(body.collection),
-							rkey: at.slice(who.length + 1),
-							value
-						}));
-					return Response.json({ records: await listed(records) });
+					const n = body.cursor ? (ownPages.get(who) ?? 0) + 1 : 0;
+					ownPages.set(who, n);
+					const honest = await page(who, kept, String(body.collection), body);
+					const answer = state.ownPage ? state.ownPage(n, honest) : honest;
+					return answer instanceof Response ? answer : Response.json(answer);
 				}
 				if (nsid === 'com.atproto.space.deleteRecord') {
 					kept.delete(key);
@@ -372,10 +398,13 @@ export function fakeCalendar() {
 			const collection = q.get('collection');
 			if (repo !== GROUP && (collection === RSVP || collection === EVENT)) {
 				if (!spaceAt(q.get('space'))) return fail(400, 'InvalidRequest');
-				const records = [...(collection === RSVP ? state.rsvps : state.memberEvents)]
-					.filter(([key]) => key.startsWith(`${repo}/`))
-					.map(([key, value]) => ({ collection, rkey: key.slice(repo.length + 1), value }));
-				return Response.json({ records: await listed(records), cursor: null });
+				const kept = collection === RSVP ? state.rsvps : state.memberEvents;
+				return Response.json(
+					await page(repo, kept, collection, {
+						limit: q.get('limit') ?? undefined,
+						cursor: q.get('cursor') ?? undefined
+					})
+				);
 			}
 			// The group's own, of the collection asked for, as a host filters them.
 			const records = (repo === GROUP ? (groupRecords(q.get('space')) ?? []) : []).filter(

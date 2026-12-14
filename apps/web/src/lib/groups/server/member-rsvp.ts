@@ -37,7 +37,7 @@ import {
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
-import { errorKind } from './xrpc';
+import { errorKind, isLinkBroken, XrpcError } from './xrpc';
 
 const REFUSALS = {
 	'no-grant':
@@ -59,10 +59,19 @@ export class RsvpRefused extends Error {
 }
 
 /** A write their own server did not take, or a read of their own records there, in the page's
- *  words: an outage is worth trying again; a sign-in that no longer holds the permission is theirs
- *  to allow again; anything else, refused. */
+ *  words: an outage, or a listing not to be taken whole, is worth trying again; a sign-in that no
+ *  longer holds the permission, or no longer works, is theirs to allow again; anything else,
+ *  refused. Their records are listed here (`readOwnAnswersAtTheirServer`) and written through the
+ *  package, so both kinds of error are read, as the package reads its own session's. */
 function writeRefused(e: unknown): RsvpRefused {
-	if (isUngranted(e) || isGroupsError(e, 'reauthorize')) return new RsvpRefused('no-grant');
+	if (isUngranted(e) || isGroupsError(e, 'reauthorize') || isLinkBroken(e))
+		return new RsvpRefused('no-grant');
+	if (e instanceof XrpcError) {
+		if (e.error === 'ScopeMissing' || e.error === 'ScopeMissingError')
+			return new RsvpRefused('no-grant');
+		if (e.status === 429 || e.status >= 500 || !e.error) return new RsvpRefused('unchecked');
+		return new RsvpRefused('refused');
+	}
 	if (isGroupsError(e, 'unavailable') || !isGroupsError(e)) return new RsvpRefused('unchecked');
 	return new RsvpRefused('refused');
 }
@@ -253,14 +262,14 @@ export async function putMembersOnlyRsvp(
 	if (!event?.cid) throw new RsvpRefused('no-event');
 	if (input.cid !== event.cid) throw new RsvpRefused('changed');
 	const eventUri = membersOnlyEventUri(groupDid, input.rkey, space, author);
-	// Their answers as read now, for the one to change; and the calendar's policy as published now:
-	// an answer goes in only while the calendar is for its members alone, since it says who is going
-	// to what to whoever may read it.
+	// Their answers as read now at their own server, all of them, for the one to change and the rest
+	// to delete; and the calendar's policy as published now: an answer goes in only while the
+	// calendar is for its members alone, since it says who is going to what to whoever may read it.
 	const [own, privacy] = await Promise.all([
-		readOwnAnswers(reader, caller.did, space).catch((e) => {
-			if (isUngranted(e)) throw new RsvpRefused('no-grant');
+		readOwnAnswersAtTheirServer(caller, space).catch((e: unknown) => {
 			console.error(`[groups] a member's answers unread for an RSVP: ${errorKind(e)}`);
-			throw new RsvpRefused('unchecked');
+			const refused = writeRefused(e);
+			throw refused.reason === 'no-grant' ? refused : new RsvpRefused('unchecked');
 		}),
 		readCalendarPrivacy(reader, groupDid, space)
 	]);
