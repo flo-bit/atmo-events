@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@svelte-atproto/oauth/server', () => ({ createAtprotoAuth: mocks.create }));
 
 /** What the sign-in library is set up with, with these settings. */
-async function configured(settings: { groupHost?: string; groups?: string }) {
+async function configured(settings: { groupHost?: string; groups?: string; reports?: boolean }) {
 	// A fresh module each time: the auth is made once per isolate.
 	vi.resetModules();
 	mocks.create.mockClear();
@@ -21,6 +21,12 @@ async function configured(settings: { groupHost?: string; groups?: string }) {
 		GROUP_HOST_URL: settings.groupHost,
 		GROUPS: settings.groups
 	});
+	if (settings.reports)
+		Object.assign(env, {
+			REPORT_ORIGIN: 'https://mod.example.com',
+			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_HANDLE: '@mods.example'
+		});
 	const { getAuth } = await import('#lib/atproto/server/oauth.js');
 	getAuth();
 	return mocks.create.mock.calls[0][0] as AtprotoAuthConfig;
@@ -34,6 +40,18 @@ afterEach(async () => {
 	const { env } = await import('cloudflare:workers');
 	Reflect.deleteProperty(env, 'GROUP_HOST_URL');
 	Reflect.deleteProperty(env, 'GROUPS');
+	delete env.REPORT_ORIGIN;
+	delete env.REPORT_GROUP;
+	delete env.REPORT_HANDLE;
+});
+
+it('declares only the pinned reporting RPC when the destination is configured', async () => {
+	expect((await configured({ reports: true })).scope).toEqual([
+		...scopes,
+		'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport',
+		...HOST_SCOPES,
+		LEGACY_BETA_SCOPE
+	]);
 });
 
 describe("a person's sign-in permissions, with groups", () => {

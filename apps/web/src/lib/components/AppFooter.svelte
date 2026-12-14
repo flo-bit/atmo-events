@@ -14,7 +14,7 @@
 
 {#snippet contextualReport()}
 	{#if subject}
-		{#key subject.$type === 'com.atproto.admin.defs#repoRef' ? subject.did : subject.uri}
+		{#key JSON.stringify([user.did, subject, user.reporting?.version])}
 			<ReportButton
 				{subject}
 				label={subject.$type === 'com.atproto.admin.defs#repoRef'

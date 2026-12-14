@@ -40,6 +40,9 @@ declare global {
 			DB: D1Database;
 			/** Stable private report storage; never swap with projection generations. */
 			REPORTS_DB: D1Database;
+			REPORT_ORIGIN?: string;
+			REPORT_GROUP?: string;
+			REPORT_HANDLE?: string;
 			/** Comma-separated trusted moderator DIDs; empty grants nobody access. */
 			MODERATOR_DIDS?: string;
 			ASSETS?: Fetcher;

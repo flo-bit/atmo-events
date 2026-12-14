@@ -1,3 +1,4 @@
+import { env } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -44,6 +45,21 @@ describe('report remote commands', () => {
 		await expect(submitReport(input)).resolves.toEqual({ id: 1 });
 		expect(mocks.submit).toHaveBeenCalledWith(mocks.locals, input);
 		expect(mocks.setHeaders).not.toHaveBeenCalled();
+	});
+
+	it('blocks stale legacy submissions even for incomplete operator settings', async () => {
+		env.REPORT_ORIGIN = 'https://mod.example.com';
+		try {
+			expect(() =>
+				submitReport({
+					subject: { $type: 'com.atproto.admin.defs#repoRef', did: mocks.locals.did },
+					reasonType: 'com.atproto.moderation.defs#reasonSpam'
+				})
+			).toThrow();
+			expect(mocks.submit).not.toHaveBeenCalled();
+		} finally {
+			delete env.REPORT_ORIGIN;
+		}
 	});
 
 	it('also leaves headers alone for inbox commands', async () => {

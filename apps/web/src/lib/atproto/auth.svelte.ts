@@ -50,6 +50,9 @@ export const user = {
 	get preferredSocialClient(): PreferredSocialClient | null {
 		return preferredClientCache.value(user.did);
 	},
+	get reporting() {
+		return page.data?.reporting;
+	},
 	get canPostToBluesky() {
 		return page.data?.canPostToBluesky === true;
 	}

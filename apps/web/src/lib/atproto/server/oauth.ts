@@ -9,19 +9,23 @@ import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
 import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
 import { groupsEnabled } from '../../groups/server/enabled';
+import { destination } from '../../moderation/destination.server';
 import { groupLinkClient } from '../../groups/server/link-client';
 
 let auth: AtprotoAuth | undefined;
 
 /** Construct lazily: Worker bindings are unavailable during prerender/build. */
 export function getAuth(): AtprotoAuth {
-	return (auth ??= createAtprotoAuth({
+	if (auth) return auth;
+	const reports = destination();
+	return (auth = createAtprotoAuth({
 		origin: oauthOrigin(env.OAUTH_PUBLIC_URL),
 		cookieSecret: env.COOKIE_SECRET,
 		clientAssertionKey: env.CLIENT_ASSERTION_KEY,
 		// The beta scope is declared only so people who once asked for it can still ask for more.
 		scope: [
 			...scopes,
+			...(reports && reports !== 'invalid' ? [reports.scope] : []),
 			...HOST_SCOPES,
 			LEGACY_BETA_SCOPE,
 			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.

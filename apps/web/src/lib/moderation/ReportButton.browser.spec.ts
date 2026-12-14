@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import { render } from 'vitest-browser-svelte';
+import '../../app.css';
+import ReportButton from './ReportButton.svelte';
+import { beginReport, resumeReport } from './report-return';
+
+const mocks = vi.hoisted(() => ({
+	user: { did: 'did:plc:viewer', isLoggedIn: true },
+	data: {
+		reporting: undefined as
+			| undefined
+			| { scope: string; version: string; recipient: string; granted: boolean; capability: object }
+	},
+	request: vi.fn(),
+	send: vi.fn(),
+	legacy: vi.fn(),
+	show: vi.fn()
+}));
+vi.mock('#lib/atproto/auth.svelte.js', () => ({
+	user: Object.defineProperty(mocks.user, 'reporting', { get: () => mocks.data.reporting })
+}));
+vi.mock('#lib/components/LoginModal.svelte', () => ({
+	atProtoLoginModalState: { show: mocks.show }
+}));
+vi.mock('$app/navigation', () => ({ invalidateAll: vi.fn() }));
+vi.mock('./reports.remote', () => ({ submitReport: mocks.legacy, sendGroupReport: mocks.send }));
+vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: mocks.request }));
+
+const account = { $type: 'com.atproto.admin.defs#repoRef', did: 'did:plc:someone' } as const;
+const event = {
+	$type: 'com.atproto.repo.strongRef',
+	uri: 'at://did:plc:someone/community.lexicon.calendar.event/key',
+	cid: 'first'
+} as const;
+const reporting = {
+	version: 'v1',
+	scope: 'reportScope',
+	capability: { type: 'rpc' },
+	recipient: '@mods.example',
+	granted: true
+};
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+const original = location.href;
+beforeEach(() => {
+	mocks.user.isLoggedIn = true;
+	mocks.data.reporting = { ...reporting };
+	mocks.send.mockResolvedValue('sent');
+});
+afterEach(() => {
+	history.replaceState(null, '', original);
+	sessionStorage.removeItem('rsvp:report-return');
+	vi.resetAllMocks();
+});
+
+it('keeps the signed-out email and sign-in paths', async () => {
+	mocks.user.isLoggedIn = false;
+	mocks.data.reporting = undefined;
+	render(ReportButton, { subject: account });
+	await button('Report').click();
+	await expect.element(page.getByRole('link', { name: 'reports@atmo.social' })).toBeVisible();
+	await button('Sign in').click();
+	expect(mocks.show).toHaveBeenCalledOnce();
+	expect(mocks.request).not.toHaveBeenCalled();
+});
+
+it('uses only the existing inbox when off', async () => {
+	mocks.data.reporting = undefined;
+	render(ReportButton, { subject: account });
+	await button('Report').click();
+	await button('Send report').click();
+	expect(mocks.legacy).toHaveBeenCalledOnce();
+	expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it.each([event, account])(
+	'reopens the matching granted form once, without submitting',
+	async (subject) => {
+		const attempt = await beginReport(mocks.user.did, subject, reporting.version);
+		history.replaceState(null, '', attempt.returnTo);
+		render(ReportButton, { subject });
+		await expect.element(button('Send report')).toBeVisible();
+		expect(await resumeReport(mocks.user.did, subject, reporting.version)).toBe(false);
+		expect(mocks.send).not.toHaveBeenCalled();
+		await button('Send report').click();
+		await expect.element(page.getByText('Report sent.')).toBeVisible();
+		expect(mocks.send).toHaveBeenCalledExactlyOnceWith({
+			viewer: mocks.user.did,
+			version: reporting.version,
+			subject,
+			reasonType: 'com.atproto.moderation.defs#reasonSpam'
+		});
+		expect(mocks.request).not.toHaveBeenCalled();
+		expect(mocks.legacy).not.toHaveBeenCalled();
+	}
+);
+
+it.each(['account', 'subject', 'cid', 'denied', 'destination', 'expired'])(
+	'discards a return on %s',
+	async (change) => {
+		const attempt = await beginReport(mocks.user.did, event, reporting.version);
+		const url = new URL(attempt.returnTo, location.origin);
+		if (change === 'denied') url.search = '?error=auth_denied';
+		if (change === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 700_000);
+		history.replaceState(null, '', url);
+		expect(
+			await resumeReport(
+				change === 'account' ? 'other' : mocks.user.did,
+				change === 'subject' ? account : change === 'cid' ? { ...event, cid: 'second' } : event,
+				change === 'destination' ? 'v2' : reporting.version
+			)
+		).toBe(false);
+		vi.restoreAllMocks();
+		expect(await resumeReport(mocks.user.did, event, reporting.version)).toBe(false);
+	}
+);
+
+it('a prior grant goes straight to the form; a lost reply prevents a second dispatch', async () => {
+	mocks.send.mockRejectedValue(new Error('private error'));
+	render(ReportButton, { subject: event });
+	await button('Report').click();
+	await button('Send report').click();
+	await expect
+		.element(page.getByRole('alert'))
+		.toHaveTextContent(
+			'Delivery is uncertain. Check with the moderators before sending another report.'
+		);
+	await button('Send report').click();
+	expect(mocks.send).toHaveBeenCalledOnce();
+	expect(mocks.legacy).not.toHaveBeenCalled();
+	expect(mocks.request).not.toHaveBeenCalled();
+});
+
+// Enable unconditionally once the permission prop ships in the pinned Kit release.
+describe.skipIf(!import.meta.env.VITE_TEST_REPORT_PERMISSION)('Kit permission step', () => {
+	it('only Continue asks, and a rejected start sends nothing', async () => {
+		mocks.data.reporting = { ...reporting, granted: false };
+		mocks.request.mockRejectedValue(new Error('denied'));
+		render(ReportButton, { subject: event });
+		await button('Report').click();
+		await expect.element(page.getByText(/@mods.example/)).toBeVisible();
+		await button('Cancel').click();
+		expect(mocks.request).not.toHaveBeenCalled();
+		await button('Report').click();
+		await button('Continue').click();
+		await expect.element(page.getByRole('alert')).toBeVisible();
+		expect(mocks.request).toHaveBeenCalledExactlyOnceWith(reporting.scope, {
+			requirements: [reporting.capability],
+			returnTo: expect.stringMatching(/#report-[\da-f-]+$/)
+		});
+		expect(sessionStorage.getItem('rsvp:report-return')).toBeNull();
+		expect(mocks.send).not.toHaveBeenCalled();
+	});
+	it('asks before reapproval, never on a service failure', async () => {
+		mocks.send.mockResolvedValueOnce('unavailable').mockResolvedValueOnce('permission');
+		render(ReportButton, { subject: event });
+		await button('Report').click();
+		await button('Send report').click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent('Reporting is unavailable right now. Try again later.');
+		await button('Send report').click();
+		await expect.element(button('Continue')).toBeVisible();
+		expect(mocks.request).not.toHaveBeenCalled();
+	});
+});

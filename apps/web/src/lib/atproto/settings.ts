@@ -37,8 +37,7 @@ export const blueskyPostingScope = 'include:app.bsky.authCreatePosts';
 
 // Metadata declares all supported permissions. Each login explicitly requests
 // only requiredScopes plus the optional permissions selected by the user.
-// Declared in metadata, requested only by moderators from /mod. Reporting itself
-// needs no additional OAuth permissions and never writes to the reporter's PDS.
+// Requested only by moderators from /mod. Optional group reporting uses a separate RPC.
 export const moderationActionScope =
 	'repo:tools.atmo.moderation.action?action=create&action=delete';
 // Client-selection writes are requested progressively from /settings, never at login/signup.

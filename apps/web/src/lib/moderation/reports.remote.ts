@@ -1,4 +1,7 @@
 import { command, getRequestEvent } from '$app/server';
+import { error } from '@sveltejs/kit';
+import { destination } from './destination.server';
+import { deliver } from './deliver.server';
 import * as v from 'valibot';
 import { REPORT_REASON_TYPES } from '@atmo-dev/contrail/moderation';
 import {
@@ -26,7 +29,21 @@ export const submitReport = command(
 		reasonType: v.picklist(REPORT_REASON_TYPES),
 		reason: v.optional(bounded(20_000))
 	}),
-	(input) => submitForSession(getRequestEvent().locals, input)
+	(input) => {
+		if (destination()) error(503, 'Reporting has changed. Reload this page.');
+		return submitForSession(getRequestEvent().locals, input);
+	}
+);
+
+export const sendGroupReport = command(
+	v.object({
+		viewer: bounded(2048),
+		version: bounded(4096),
+		subject,
+		reasonType: v.picklist(REPORT_REASON_TYPES),
+		reason: v.optional(bounded(2000))
+	}),
+	(input) => deliver(getRequestEvent().locals, input)
 );
 
 // A command rather than a query: no shared query cache contains private reports.
