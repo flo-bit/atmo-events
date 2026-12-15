@@ -2,7 +2,7 @@
 	"name": "atmo.rsvp",
 	"start_url": "/",
 	"display": "standalone",
-	"theme_color": "#e60076",
+	"theme_color": "#ec003f",
 	"background_color": "#fafafa",
 	"icons": [
 		{

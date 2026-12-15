@@ -41,12 +41,12 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.user.isLoggedIn = true;
 	mocks.user.profile = { displayName: 'Alice', handle: 'alice.test', avatar: undefined };
-	document.body.classList.add('atmo', 'zinc', 'pink');
+	document.body.classList.add('atmo', 'zinc', 'rose');
 	atProtoLoginModalState.hide();
 });
 afterEach(async () => {
 	atProtoLoginModalState.hide();
-	document.body.classList.remove('atmo', 'zinc', 'pink');
+	document.body.classList.remove('atmo', 'zinc', 'rose');
 	await page.viewport(1280, 1000);
 });
 

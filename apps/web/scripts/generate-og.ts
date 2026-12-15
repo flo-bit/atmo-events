@@ -91,7 +91,7 @@ try {
 	* { box-sizing: border-box; }
 	body { margin: 0; background: #111113; color: #fafafa; font-family: Figtree, sans-serif; }
 	.logo { position: absolute; left: 76px; top: 100px; display: flex; align-items: center; gap: 13px; }
-	.logo svg { width: 44px; height: 44px; color: #fda5d5; }
+	.logo svg { width: 44px; height: 44px; color: #ffa1ad; }
 	.wordmark { font-size: 42px; font-weight: 600; letter-spacing: -1.05px; line-height: 1; }
 	.wordmark span { color: #a1a1aa; }
 	h1 { position: absolute; left: 76px; top: 255px; margin: 0; font-size: 70px; line-height: 1.06; font-weight: 600; letter-spacing: -1.75px; }

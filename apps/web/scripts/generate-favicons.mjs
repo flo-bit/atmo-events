@@ -3,8 +3,8 @@ import { pathToFileURL } from 'node:url';
 import { CalendarDays } from '@sketchyicons/svelte/icons/calendar-days';
 import sharp from 'sharp';
 
-// Same icon as the header logo; Tailwind's pink-600 against white stays legible at small sizes.
-const background = '#e60076';
+// Same icon as the header logo; Tailwind's rose-600 against white stays legible at small sizes.
+const background = '#ec003f';
 const foreground = '#ffffff';
 const defaultOutput = new URL('../static/', import.meta.url);
 

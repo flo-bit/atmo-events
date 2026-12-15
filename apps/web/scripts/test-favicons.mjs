@@ -31,7 +31,7 @@ test('generated assets are deterministic and committed copies are current', asyn
 test('SVG uses the exact logo geometry and accent color', async () => {
 	const source = (await read('favicon.svg')).toString();
 	for (const [, attributes] of CalendarDays) assert.ok(source.includes(attributes.d));
-	assert.ok(source.includes('fill="#e60076"'));
+	assert.ok(source.includes('fill="#ec003f"'));
 	assert.ok(source.includes('stroke="#ffffff"'));
 });
 
@@ -50,7 +50,7 @@ test('PNG sizes and opaque home-screen backgrounds are correct', async () => {
 		if (name !== 'favicon-32x32.png') {
 			assert.equal((await image.stats()).isOpaque, true);
 			const { data } = await image.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-			assert.deepEqual([...data.subarray(0, 4)], [230, 0, 118, 255]);
+			assert.deepEqual([...data.subarray(0, 4)], [236, 0, 63, 255]);
 		}
 	}
 });
@@ -76,7 +76,7 @@ test('ICO directory points to valid 16, 32 and 48 pixel PNG frames', async () =>
 test('manifest references generated icons with matching dimensions', async () => {
 	const manifest = JSON.parse(await read('site.webmanifest'));
 	assert.equal(manifest.name, 'atmo.rsvp');
-	assert.equal(manifest.theme_color, '#e60076');
+	assert.equal(manifest.theme_color, '#ec003f');
 	for (const icon of manifest.icons) {
 		const metadata = await sharp(await read(icon.src.slice(1))).metadata();
 		assert.equal(icon.sizes, `${metadata.width}x${metadata.height}`);
