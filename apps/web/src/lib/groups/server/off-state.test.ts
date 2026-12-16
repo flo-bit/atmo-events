@@ -79,9 +79,17 @@ describe('with groups off', () => {
 		expect(await shown(() => deleteGroupEvent(members))).toBe(expected);
 		expect(
 			await shown(() =>
-				rsvpToMembersOnlyEvent({ groupDid: GROUP, rkey: 'r', status: 'going', cid: null })
+				rsvpToMembersOnlyEvent({
+					groupDid: GROUP,
+					rkey: 'r',
+					status: 'going',
+					cid: null,
+					viewerDid: ALICE
+				})
 			)
 		).toBe(expected);
-		expect(await shown(() => cancelMembersOnlyRsvp({ groupDid: GROUP, rkey: 'r' }))).toBe(expected);
+		expect(
+			await shown(() => cancelMembersOnlyRsvp({ groupDid: GROUP, rkey: 'r', viewerDid: ALICE }))
+		).toBe(expected);
 	});
 });

@@ -9,11 +9,7 @@ const mocks = vi.hoisted(() => ({
 	createRecord: vi.fn(),
 	deleteRecord: vi.fn(),
 	uploadBlob: vi.fn(),
-	// The key the server saved it under: the one the page showed, else the event's.
-	rsvpToMembersOnlyEvent: vi.fn(async (input: { rkey: string; answer?: string | null }) => ({
-		ok: true,
-		saved: input.answer ?? input.rkey
-	})),
+	rsvpToMembersOnlyEvent: vi.fn(async () => ({ ok: true, saved: '3lsaved' })),
 	cancelMembersOnlyRsvp: vi.fn(async () => ({ ok: true })),
 	invalidateAll: vi.fn()
 }));
@@ -60,9 +56,13 @@ describe("a member's RSVP to a members-only event", () => {
 		// What it sends is checked where the page's RSVP button sends it
 		// (members-only-event.browser.spec.ts).
 		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledOnce();
-		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({ groupDid: GROUP, rkey: RKEY });
+		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: RKEY,
+			viewerDid: BOB
+		});
 		expect(saved.uri).toBe(
-			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/${RKEY}`
+			`at:space/${GROUP}/community.lexicon.calendar.collection/self/${BOB}/${RSVP}/3lsaved`
 		);
 		expect(mocks.notify).not.toHaveBeenCalled();
 		for (const write of [mocks.putRecord, mocks.createRecord, mocks.deleteRecord]) {
@@ -70,13 +70,17 @@ describe("a member's RSVP to a members-only event", () => {
 		}
 	});
 
-	it("sends the key of the answer the page loaded, not the view's own", async () => {
-		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, '3lgarden');
+	it("sends no key for the answer, not the view's own either, and takes the one the server gave", async () => {
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		const saved = await adapter.putRecord({ collection: RSVP, rkey: 'other', record: going });
-		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith(
-			expect.objectContaining({ rkey: RKEY, answer: '3lgarden' })
-		);
-		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lgarden$`));
+		expect(mocks.rsvpToMembersOnlyEvent).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: RKEY,
+			status: 'going',
+			cid: 'c',
+			viewerDid: BOB
+		});
+		expect(saved.uri).toMatch(new RegExp(`/${BOB}/${RSVP}/3lsaved$`));
 	});
 
 	it('writes nothing else, and reloads the page on a refusal', async () => {
@@ -92,6 +96,40 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
 	});
 
+	it('reloads the page when taking an answer back is refused, so it shows the event as it is now', async () => {
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
+		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => error(409, 'unchecked'));
+		const refused = adapter.deleteRecord({ collection: RSVP, rkey: RKEY });
+		await expect(refused).rejects.toMatchObject({ status: 409 });
+		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
+		// Not a refusal: no reload.
+		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => {
+			throw new TypeError('Failed to fetch');
+		});
+		await expect(adapter.deleteRecord({ collection: RSVP, rkey: RKEY })).rejects.toThrow(TypeError);
+		expect(mocks.invalidateAll).toHaveBeenCalledOnce();
+	});
+
+	it('tells the page a refusal in its words once it has reloaded, and clears it as each request starts', async () => {
+		const told: (string | null)[] = [];
+		mocks.invalidateAll.mockImplementationOnce(async () => void told.push('reloaded'));
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, GROUP, (message) =>
+			told.push(message)
+		);
+		mocks.rsvpToMembersOnlyEvent.mockImplementationOnce(async () => error(409, 'In its words.'));
+		await expect(
+			adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going })
+		).rejects.toMatchObject({ status: 409 });
+		expect(told).toEqual([null, 'reloaded', 'In its words.']);
+		told.length = 0;
+		mocks.cancelMembersOnlyRsvp.mockImplementationOnce(async () => {
+			throw new TypeError('Failed to fetch');
+		});
+		await expect(adapter.deleteRecord({ collection: RSVP, rkey: RKEY })).rejects.toThrow(TypeError);
+		await adapter.putRecord({ collection: RSVP, rkey: RKEY, record: going });
+		expect(told).toEqual([null, null]);
+	});
+
 	it('links the event to its own members-only page, not a public one', () => {
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer);
 		expect(adapter.urls?.event?.(GROUP, RKEY)).toBe(`/(app)/groups/${GROUP}/events/${RKEY}`);
@@ -99,7 +137,7 @@ describe("a member's RSVP to a members-only event", () => {
 
 	it("names a member's event by its author too, under the group, and offers no edit of it", async () => {
 		const ALICE = 'did:plc:alice';
-		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, null, ALICE);
+		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, ALICE);
 		// The kit asks with the host it shows, the member: the address stays under the group.
 		expect(adapter.urls?.event?.('alice.test', RKEY)).toBe(
 			`/(app)/groups/${GROUP}/events/${ALICE}/${RKEY}`
@@ -113,7 +151,8 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(mocks.cancelMembersOnlyRsvp).toHaveBeenCalledWith({
 			groupDid: GROUP,
 			rkey: RKEY,
-			author: ALICE
+			author: ALICE,
+			viewerDid: BOB
 		});
 	});
 });

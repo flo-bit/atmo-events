@@ -1,26 +1,30 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import '../../../../../../app.css';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import EventPage from './+page.svelte';
+import { signedIn } from './signed-in.svelte';
 
-const { GROUP, BOB, mocks } = vi.hoisted(() => {
-	const BOB = 'did:plc:bobbobbobbobbobbobbobbob';
-	return {
-		GROUP: 'did:plc:groupgroupgroupgroupgrou',
-		BOB,
-		mocks: {
-			rsvp: vi.fn(async () => ({ ok: true })),
-			requestPermissions: vi.fn(),
-			user: { isLoggedIn: true, did: BOB, profile: { handle: 'bob.example.com' } }
-		}
-	};
-});
+const { GROUP, BOB, mocks } = vi.hoisted(() => ({
+	GROUP: 'did:plc:groupgroupgroupgroupgrou',
+	BOB: 'did:plc:bobbobbobbobbobbobbobbob',
+	mocks: {
+		rsvp: vi.fn<(input: unknown) => Promise<unknown>>(async () => ({ ok: true, saved: '3lsaved' })),
+		cancel: vi.fn<(input: unknown) => Promise<unknown>>(async () => ({ ok: true })),
+		invalidateAll: vi.fn(async () => {}),
+		requestPermissions: vi.fn()
+	}
+}));
+const ALICE = 'did:plc:alicealicealicealicealic';
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
 vi.mock('#lib/groups/members-only.remote', () => ({
 	rsvpToMembersOnlyEvent: mocks.rsvp,
-	cancelMembersOnlyRsvp: vi.fn()
+	cancelMembersOnlyRsvp: mocks.cancel
+}));
+vi.mock('$app/navigation', async (actual) => ({
+	...(await actual<typeof import('$app/navigation')>()),
+	invalidateAll: mocks.invalidateAll
 }));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: vi.fn(),
@@ -28,8 +32,8 @@ vi.mock('#lib/atproto/repo.remote.js', () => ({
 	deleteRecord: vi.fn(),
 	uploadBlob: vi.fn()
 }));
-vi.mock('#lib/atproto/auth.svelte.js', () => ({
-	user: mocks.user,
+vi.mock('#lib/atproto/auth.svelte.js', async () => ({
+	user: (await import('./signed-in.svelte')).signedIn,
 	login: vi.fn(),
 	logout: vi.fn(),
 	signup: vi.fn(),
@@ -72,6 +76,10 @@ function memberView(more: Record<string, unknown> = {}) {
 
 const shown = () => (document.body.textContent ?? '').replace(/\s+/g, ' ');
 
+beforeEach(() => {
+	signedIn.did = BOB;
+	signedIn.profile = { handle: 'bob.example.com' };
+});
 afterEach(() => vi.clearAllMocks());
 
 describe("a members-only event's page", () => {
@@ -93,7 +101,9 @@ describe("a members-only event's page", () => {
 		await page.getByRole('button', { name: 'Going', exact: true }).click();
 		await expect
 			.poll(() => mocks.rsvp.mock.calls[0])
-			.toEqual([{ groupDid: GROUP, rkey: '3ksupper', status: 'going', cid: 'cid', answer: null }]);
+			.toEqual([
+				{ groupDid: GROUP, rkey: '3ksupper', status: 'going', cid: 'cid', viewerDid: BOB }
+			]);
 	});
 
 	it('offers editing to a link that may post it, and says how to RSVP without the permission', async () => {
@@ -151,5 +161,125 @@ describe("a members-only event's page", () => {
 		});
 		await page.getByRole('button', { name: 'Allow joining groups' }).click();
 		await expect.poll(() => mocks.requestPermissions.mock.calls[0]?.[0]).toContain(GUEST_SCOPE);
+	});
+});
+
+describe("a members-only event's RSVP, once the page has changed under it", () => {
+	const refusal = { status: 409, body: { message: 'refused' } };
+
+	it.each([
+		['who has no answer', null, null],
+		['who is interested', 'interested', "You're Interested"]
+	])(
+		'shows the account signed in after a refusal, %s, and not the answer made before',
+		async (_, status, answer) => {
+			signedIn.did = ALICE;
+			signedIn.profile = { handle: 'alice.example.com' };
+			const screen = await render(EventPage, { data: memberView() as never });
+			await page.getByRole('button', { name: 'Going', exact: true }).click();
+			await expect.element(page.getByText("You're Going")).toBeVisible();
+			// Bob has since signed in in another tab: Alice's Remove is refused, and the page reloads.
+			mocks.cancel.mockRejectedValueOnce(refusal);
+			mocks.invalidateAll.mockImplementationOnce(async () => {
+				signedIn.did = BOB;
+				signedIn.profile = { handle: 'bob.example.com' };
+				await screen.rerender({
+					data: memberView({ viewerRsvpStatus: status, viewerRsvpRkey: status && '3lbob' })
+				} as never);
+			});
+			await page.getByRole('button', { name: 'Remove' }).click();
+			await expect.poll(() => mocks.invalidateAll.mock.calls.length).toBe(1);
+			expect(mocks.cancel.mock.calls[0]?.[0]).toMatchObject({ viewerDid: ALICE });
+			await expect.poll(() => shown()).not.toContain("You're Going");
+			if (answer) {
+				await expect.element(page.getByText(answer)).toBeVisible();
+			} else {
+				await expect
+					.element(page.getByRole('button', { name: 'Going', exact: true }))
+					.toBeVisible();
+				expect(page.getByRole('button', { name: 'Remove' }).elements()).toHaveLength(0);
+				expect(shown()).toContain('bob.example.com');
+			}
+		}
+	);
+
+	it('shows another event as it is, after an answer to the one before', async () => {
+		const screen = await render(EventPage, { data: memberView() as never });
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await expect.element(page.getByText("You're Going")).toBeVisible();
+		const brunch = memberView();
+		await screen.rerender({
+			data: {
+				...brunch,
+				rkey: '3kbrunch',
+				eventData: {
+					...brunch.eventData,
+					name: 'Brunch',
+					rkey: '3kbrunch',
+					uri: brunch.eventData.uri.replace('3ksupper', '3kbrunch')
+				}
+			}
+		} as never);
+		await expect.element(page.getByRole('button', { name: 'Going', exact: true })).toBeVisible();
+		expect(page.getByRole('button', { name: 'Remove' }).elements()).toHaveLength(0);
+	});
+});
+
+describe("a members-only event's page, when an RSVP is refused", () => {
+	const refusedWith = (message: string) => ({ status: 409, body: { message } });
+
+	it("shows the refusal in its own words, not the view's", async () => {
+		mocks.rsvp.mockRejectedValueOnce(
+			refusedWith(
+				'Your RSVP was saved, but another of yours could not be removed. Remove it, then RSVP again.'
+			)
+		);
+		render(EventPage, { data: memberView() as never });
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/Remove it, then RSVP again\./);
+		expect(shown()).not.toMatch(/Couldn.t save your RSVP/);
+	});
+
+	it('says only part was removed, until the next try', async () => {
+		render(EventPage, {
+			data: memberView({ viewerRsvpStatus: 'going', viewerRsvpRkey: '3lbob' }) as never
+		});
+		mocks.cancel.mockRejectedValueOnce(
+			refusedWith('Only part of your RSVP was removed. Try again to remove the rest.')
+		);
+		await page.getByRole('button', { name: 'Remove' }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/Try again to remove the rest\./);
+		expect(shown()).not.toMatch(/Couldn.t remove your RSVP/);
+		await page.getByRole('button', { name: 'Remove' }).click();
+		await expect.poll(() => mocks.cancel.mock.calls.length).toBe(2);
+		await expect.element(page.getByTestId('rsvp-refusal')).not.toBeInTheDocument();
+	});
+
+	it('still shows the refusal once the reload finds them kept out', async () => {
+		const screen = await render(EventPage, { data: memberView() as never });
+		mocks.rsvp.mockRejectedValueOnce(
+			refusedWith("This event isn't there for you anymore, so nothing was saved.")
+		);
+		mocks.invalidateAll.mockImplementationOnce(async () => {
+			await screen.rerender({
+				data: {
+					pageTitle: 'Members-only event',
+					group,
+					view: 'grant',
+					did: BOB,
+					access: 'ask',
+					spacesServer: null
+				}
+			} as never);
+		});
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await expect
+			.element(page.getByTestId('rsvp-refusal'))
+			.toMatchTextContent(/This event isn't there for you anymore/);
+		await expect.element(page.getByRole('button', { name: 'Allow joining groups' })).toBeVisible();
 	});
 });

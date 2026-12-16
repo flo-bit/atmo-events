@@ -285,10 +285,11 @@ describe("a member's RSVP to a members-only event", () => {
 		handle: calendar.personHandle(MEMBER)
 	});
 
+	let saved: string;
 	beforeEach(async () => {
 		vi.spyOn(console, 'info').mockImplementation(() => {});
 		const page = await readMembersOnlyEventPage(bob(), PINNED, SECRET);
-		await putMembersOnlyRsvp(bob(), GROUP, {
+		saved = await putMembersOnlyRsvp(bob(), GROUP, {
 			rkey: SECRET,
 			status: 'going',
 			cid: page!.event.cid ?? null
@@ -301,7 +302,7 @@ describe("a member's RSVP to a members-only event", () => {
 	});
 
 	it('is in the calendar space, the index is told nothing, and nothing goes to their public repo', () => {
-		expect(calendar.state.rsvps.has(`${MEMBER}/${SECRET}`)).toBe(true);
+		expect(calendar.state.rsvps.has(`${MEMBER}/${saved}`)).toBe(true);
 		expect(mocks.notified).toEqual([`at://${GROUP}/${EVENT}/${OPEN}`]);
 		const publicWrites = calendar.state.sent.filter(
 			([who, nsid]) => who === MEMBER && nsid.startsWith('com.atproto.repo.')

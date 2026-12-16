@@ -1,13 +1,19 @@
 // A member's RSVP to one of a group's members-only events, written with their own session into
 // their repo in the group's calendar space (./server/member-rsvp.ts). An event is named by its key
-// and, for one a member posted there, its author; the server checks both.
+// and, for one a member posted there, its author; the server checks both. `viewerDid` is who the
+// page was loaded for.
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import { RSVP_STATUSES } from '#lib/private-events/ids.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
 import { requireGroupsEnabled } from './server/enabled';
-import { deleteMembersOnlyRsvp, putMembersOnlyRsvp, RsvpRefused } from './server/member-rsvp';
+import {
+	deleteMembersOnlyRsvp,
+	forTheViewer,
+	putMembersOnlyRsvp,
+	RsvpRefused
+} from './server/member-rsvp';
 
 const didSchema = v.pipe(v.string(), v.regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]{1,2048}$/));
 const rkeySchema = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,512}$/));
@@ -19,7 +25,7 @@ async function member(): Promise<CallerSession> {
 	return caller;
 }
 
-/** A refusal in its own words, which the page shows; it never reads as saved. */
+/** A refusal as a 409 in its own words, for the page to show; it never reads as saved. */
 async function rsvp<T>(run: () => Promise<T>): Promise<{ ok: true; saved: T }> {
 	try {
 		return { ok: true, saved: await run() };
@@ -37,19 +43,29 @@ export const rsvpToMembersOnlyEvent = command(
 		author: v.optional(didSchema),
 		status: v.picklist(RSVP_STATUSES),
 		cid: v.nullable(v.string()),
-		/** The key of their own answer the page showed; the server checks it is theirs. */
-		answer: v.optional(v.nullable(rkeySchema))
+		viewerDid: didSchema
 	}),
-	async ({ groupDid, ...input }) => {
+	async ({ groupDid, viewerDid, ...input }) => {
 		const caller = await member();
-		return rsvp(() => putMembersOnlyRsvp(caller, groupDid, input));
+		return rsvp(() => {
+			forTheViewer(caller, viewerDid);
+			return putMembersOnlyRsvp(caller, groupDid, input);
+		});
 	}
 );
 
 export const cancelMembersOnlyRsvp = command(
-	v.object({ groupDid: didSchema, rkey: rkeySchema, author: v.optional(didSchema) }),
-	async ({ groupDid, rkey, author }) => {
+	v.object({
+		groupDid: didSchema,
+		rkey: rkeySchema,
+		author: v.optional(didSchema),
+		viewerDid: didSchema
+	}),
+	async ({ groupDid, rkey, author, viewerDid }) => {
 		const caller = await member();
-		return rsvp(() => deleteMembersOnlyRsvp(caller, groupDid, rkey, author));
+		return rsvp(() => {
+			forTheViewer(caller, viewerDid);
+			return deleteMembersOnlyRsvp(caller, groupDid, rkey, author);
+		});
 	}
 );

@@ -27,8 +27,18 @@ import {
 	type SpaceRecord,
 	type SpaceWriter
 } from '@atmo-dev/groups';
-import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION, spaceRecordUri } from '@atmo-dev/groups/ids';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import {
+	isRecordKey,
+	parseSpaceRecordUri,
+	SPACE_POLICY_COLLECTION,
+	spaceRecordUri
+} from '@atmo-dev/groups/ids';
+import {
+	createSpaceRepo,
+	DEFAULT_ANSWER_LIMIT_BYTES,
+	DEFAULT_TIMEOUT_MS,
+	recordCid
+} from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -40,7 +50,7 @@ import type { GroupWriter } from './context';
 import { groups, hostsWithoutListing } from './groups';
 import { isPermissionRefusal } from './person';
 import { within } from './limits';
-import { errorKind } from './xrpc';
+import { errorKind, xrpc, XrpcError, type XrpcHandle } from './xrpc';
 
 /** A refusal by the reader's own server of what their sign-in grants this site, or by the group
  *  host of what a link's approval grants: theirs to allow, never a sign they are not a member.
@@ -609,9 +619,13 @@ export function answeredEventUri(space: string, subject: unknown): string | null
 	return spaceRecordUri(space, named.repo, GROUP_EVENT_COLLECTION, named.rkey);
 }
 
-/** One of a member's answers in the calendar, by its own key. */
-export interface OwnAnswer {
+export interface OwnRecord {
 	key: string;
+	cid: string;
+}
+
+/** One of a member's answers in the calendar, by its own key. */
+export interface OwnAnswer extends OwnRecord {
 	status: RsvpStatus;
 	createdAt: string;
 }
@@ -641,6 +655,10 @@ const newestFirst = (a: OwnAnswer, b: OwnAnswer) =>
 export interface OwnAnswers {
 	/** By the address of the event each names (`answeredEventUri`), newest first. */
 	byEventUri: Map<string, OwnAnswer[]>;
+	/** Every record naming each event, valid answer or not, as another app may count it. */
+	recordsByEventUri: Map<string, OwnRecord[]>;
+	/** Their RSVP records read in the calendar, to any event: all of them unless `cutOff`. */
+	total: number;
 	/** The member had more than `OWN_ANSWERS_LIMIT` there: an answer of theirs may be missing. */
 	cutOff: boolean;
 }
@@ -650,41 +668,133 @@ export interface OwnAnswers {
  *  event's: atmo.garden gives each a new one and takes a person's newest, as this does, so an
  *  answer made there is theirs here too. None when their repo holds nothing there, which a host
  *  may say as "not found"; any other failure throws. */
-export async function readOwnAnswers(
+export function readOwnAnswers(
 	reader: SpaceReader,
 	memberDid: string,
 	space: string
 ): Promise<OwnAnswers> {
-	let records: SpaceRecord[];
-	let cutOff: boolean;
+	return ownAnswers(space, () =>
+		reader.list({ space, repo: memberDid, collection: RSVP_COLLECTION, max: OWN_ANSWERS_LIMIT })
+	);
+}
+
+const LIST_RECORDS = 'com.atproto.space.listRecords';
+const OWN_PAGE = 100;
+/** Room for `OWN_ANSWERS_LIMIT` and one more page, doubled for a server that sends short pages. */
+export const OWN_PAGES_MAX = 2 * (Math.ceil(OWN_ANSWERS_LIMIT / OWN_PAGE) + 1);
+
+/** A listing of their own records that cannot be taken as complete. */
+export class OwnRecordsUnclear extends Error {
+	constructor(what: string) {
+		super(`their own records were not listed whole: ${what}`);
+		this.name = 'OwnRecordsUnclear';
+	}
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+	typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** A repo with nothing in the space yet: believed only on the first page. */
+const isNothingThere = (e: unknown) =>
+	e instanceof XrpcError &&
+	e.status === 400 &&
+	(e.error === 'RecordNotFound' || e.error === 'RepoNotFound');
+
+/** Their own answers, read from their own server with their own session, which works after the
+ *  host keeps them out. Only for choosing what to change or delete, so it is complete, cut off
+ *  past `OWN_ANSWERS_LIMIT` (`cutOff`), or it throws. */
+export async function readOwnAnswersAtTheirServer(
+	caller: CallerSession,
+	space: string
+): Promise<OwnAnswers> {
+	const timed: XrpcHandle = (pathname, init) =>
+		caller.handle(pathname, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
+	const records: { rkey: string; cid: string; value: Record<string, unknown> }[] = [];
+	const keys = new Set<string>();
+	const cursors = new Set<string>();
+	let cursor: string | undefined;
+	for (let page = 0; ; page++) {
+		if (page === OWN_PAGES_MAX) throw new OwnRecordsUnclear('too many pages');
+		let found: Record<string, unknown>;
+		try {
+			found = await xrpc(
+				timed,
+				LIST_RECORDS,
+				{
+					query: {
+						space,
+						repo: caller.did,
+						collection: RSVP_COLLECTION,
+						limit: String(OWN_PAGE),
+						...(cursor ? { cursor } : {})
+					}
+				},
+				{ maxBytes: DEFAULT_ANSWER_LIMIT_BYTES }
+			);
+		} catch (e) {
+			if (!isNothingThere(e)) throw e;
+			if (page === 0) return answersOf(space, [], false);
+			throw new OwnRecordsUnclear('a page past the first that says there is nothing there');
+		}
+		if (!Array.isArray(found.records)) throw new OwnRecordsUnclear('no records');
+		for (const entry of found.records as unknown[]) {
+			const { collection, rkey, cid, value } = isObject(entry) ? entry : {};
+			if (collection !== RSVP_COLLECTION || !isRecordKey(rkey) || !isCid(cid) || !isObject(value))
+				throw new OwnRecordsUnclear('a record without its collection, key, CID or value');
+			if (keys.has(rkey)) throw new OwnRecordsUnclear('a key listed twice');
+			if ((await recordCid(value).catch(() => null)) !== cid)
+				throw new OwnRecordsUnclear("a value that is not its CID's");
+			if (records.length === OWN_ANSWERS_LIMIT) return answersOf(space, records, true);
+			keys.add(rkey);
+			records.push({ rkey, cid, value });
+		}
+		const next = found.cursor;
+		if (next === undefined || next === null || next === '') return answersOf(space, records, false);
+		if (typeof next !== 'string') throw new OwnRecordsUnclear('a cursor that is no string');
+		if (found.records.length === 0)
+			throw new OwnRecordsUnclear('an empty page that names a further one');
+		if (cursors.has(next) || next === cursor) throw new OwnRecordsUnclear('a cursor that repeats');
+		cursors.add(next);
+		cursor = next;
+	}
+}
+
+/** None when the listing says "not found". */
+async function ownAnswers(
+	space: string,
+	list: () => Promise<{ records: SpaceRecord[]; cutOff: boolean }>
+): Promise<OwnAnswers> {
+	let listed: { records: SpaceRecord[]; cutOff: boolean };
 	try {
-		({ records, cutOff } = await reader.list({
-			space,
-			repo: memberDid,
-			collection: RSVP_COLLECTION,
-			max: OWN_ANSWERS_LIMIT
-		}));
+		listed = await list();
 	} catch (e) {
 		if (isGroupsError(e, 'refused') && e.reason === 'record-not-found') {
-			return { byEventUri: new Map(), cutOff: false };
+			return answersOf(space, [], false);
 		}
 		throw e;
 	}
-	const byEventUri = new Map<string, OwnAnswer[]>();
-	for (const { rkey, value } of records) {
-		const valid = validAnswer(value);
-		const event = valid && answeredEventUri(space, value.subject);
-		if (!valid || !event) continue;
-		byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, ...valid }]);
-	}
-	for (const answers of byEventUri.values()) answers.sort(newestFirst);
-	return { byEventUri, cutOff };
+	return answersOf(space, listed.records, listed.cutOff);
 }
 
-/** The address of the event that a record in a member's repo there answers, as `readOwnAnswers`
- *  counts it; null when it is no valid answer to one. */
-export function answerEventUri(space: string, value: Record<string, unknown>): string | null {
-	return validAnswer(value) ? answeredEventUri(space, value.subject) : null;
+/** Their records, by the event each names. */
+function answersOf(
+	space: string,
+	records: { rkey: string; cid: string; value: Record<string, unknown> }[],
+	cutOff: boolean
+): OwnAnswers {
+	const byEventUri = new Map<string, OwnAnswer[]>();
+	const recordsByEventUri = new Map<string, OwnRecord[]>();
+	for (const { rkey, cid, value } of records) {
+		const event = answeredEventUri(space, value.subject);
+		if (!event) continue;
+		recordsByEventUri.set(event, [...(recordsByEventUri.get(event) ?? []), { key: rkey, cid }]);
+		const valid = validAnswer(value);
+		if (valid) {
+			byEventUri.set(event, [...(byEventUri.get(event) ?? []), { key: rkey, cid, ...valid }]);
+		}
+	}
+	for (const answers of byEventUri.values()) answers.sort(newestFirst);
+	return { byEventUri, recordsByEventUri, total: records.length, cutOff };
 }
 
 /** The most members whose answers an event's page reads. */
@@ -808,7 +918,7 @@ export async function readListedEventAnswers(
 					if (!valid || answeredEventUri(space, record.value.subject) !== event) return;
 					byRepo.set(record.repo, [
 						...(byRepo.get(record.repo) ?? []),
-						{ key: record.rkey, ...valid }
+						{ key: record.rkey, cid: record.cid, ...valid }
 					]);
 				}
 			});

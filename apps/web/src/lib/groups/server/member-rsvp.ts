@@ -3,10 +3,9 @@
 // a private event, never into their public repo, which would publish the event's address and who
 // is going. The event is the group's own, or one a member wrote in their own repo there (as
 // atmo.garden lets any member), named by its author and key. The server picks the space, the key
-// (the member's own answer's, as the page showed it and atmo.garden may have given it, once read
-// back as theirs to the event, else one of the event's) and the subject (the event's URI and CID,
-// read with the member's own access, which also proves the host lets them see it, and for a
-// member's event only from a repo the calendar's authority lists as a writer).
+// (their existing answer's, else a fresh TID) and the subject (the event's URI and CID, read with
+// the member's own access, which also proves the host lets them see it, and for a member's event
+// only from a repo the calendar's authority lists as a writer).
 import * as TID from '@atcute/tid';
 import {
 	isGroupsError,
@@ -15,7 +14,7 @@ import {
 	type SpaceReader,
 	type SpaceWriter
 } from '@atmo-dev/groups';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import { createSpaceRepo, recordCid, type SpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -23,7 +22,7 @@ import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
-	answerEventUri,
+	answeredEventUri,
 	isKeptOut,
 	isUngranted,
 	readCalendarPrivacy,
@@ -31,23 +30,36 @@ import {
 	readEventAnswers,
 	readListedEventAnswers,
 	readOwnAnswers,
+	readOwnAnswersAtTheirServer,
 	readWriters,
+	OWN_ANSWERS_LIMIT,
 	writesThere,
-	type CalendarPrivacy
+	type CalendarPrivacy,
+	type OwnRecord
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
-import { errorKind } from './xrpc';
+import { errorKind, isLinkBroken, XrpcError } from './xrpc';
 
 const REFUSALS = {
 	'no-grant':
 		"atmo doesn't have your permission to RSVP to members-only events yet, so nothing changed.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
-	changed: 'This event changed since you opened it. Reload to see the latest, then RSVP again.',
+	changed: 'This event changed since you opened it, so nothing was saved. It now shows the latest.',
+	'answer-changed':
+		'Your RSVP was changed somewhere else since this page loaded, so nothing changed. It now shows as it is.',
 	unchecked: "Your RSVP couldn't be saved just now. Try again shortly.",
 	'not-private':
 		"This event's calendar isn't members-only anymore, so atmo won't save your RSVP there.",
-	refused: "Your server didn't take the change, so nothing changed."
+	refused: "Your server didn't take the change, so nothing changed.",
+	'partly-removed':
+		'Only part of your RSVP was removed, so it may still show. Try again to remove the rest.',
+	'other-account':
+		"You're signed in as another account now, so nothing changed. The page now shows that account's RSVP.",
+	'not-cleaned':
+		'Your RSVP was saved, but another of yours to this event could not be removed, and may show instead. Remove it, then RSVP again.',
+	full: `You have ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, the most atmo reads, so it won't add another. Remove one of them first.`,
+	'over-limit': `You have more than ${OWN_ANSWERS_LIMIT.toLocaleString('en')} RSVPs in this group's calendar, more than atmo reads, so nothing changed. Remove some of them in another app first.`
 } as const;
 
 /** In words a page can show; a server's own message is never kept. */
@@ -58,12 +70,45 @@ export class RsvpRefused extends Error {
 	}
 }
 
-/** A write their own server did not take, in the page's words: an outage is worth trying again;
- *  a sign-in that no longer holds the permission is theirs to allow again; anything else, refused. */
+/** A failed write or read at their own server, in the page's words: a lost permission, a plain
+ *  refusal, or else something worth trying again, such as an outage or a listing not read whole. */
 function writeRefused(e: unknown): RsvpRefused {
-	if (isUngranted(e) || isGroupsError(e, 'reauthorize')) return new RsvpRefused('no-grant');
+	if (isUngranted(e) || isGroupsError(e, 'reauthorize') || isLinkBroken(e))
+		return new RsvpRefused('no-grant');
+	if (e instanceof XrpcError) {
+		if (e.error === 'ScopeMissing' || e.error === 'ScopeMissingError')
+			return new RsvpRefused('no-grant');
+		if (e.status === 429 || e.status >= 500 || !e.error) return new RsvpRefused('unchecked');
+		return new RsvpRefused('refused');
+	}
 	if (isGroupsError(e, 'unavailable') || !isGroupsError(e)) return new RsvpRefused('unchecked');
 	return new RsvpRefused('refused');
+}
+
+/** Their record as it is now, against `seen` from the listing. Space writes take no swap CID
+ *  (PDS 0.4.600), so this re-read is the check, and a change right after it still goes through. */
+async function standing(
+	repo: SpaceRepo,
+	space: string,
+	eventUri: string,
+	seen: OwnRecord
+): Promise<'same' | 'gone' | 'elsewhere' | 'changed'> {
+	const now = await repo.get(space, RSVP_COLLECTION, seen.key);
+	if (!now) return 'gone';
+	// The package reads a missing value as an empty one, which would name no event.
+	if ((await recordCid(now.value).catch(() => null)) !== now.cid) {
+		throw new Error('their record was read back unlike its CID');
+	}
+	if (answeredEventUri(space, now.value.subject) !== eventUri) return 'elsewhere';
+	return now.cid === seen.cid ? 'same' : 'changed';
+}
+
+/** Only the record not there: the package reads RepoNotFound and BlobNotFound the same way. */
+const isGone = (e: unknown) => isRefusal(e, 'record-not-found') && e.error === 'RecordNotFound';
+
+/** Refused when another tab has signed in as someone else since the page loaded. */
+export function forTheViewer(caller: CallerSession, viewerDid: string): void {
+	if (caller.did !== viewerDid) throw new RsvpRefused('other-account');
 }
 
 /** The group at its host, when that is a group host this site asks; null at any other, where it
@@ -153,28 +198,6 @@ class NotThere extends Error {
 	}
 }
 
-/** The key an answer to the event goes under when the page showed none of theirs: the event's own
- *  key for the group's event, as atmo has always written it; for a member's, a TID made from the
- *  author and the key, the same every time, so a page loaded twice saves one answer, never one
- *  that could be taken for an answer to the group's event under that key. */
-export async function defaultAnswerKey(
-	groupDid: string,
-	author: string,
-	rkey: string
-): Promise<string> {
-	if (author === groupDid) return rkey;
-	return hashedAnswerKey(`${author} ${rkey}`);
-}
-
-async function hashedAnswerKey(seed: string): Promise<string> {
-	const digest = new Uint8Array(
-		await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed))
-	);
-	// 63 bits: 53 of time, 10 of clock, as a TID holds them.
-	const bits = new DataView(digest.buffer).getBigUint64(0) >> 1n;
-	return TID.create(Number(bits >> 10n), Number(bits & 1023n));
-}
-
 /** Null when the member may not see it, or it is not there, alike: for a member's event, also
  *  when the calendar's authority does not list `author` as a writer there, before their repo is
  *  asked anything. The event is read from its author's repo in the calendar, and the other
@@ -197,10 +220,10 @@ export async function readMembersOnlyEventPage(
 	}
 	const event = await readMembersOnlyEvent(reader, group.did, rkey, space, author);
 	if (!event) return null;
-	const [own, privacy, answers] = await Promise.all([
+	const [ownRead, privacy, answers] = await Promise.all([
 		// Their own, read once, for their RSVP and the roster alike: undefined when unread.
 		readOwnAnswers(reader, caller.did, space).then(
-			(found) => found.byEventUri.get(event.uri)?.[0] ?? null,
+			(found) => ({ answer: found.byEventUri.get(event.uri)?.[0] ?? null, cutOff: found.cutOff }),
 			(e) => {
 				if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
 				return undefined;
@@ -221,6 +244,7 @@ export async function readMembersOnlyEventPage(
 				})
 		)
 	]);
+	const own = ownRead?.answer;
 	if (own) answers.byMember.set(caller.did, own.status);
 	const named = await attendeesOf(answers.byMember, author === group.did ? null : author);
 	return {
@@ -230,39 +254,15 @@ export async function readMembersOnlyEventPage(
 		viewerKey: own?.key ?? null,
 		privacy,
 		attendees: named.attendees,
-		answersPartial: answers.partial || own === undefined
+		answersPartial: answers.partial || !ownRead || ownRead.cutOff
 	};
-}
-
-/** Reuse an answer only after checking its subject. A second deterministic key keeps repeated saves together when another client occupies the default. */
-async function answerKey(
-	reader: SpaceReader,
-	memberDid: string,
-	space: string,
-	eventUri: string,
-	fallback: string,
-	answer: string | null | undefined
-) {
-	const get = (rkey: string) =>
-		reader.get({ space, repo: memberDid, collection: RSVP_COLLECTION, rkey });
-	if (answer && answer !== fallback) {
-		const shown = await get(answer);
-		if (shown && answerEventUri(space, shown.value) === eventUri)
-			return { key: answer, create: false };
-	}
-	const current = await get(fallback);
-	if (!current || answerEventUri(space, current.value) === eventUri)
-		return { key: fallback, create: !current };
-	const key = await hashedAnswerKey(eventUri);
-	const alternate = await get(key);
-	if (alternate && answerEventUri(space, alternate.value) !== eventUri)
-		throw new RsvpRefused('unchecked');
-	return { key, create: !alternate };
 }
 
 /** `cid` is the event's as the page showed it, so no one answers a version they never saw. `author`
  *  is who posted it, the group by default. The subject is the event's space address and CID, as
- *  atmo.garden writes it, so each app counts the other's answers. Gives the key it went under. */
+ *  atmo.garden writes it, so each app counts the other's answers. Updates their answer under its
+ *  own key, or makes one under a fresh TID, then deletes their other answers to the event. Gives
+ *  the key it went under. */
 export async function putMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -271,7 +271,6 @@ export async function putMembersOnlyRsvp(
 		author?: string;
 		status: RsvpStatus;
 		cid: string | null;
-		answer?: string | null;
 	}
 ): Promise<string> {
 	const author = input.author ?? groupDid;
@@ -298,39 +297,71 @@ export async function putMembersOnlyRsvp(
 	if (!event?.cid) throw new RsvpRefused('no-event');
 	if (input.cid !== event.cid) throw new RsvpRefused('changed');
 	const eventUri = membersOnlyEventUri(groupDid, input.rkey, space, author);
-	const fallback = await defaultAnswerKey(groupDid, author, input.rkey);
-	// And the calendar's policy as published now: an answer goes in only while the calendar is for
-	// its members alone, since it says who is going to what to whoever may read it.
-	const [{ key, create }, privacy] = await Promise.all([
-		answerKey(reader, caller.did, space, eventUri, fallback, input.answer).catch((e) => {
-			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			console.error(`[groups] a member's answer unread for an RSVP: ${errorKind(e)}`);
-			throw new RsvpRefused('unchecked');
+	// An answer goes in only while the calendar is for its members alone, since it says who is
+	// going to what to whoever may read it.
+	const [own, privacy] = await Promise.all([
+		readOwnAnswersAtTheirServer(caller, space).catch((e: unknown) => {
+			console.error(`[groups] a member's answers unread for an RSVP: ${errorKind(e)}`);
+			const refused = writeRefused(e);
+			throw refused.reason === 'no-grant' ? refused : new RsvpRefused('unchecked');
 		}),
 		readCalendarPrivacy(reader, groupDid, space)
 	]);
 	if (privacy === 'public') throw new RsvpRefused('not-private');
 	if (privacy !== 'private') throw new RsvpRefused('unchecked');
+	// Their answer may be among the unread ones.
+	if (own.cutOff) throw new RsvpRefused('over-limit');
+	const theirs = own.byEventUri.get(eventUri)?.[0];
+	// Past the limit, every later save and Remove would be refused.
+	if (!theirs && own.total >= OWN_ANSWERS_LIMIT) throw new RsvpRefused('full');
+	const key = theirs?.key ?? TID.now();
+	const repo = createSpaceRepo(caller);
+	const unchanged = theirs
+		? await standing(repo, space, eventUri, theirs).catch((e: unknown) => {
+				console.error(`[groups] a members-only RSVP unread before its save: ${errorKind(e)}`);
+				throw writeRefused(e);
+			})
+		: 'same';
+	if (unchanged !== 'same') throw new RsvpRefused('answer-changed');
 	try {
-		const repo = createSpaceRepo(caller);
 		const record = {
 			$type: RSVP_COLLECTION,
 			status: `${RSVP_COLLECTION}#${input.status}`,
 			subject: { uri: eventUri, cid: event.cid },
 			createdAt: new Date().toISOString()
 		};
-		if (create) await repo.create(space, RSVP_COLLECTION, record, key);
-		else await repo.put(space, RSVP_COLLECTION, key, record);
+		if (theirs) await repo.put(space, RSVP_COLLECTION, key, record);
+		else await repo.create(space, RSVP_COLLECTION, record, key);
 	} catch (e) {
 		console.error(`[groups] a members-only RSVP not saved: ${errorKind(e)}`);
 		throw writeRefused(e);
 	}
+	// One left over may show in place of the answer just saved, so the save says so.
+	let left = 0;
+	for (const other of own.recordsByEventUri.get(eventUri) ?? []) {
+		if (other.key === key) continue;
+		try {
+			const now = await standing(repo, space, eventUri, other);
+			if (now === 'gone' || now === 'elsewhere') continue;
+			if (now === 'changed') {
+				console.error('[groups] another members-only RSVP to the event changed, not deleted');
+				left++;
+				continue;
+			}
+			await repo.delete(space, RSVP_COLLECTION, other.key);
+		} catch (e) {
+			if (isGone(e)) continue;
+			console.error(`[groups] another members-only RSVP to the event not deleted: ${errorKind(e)}`);
+			left++;
+		}
+	}
+	if (left > 0) throw new RsvpRefused('not-cleaned');
 	return key;
 }
 
-/** Takes back every answer of theirs to the event (by `author`, the group by default), whichever
- *  app wrote it, so none is left to read as theirs; with none found, nothing, so a record of
- *  another app's under the event's key stays. */
+/** Takes back every record of theirs naming the event (by `author`, the group by default), under
+ *  any key and from any app, even one this site would not count. Read from their own server, so it
+ *  works after the host keeps them out or the calendar is gone. */
 export async function deleteMembersOnlyRsvp(
 	caller: CallerSession,
 	groupDid: string,
@@ -338,38 +369,30 @@ export async function deleteMembersOnlyRsvp(
 	author = groupDid
 ): Promise<void> {
 	if (!holdsGuestGrant(caller.scope)) throw new RsvpRefused('no-grant');
-	const group = await pinnedGroup(groupDid).catch((e) => {
-		console.error(`[groups] the group unread to take back an RSVP: ${errorKind(e)}`);
-		throw new RsvpRefused('unchecked');
-	});
-	// At a host this site does not ask: nothing of theirs was written there from here.
-	if (!group) return;
 	const space = calendarSpaceUri(groupDid);
 	const eventUri = membersOnlyEventUri(groupDid, rkey, space, author);
-	const fallback = await defaultAnswerKey(groupDid, author, rkey);
-	// Their answers to the event as read: only those are taken back. Kept out, which their own
-	// answers cannot be read past, the one under the key atmo writes it under.
-	const keys = await readOwnAnswers(groups().person(caller).reader(group), caller.did, space)
-		.then((found) => {
-			// Past the most read, an answer of theirs may be among those left, and would stay.
-			if (found.cutOff) throw new RsvpRefused('unchecked');
-			return (found.byEventUri.get(eventUri) ?? []).map((answer) => answer.key);
-		})
-		.catch((e) => {
-			if (e instanceof RsvpRefused) throw e;
-			if (isUngranted(e)) throw new RsvpRefused('no-grant');
-			// Taken out of the group, or it is gone: their own repo still takes the delete.
-			if (isKeptOut(e)) return [fallback];
-			console.error(`[groups] a member's answers unread to take one back: ${errorKind(e)}`);
-			throw new RsvpRefused('unchecked');
-		});
-	for (const key of keys) {
+	const found = await readOwnAnswersAtTheirServer(caller, space).catch((e: unknown) => {
+		console.error(`[groups] a member's answers unread at their own server: ${errorKind(e)}`);
+		throw writeRefused(e);
+	});
+	// An unread answer of theirs would stay.
+	if (found.cutOff) throw new RsvpRefused('over-limit');
+	const repo = createSpaceRepo(caller);
+	let removed = 0;
+	const stopped = (refusal: RsvpRefused) =>
+		removed > 0 ? new RsvpRefused('partly-removed') : refusal;
+	for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
 		try {
-			await createSpaceRepo(caller).delete(space, RSVP_COLLECTION, key);
+			const now = await standing(repo, space, eventUri, seen);
+			if (now === 'gone' || now === 'elsewhere') continue;
+			if (now === 'changed') throw stopped(new RsvpRefused('answer-changed'));
+			await repo.delete(space, RSVP_COLLECTION, seen.key);
+			removed++;
 		} catch (e) {
-			if (isRefusal(e, 'record-not-found')) continue;
+			if (e instanceof RsvpRefused) throw e;
+			if (isGone(e)) continue;
 			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
-			throw writeRefused(e);
+			throw stopped(writeRefused(e));
 		}
 	}
 }
