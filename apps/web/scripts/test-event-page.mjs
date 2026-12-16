@@ -68,7 +68,12 @@ try {
 		configFile: false,
 		envDir: false,
 		publicDir: false,
-		cacheDir: '.svelte-kit/test-event-page'
+		cacheDir: '.svelte-kit/test-event-page',
+		define: {
+			'import.meta.env.VITE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
+			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
+		}
 	};
 	const server = await createServer({
 		...base,
@@ -86,10 +91,6 @@ try {
 			rollupOptions: { input: '/entry.js', output: { entryFileNames: 'entry.js' } }
 		},
 		resolve: { dedupe: ['svelte', 'bits-ui', '@internationalized/date'] },
-		define: {
-			'import.meta.env.VITE_EVENT_TILES': '"1"',
-			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
-		},
 		plugins: [
 			svelte(),
 			{
@@ -115,6 +116,8 @@ try {
 		]
 	});
 	const assets = new Map(built.output.map((item) => ['/' + item.fileName, item]));
+	const { creatorAllowed } = await server.ssrLoadModule('/src/lib/event-pages/creators.ts');
+	assert(creatorAllowed(host) && !creatorAllowed(account));
 	const { publishPage } = await server.ssrLoadModule('/src/lib/event-pages/publish.server.ts');
 	const { authorizePage, writeAnswer } = await server.ssrLoadModule(
 		'/src/lib/event-pages/answer.server.ts'

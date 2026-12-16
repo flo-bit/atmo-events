@@ -93,7 +93,7 @@
 		if (!pointer || !event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`))
 			failed();
 		else
-			void restrictedHost()
+			void restrictedHost(did)
 				.catch(() => null)
 				.then((result) => {
 					if (closed) return;

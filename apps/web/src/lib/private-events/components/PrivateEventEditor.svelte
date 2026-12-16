@@ -6,9 +6,6 @@
 	import { holdPrivateEmbeds } from '../embeds';
 	import { pictureUrl } from '../pictures';
 
-	import PagePicker from '#lib/event-pages/PagePicker.svelte';
-	import { enabled, eventPage, withPage } from '#lib/event-pages/page.js';
-
 	// A host's own event.
 	let {
 		data
@@ -25,20 +22,10 @@
 		displayName: user.profile?.displayName,
 		avatar: user.profile?.avatar
 	});
-	let selection = $derived(eventPage(data.eventData, data.actorDid));
-	let adapter = $derived(
-		withPage(createPrivateEventAdapter(viewer), data.actorDid, () => selection)
-	);
+	let adapter = $derived(createPrivateEventAdapter(viewer));
 </script>
 
-{#snippet customPage()}
-	{#if enabled && viewer.did === data.actorDid}
-		<PagePicker did={data.actorDid} bind:selection privateEvent />
-	{/if}
-{/snippet}
-
 <EventEditor
-	{...enabled && { eventPage: customPage }}
 	eventData={data.eventData}
 	actorDid={data.actorDid}
 	rkey={data.rkey}

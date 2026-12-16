@@ -6,7 +6,7 @@ import { parseEventUri } from '@atmo-dev/kit/events-data';
 import * as v from 'valibot';
 import { getServerClient } from '#lib/contrail/index.js';
 import { getEventRecordFromContrail } from '#lib/contrail.js';
-import { enabled } from './page';
+import { allowedPublicEvent, creatorAllowed } from './creators';
 import { authorizePage, writeAnswer } from './answer.server';
 
 // Public only. Never reinterpret a Space reference as a public write.
@@ -25,11 +25,12 @@ export const answerEvent = command(
 	}),
 	async (input) => {
 		const { locals } = getRequestEvent();
-		if (!enabled || !locals.client || !locals.did || locals.did !== input.account)
-			error(403, 'Sign in again.');
+		if (!locals.client || !locals.did || locals.did !== input.account) error(403, 'Sign in again.');
 		const event = parseEventUri(input.uri);
 		if (!event || !isDid(event.did) || !isRecordKey(event.rkey)) error(400, 'Invalid event.');
+		if (!creatorAllowed(event.did)) error(403, 'Use the standard event view.');
 		const current = await getEventRecordFromContrail(getServerClient(env.DB), event);
+		if (!current || !allowedPublicEvent(current)) error(409, 'Reload this event.');
 		authorizePage(input, event.did, current);
 		return writeAnswer(locals.client, locals.did, input);
 	}

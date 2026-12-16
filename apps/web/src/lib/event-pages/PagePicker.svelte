@@ -7,11 +7,7 @@
 	import { ownPages, uploadPage } from './pages.remote';
 	import PublicPage from './PublicPage.svelte';
 
-	let {
-		did,
-		selection = $bindable(),
-		privateEvent = false
-	}: { did: string; selection: PageRef | null; privateEvent?: boolean } = $props();
+	let { did, selection = $bindable() }: { did: string; selection: PageRef | null } = $props();
 	let open = $state(false);
 	let preview = $state(false);
 	let unavailable = $state(false);
@@ -92,17 +88,13 @@
 	>
 	{#if selection}
 		<Button size="sm" variant="ghost" onclick={() => (selection = null)}>Remove</Button>
-		{#if privateEvent}<p class="w-full text-sm">
-				Private events use the standard view for now.
-			</p>{/if}
 	{/if}
 </div>
 <Modal bind:open title="Custom page">
 	{#if busy}<p role="status">Working…</p>
 	{:else if folder}
 		<p>
-			Publish {folder.name}? All {folder.files.length} files will be public, even for private events.
-			Leave out personal details.
+			Publish {folder.name}? All {folder.files.length} files will be public. Leave out personal details.
 		</p>
 		<ul class="my-3 max-h-40 overflow-auto text-sm">
 			{#each folder.files as file (file.path)}<li>{file.path}</li>{/each}

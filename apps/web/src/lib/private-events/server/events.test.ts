@@ -413,9 +413,14 @@ describe('private custom pages', () => {
 		status: 'going' as const,
 		existing: true
 	};
-	it('stores the pin in the Space only and rejects another publisher', async () => {
+	afterEach(() => vi.unstubAllEnvs());
+	it('preserves stored private pins but refuses private page authoring', async () => {
 		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
-		await savePrivateEvent(host, { rkey: RKEY, record: event });
+		await expect(savePrivateEvent(host, { rkey: RKEY, record: event })).rejects.toMatchObject({
+			reason: 'not-an-event'
+		});
+		theSpaceHolds({}, event);
+		await savePrivateEvent(host, { rkey: RKEY, record: RECORD });
 		expect(host.sent.at(-1)?.body).toMatchObject({ space: SPACE, record: event });
 		expect(host.nsids()).not.toContain('com.atproto.repo.putRecord');
 		await expect(
@@ -429,6 +434,8 @@ describe('private custom pages', () => {
 		const guest = caller(GUEST, GUEST_SCOPE, {
 			'com.atproto.space.putRecord': () => Response.json({ cid: 'new' })
 		});
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
 		theSpaceHolds({ [GUEST]: rsvp('going', 'other') }, event);
 		for (const status of [null, 'going'] as const)
 			await expect(answerPrivatePage(guest, HOST, { ...change, status })).rejects.toThrow();

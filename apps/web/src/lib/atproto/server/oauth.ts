@@ -7,7 +7,8 @@ import { ALLOW_SIGNUP, DEV_PORT, LOGOUT_PATH, REDIRECT_PATH, scopes, signUpPDS }
 import { oauthNetwork } from '../../spaces/server/other-servers';
 import { oauthOrigin } from './origin';
 import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
-import { enabled as eventPages, publishScopes } from '../../event-pages/page';
+import { publishScopes } from '../../event-pages/page';
+import { pagesEnabled } from '../../event-pages/creators';
 import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
 import { groupsEnabled } from '../../groups/server/enabled';
 import { reportPermissions } from '../../moderation/destination.server';
@@ -27,7 +28,7 @@ export function getAuth(): AtprotoAuth {
 		// The beta scope is declared only so people who once asked for it can still ask for more.
 		scope: [
 			...scopes,
-			...(eventPages ? publishScopes : []),
+			...(pagesEnabled() ? publishScopes : []),
 			...reports.scope,
 			...HOST_SCOPES,
 			LEGACY_BETA_SCOPE,

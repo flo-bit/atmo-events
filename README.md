@@ -32,9 +32,19 @@ The production Worker is configured for private reports to @moderation.atmo.foun
 
 ### Experimental event pages
 
-Off by default. To test locally with a Kit build exporting `TILE_ATPROTO_VERSION = 1`, use the `kit:local` workflow above. Set `VITE_EVENT_TILES=1` and `VITE_EVENT_TILE_DOMAIN=load.restricted.localhost:<port>` at build time. The latter must be a dedicated restricted runtime, not the normal tile server. No database changes or backfill. Without a compatible player, a valid same-author pin and a supported runtime, the standard view stays available. Append `?native` to bypass playback.
+Off by default. Before release, install a Kit version exporting `TILE_ATPROTO_VERSION = 1` with the `EventEditor` page slot and provision a dedicated restricted tile runtime, not the normal tile server. For the flo-bit.dev rollout, set these **build-time** variables for the Worker and browser together, replacing the example domain with the trusted runtime's actual hostname:
 
-The event's optional `atmoPage` is `{uri,cid}` for an `ing.dasl.masl` **record**, not its manifest. Editing retains it even when disabled. Choose a published page or upload a built folder with `index.html` and optional `manifest.json` (name and RSVP scopes only). Publishing explicitly requests create-only tile and binary blob access. **All files are public and remain published after removing the reference.** Preview uses sample data. Private event references stay in the event Space; private playback is disabled because the restricted browser profile does not guarantee no network access.
+```sh
+VITE_EVENT_TILES=1
+VITE_EVENT_TILE_CREATORS=did:plc:257wekqxg4hyapkq6k47igmp
+VITE_EVENT_TILE_DOMAIN=load.restricted.example
+```
+
+The comma-separated list accepts exact supported DIDs only. Empty, missing or malformed lists disable the feature. Handles, viewer identity and record fields never confer creator access. Anyone can view an eligible public event; guests need only their usual sign-in to RSVP. Manually attaching a page from a different repository or to an ineligible event does not enable playback. Append `?native` to bypass playback.
+
+**Rollback:** set `VITE_EVENT_TILES=0` or clear the creator list, rebuild and redeploy both bundles together. No data migration, backfill or record deletion is needed. Editors outside the rollout retain existing pins from the stored record. For local checks use `kit:local` above, a synthetic creator DID and `load.restricted.localhost:<port>`.
+
+The event's optional `atmoPage` is `{uri,cid}` for an `ing.dasl.masl` **record**, not its manifest. Editing retains it even when disabled. Choose a published page or upload a built folder with `index.html` and optional `manifest.json` (name and RSVP scopes only). Publishing explicitly requests create-only tile and binary blob access. **All files are public and remain published after removing the reference.** Preview uses sample data. Private authoring and playback are disabled because the restricted browser profile does not guarantee no network access. Existing private references stay in the event Space.
 
 From `apps/web`, run `pnpm exec vitest run src/lib/event-pages/ src/lib/private-events/server/events.test.ts`. With the local Kit linked, the restricted runtime built and an invitation built, run `node scripts/test-event-page.mjs /path/to/runtime /path/to/invitations/dist/orchard` (Node 24, Playwright Chromium). This uses a disposable loopback runtime, synthetic records, intercepted PDS reads and in-memory writes, not live OAuth or a real repository.
 

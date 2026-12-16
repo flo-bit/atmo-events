@@ -3,13 +3,15 @@ import { error } from '@sveltejs/kit';
 import { TILE_COLLECTION } from '@atmo-dev/kit/tiles-data';
 import * as v from 'valibot';
 import { getAuth } from '../atproto/server/oauth';
-import { enabled, pinned } from './page';
+import { pinned } from './page';
+import { creatorAllowed } from './creators';
 import { maxFiles } from './folder';
 import { publishPage } from './publish.server';
 
 function account(did: string) {
 	const { locals } = getRequestEvent();
-	if (!enabled || !locals.client || !locals.did || locals.did !== did) error(403, 'Sign in again.');
+	if (!locals.client || !locals.did || locals.did !== did || !creatorAllowed(locals.did))
+		error(403, 'Page publishing unavailable.');
 	return { client: locals.client, repo: locals.did };
 }
 async function canPublish() {

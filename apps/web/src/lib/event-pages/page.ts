@@ -3,7 +3,6 @@ import { parseTilePointer, TILE_COLLECTION } from '@atmo-dev/kit/tiles-data';
 import type { EditorAdapter } from '@atmo-dev/kit/events-data';
 import { EVENT_COLLECTION, RSVP_COLLECTION } from '../private-events/ids';
 
-export const enabled = import.meta.env.VITE_EVENT_TILES === '1';
 export const publishScopes = [
 	`repo:${TILE_COLLECTION}?action=create`,
 	'blob:application/octet-stream'

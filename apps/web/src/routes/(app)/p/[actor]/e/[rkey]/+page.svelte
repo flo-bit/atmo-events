@@ -7,7 +7,8 @@
 	import { loadEventAttendees } from '#lib/contrail/attendees.remote.js';
 
 	import { onMount } from 'svelte';
-	import { enabled, eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
+	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
+	import { eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
 	import PublicPage from '#lib/event-pages/PublicPage.svelte';
 
 	let { data } = $props();
@@ -15,7 +16,9 @@
 	onMount(() => {
 		mounted = true;
 	});
-	const selection = $derived(enabled && eventPage(data.pageRecord, data.actorDid));
+	const selection = $derived(
+		allowedPublicEvent(data.eventData) && eventPage(data.pageRecord, data.actorDid)
+	);
 	const identity = $derived(`${data.eventData.uri}/${data.eventData.cid}/${user.did}`);
 	let native = $state('');
 	let change = $state<{ identity: string; answer: AnswerState; counts?: Counts }>();

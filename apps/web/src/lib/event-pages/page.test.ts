@@ -41,7 +41,7 @@ describe('calendar event extension', () => {
 			event
 		])
 			expect(pinned(wrong, did)).toBeNull();
-		expect(await restrictedHost()).toBeNull();
+		expect(await restrictedHost(account)).toBeNull();
 	});
 	it('retains the strong reference through edits with controls off, replaces and removes it', async () => {
 		const putRecord = vi.fn(async () => ({ uri: event.uri }));

@@ -9,7 +9,7 @@ import {
 	type AttendeeInfo,
 	type FlatEventRecord
 } from '#lib/contrail.js';
-import { eventPage } from '#lib/event-pages/page.js';
+import { creatorAllowed } from '#lib/event-pages/creators.js';
 import { authorizePage, type Change } from '#lib/event-pages/answer.server.js';
 import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
@@ -195,11 +195,9 @@ export async function savePrivateEvent(
 ): Promise<{ uri: string; cid: string }> {
 	requireHost(caller);
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
-	if (record.atmoPage !== undefined) {
-		const page = eventPage(record, caller.did);
-		if (!page) throw new PrivateEventRefused('not-an-event');
-		record.atmoPage = page;
-	}
+	// No private authoring while private playback is unavailable. An unrelated edit
+	// preserves existing metadata from the Space itself, never from the browser.
+	if (record.atmoPage !== undefined) throw new PrivateEventRefused('not-an-event');
 	// A PDS doesn't validate a space record at all.
 	if (!v.safeParse(eventSchema, record).ok || !arePictures(record.media)) {
 		throw new PrivateEventRefused('not-an-event');
@@ -217,6 +215,7 @@ export async function savePrivateEvent(
 			rkey: address.rkey
 		});
 		keepUnshown(record, stored?.value);
+		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -633,6 +632,7 @@ export async function answerPrivatePage(caller: CallerSession, host: string, cha
 	const address = singleEvent(host, change.rkey);
 	requireAccess(caller, host);
 	if (
+		!creatorAllowed(host) ||
 		change.account !== caller.did ||
 		change.uri !== eventUri(address) ||
 		change.space !== eventSpace(address)

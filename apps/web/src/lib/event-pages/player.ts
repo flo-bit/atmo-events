@@ -1,8 +1,8 @@
+import { creatorAllowed } from './creators';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
 	answerFor,
-	enabled,
 	type Answer,
 	type AnswerState,
 	type Counts,
@@ -13,10 +13,10 @@ import {
 
 // Compatibility boundary for the upcoming Kit release. Older players ignore atproto props,
 // so they must never be mounted here, even on a host with the experiment enabled.
-export async function restrictedHost() {
+export async function restrictedHost(did: string) {
 	const loadDomain = import.meta.env.VITE_EVENT_TILE_DOMAIN;
 	if (
-		!enabled ||
+		!creatorAllowed(did) ||
 		typeof loadDomain !== 'string' ||
 		!/^load\.[a-z0-9.-]+\.[a-z0-9-]+(?::\d+)?$/.test(loadDomain)
 	)

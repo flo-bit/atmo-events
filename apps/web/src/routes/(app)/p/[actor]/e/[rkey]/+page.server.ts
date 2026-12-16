@@ -24,7 +24,8 @@ import { eventDescriptionTexts, parseEventDescription } from '#lib/server/event-
 import { richTextToPlainText } from '@atmo-dev/kit/richtext';
 import { isConferenceEvent, getParentEventRef, parseEventUri } from '@atmo-dev/kit/events-data';
 import { conferenceTalksActor } from '#lib/legacy-conference.js';
-import { enabled, eventPage } from '#lib/event-pages/page.js';
+import { eventPage } from '#lib/event-pages/page.js';
+import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 import { groupHostName } from '#lib/groups/server/known-group.js';
 
 type EventRecord = Awaited<ReturnType<typeof getEventRecordFromContrail>>;
@@ -209,7 +210,7 @@ export async function load({ params, locals, url }) {
 			(description && richTextToPlainText(description)) || `Event: ${eventData.name}`,
 		ogImage: `${url.origin}${url.pathname}/og.png`,
 		eventData,
-		...(enabled && eventPage(fullEventRecord.value, did)
+		...(allowedPublicEvent(fullEventRecord) && eventPage(fullEventRecord.value, fullEventRecord.did)
 			? { pageRecord: fullEventRecord.value }
 			: {}),
 		description,

@@ -16,7 +16,13 @@ import { createRecord, putRecord, deleteRecord } from './repo.remote';
 beforeEach(() => {
 	vi.resetAllMocks();
 	mocks.getRequestEvent.mockReturnValue({
-		locals: { did: 'did:plc:alice', client: { post: mocks.post } }
+		locals: {
+			did: 'did:plc:alice',
+			client: {
+				post: mocks.post,
+				get: async () => ({ ok: false, data: { error: 'RecordNotFound' } })
+			}
+		}
 	});
 	mocks.post.mockResolvedValue({
 		ok: true,

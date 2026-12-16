@@ -4,10 +4,12 @@
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
 
 	import PagePicker from '#lib/event-pages/PagePicker.svelte';
-	import { enabled, eventPage, withPage } from '#lib/event-pages/page.js';
+	import { creatorAllowed } from '#lib/event-pages/creators.js';
+	import { eventPage, withPage } from '#lib/event-pages/page.js';
 
 	let { data } = $props();
 	let selection = $derived(eventPage(data.eventData, data.actorDid));
+	const canChoose = $derived(user.did === data.actorDid && creatorAllowed(data.actorDid));
 
 	let viewer = $derived({
 		isLoggedIn: user.isLoggedIn,
@@ -21,13 +23,11 @@
 </script>
 
 {#snippet customPage()}
-	{#if enabled && viewer.did === data.actorDid}
-		<PagePicker did={data.actorDid} bind:selection />
-	{/if}
+	<PagePicker did={data.actorDid} bind:selection />
 {/snippet}
 
 <EventEditor
-	{...enabled && { eventPage: customPage }}
+	{...canChoose && { eventPage: customPage }}
 	eventData={data.eventData}
 	actorDid={data.actorDid}
 	rkey={data.rkey}
