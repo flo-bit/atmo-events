@@ -3,7 +3,11 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
 
+	import PagePicker from '#lib/event-pages/PagePicker.svelte';
+	import { enabled, eventPage, withPage } from '#lib/event-pages/page.js';
+
 	let { data } = $props();
+	let selection = $derived(eventPage(data.eventData, data.actorDid));
 
 	let viewer = $derived({
 		isLoggedIn: user.isLoggedIn,
@@ -13,10 +17,17 @@
 		displayName: user.profile?.displayName,
 		avatar: user.profile?.avatar
 	});
-	let adapter = $derived(createInAppAdapter({ viewer }));
+	let adapter = $derived(withPage(createInAppAdapter({ viewer }), data.actorDid, () => selection));
 </script>
 
+{#snippet customPage()}
+	{#if enabled && viewer.did === data.actorDid}
+		<PagePicker did={data.actorDid} bind:selection />
+	{/if}
+{/snippet}
+
 <EventEditor
+	{...enabled && { eventPage: customPage }}
 	eventData={data.eventData}
 	actorDid={data.actorDid}
 	rkey={data.rkey}

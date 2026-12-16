@@ -1,6 +1,8 @@
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
+import { eventPage } from '../event-pages/page';
+import { EVENT_COLLECTION } from '../private-events/ids';
 import { allowedCollections } from './settings';
 import { getAuth } from './server/oauth';
 
@@ -14,6 +16,17 @@ async function assertWritePermission(collection: string, action: 'create' | 'upd
 }
 
 const collectionSchema = v.picklist(allowedCollections);
+
+function checkedRecord(
+	input: { collection: string; record: Record<string, unknown> },
+	did: string
+) {
+	if (input.collection !== EVENT_COLLECTION || input.record.atmoPage === undefined)
+		return input.record;
+	const page = eventPage(input.record, did);
+	if (!page) error(400, 'Choose a page from your own account.');
+	return { ...input.record, atmoPage: page };
+}
 
 // AT Protocol rkey: TID, 'self', or other valid record keys (alphanumeric, dash, underscore, dot)
 const rkeySchema = v.optional(v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,512}$/)));
@@ -34,7 +47,7 @@ export const putRecord = command(
 				collection: input.collection,
 				repo: locals.did,
 				rkey: input.rkey || 'self',
-				record: input.record
+				record: checkedRecord(input, locals.did)
 			}
 		});
 
@@ -59,7 +72,7 @@ export const createRecord = command(
 				collection: input.collection,
 				repo: locals.did,
 				...(input.rkey ? { rkey: input.rkey } : {}),
-				record: input.record
+				record: checkedRecord(input, locals.did)
 			}
 		});
 

@@ -30,6 +30,14 @@ Installs use the published `@atmo-dev/kit@0.47.0`, `@svelte-atproto/oauth@0.11.0
 
 The production Worker is configured for private reports to @moderation.atmo.foundation and public decisions from the group and @atmo.rsvp. Local development uses the local inbox with the supplied `.env.example` overrides. See [group reporting](docs/group-reporting.md) for rollout, rollback and isolated tests.
 
+### Experimental event pages
+
+Off by default. To test locally with a Kit build exporting `TILE_ATPROTO_VERSION = 1`, use the `kit:local` workflow above. Set `VITE_EVENT_TILES=1` and `VITE_EVENT_TILE_DOMAIN=load.restricted.localhost:<port>` at build time. The latter must be a dedicated restricted runtime, not the normal tile server. No database changes or backfill. Without a compatible player, a valid same-author pin and a supported runtime, the standard view stays available. Append `?native` to bypass playback.
+
+The event's optional `atmoPage` is `{uri,cid}` for an `ing.dasl.masl` **record**, not its manifest. Editing retains it even when disabled. Choose a published page or upload a built folder with `index.html` and optional `manifest.json` (name and RSVP scopes only). Publishing explicitly requests create-only tile and binary blob access. **All files are public and remain published after removing the reference.** Preview uses sample data. Private event references stay in the event Space; private playback is disabled because the restricted browser profile does not guarantee no network access.
+
+From `apps/web`, run `pnpm exec vitest run src/lib/event-pages/ src/lib/private-events/server/events.test.ts`. With the local Kit linked, the restricted runtime built and an invitation built, run `node scripts/test-event-page.mjs /path/to/runtime /path/to/invitations/dist/orchard` (Node 24, Playwright Chromium). This uses a disposable loopback runtime, synthetic records, intercepted PDS reads and in-memory writes, not live OAuth or a real repository.
+
 ## Contributing
 
 Open for contributions.
