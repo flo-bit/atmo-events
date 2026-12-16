@@ -71,6 +71,10 @@
 		}
 	});
 
+	// Local drafts for the signed-in account's own new event. No record key, since
+	// the page makes a new one each visit. Unset while signed out, so nothing is kept.
+	let draftKey = $derived(user.did ? `${user.did}:new` : undefined);
+
 	// Pulled out of sessionStorage on mount so the editor sees it on its first
 	// pass. EventEditor only reads `prefill` in its own onMount, so we gate
 	// rendering until after this runs.
@@ -109,17 +113,20 @@
 </script>
 
 {#if ready}
-	<EventEditor
-		eventData={null}
-		actorDid={data.actorDid}
-		rkey={data.rkey}
-		{adapter}
-		{viewer}
-		{prefill}
-		visibilityOptions={['public', 'unlisted', PRIVATE]}
-		{confirmVisibility}
-		bind:visibility
-	/>
+	{#key draftKey}
+		<EventEditor
+			{draftKey}
+			eventData={null}
+			actorDid={data.actorDid}
+			rkey={data.rkey}
+			{adapter}
+			{viewer}
+			{prefill}
+			visibilityOptions={['public', 'unlisted', PRIVATE]}
+			{confirmVisibility}
+			bind:visibility
+		/>
+	{/key}
 {/if}
 
 <Modal bind:open={asking} title="Make this event private?">

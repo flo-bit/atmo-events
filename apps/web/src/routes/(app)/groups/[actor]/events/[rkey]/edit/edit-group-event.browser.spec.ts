@@ -86,3 +86,17 @@ describe('a refused edit of a group event', () => {
 		await expect.element(save()).toBeEnabled();
 	});
 });
+
+describe('local drafts on an edit of a group event', () => {
+	it('keeps none: drafts are off here', async () => {
+		localStorage.clear();
+		render(EditGroupEventPage, { data: data() } as never);
+		const name = page.getByRole('textbox', { name: 'Event name', exact: true });
+		await expect.element(name).toBeVisible();
+		await name.fill('Not kept');
+		await new Promise((done) => setTimeout(done, 300));
+		expect(
+			Object.keys(localStorage).filter((key) => key.startsWith('atmo-kit:event-draft:'))
+		).toEqual([]);
+	});
+});

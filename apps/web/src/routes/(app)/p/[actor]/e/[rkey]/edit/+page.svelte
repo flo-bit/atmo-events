@@ -14,12 +14,22 @@
 		avatar: user.profile?.avatar
 	});
 	let adapter = $derived(createInAppAdapter({ viewer }));
+	// Local drafts for an existing event of the signed-in account's own, keyed by its
+	// URI. None for someone else's event or one the index doesn't have.
+	let draftKey = $derived(
+		user.did && data.eventData?.uri && data.actorDid === user.did
+			? `${user.did}:${data.eventData.uri}`
+			: undefined
+	);
 </script>
 
-<EventEditor
-	eventData={data.eventData}
-	actorDid={data.actorDid}
-	rkey={data.rkey}
-	{adapter}
-	{viewer}
-/>
+{#key draftKey}
+	<EventEditor
+		{draftKey}
+		eventData={data.eventData}
+		actorDid={data.actorDid}
+		rkey={data.rkey}
+		{adapter}
+		{viewer}
+	/>
+{/key}
