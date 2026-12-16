@@ -13,15 +13,18 @@ import {
 
 // Compatibility boundary for the upcoming Kit release. Older players ignore atproto props,
 // so they must never be mounted here, even on a host with the experiment enabled.
-export async function restrictedHost(did: string) {
-	const loadDomain = import.meta.env.VITE_EVENT_TILE_DOMAIN;
+export async function publicHost(did: string) {
+	if (!creatorAllowed(did)) return null;
+	// Never take a loader from the event or visitor. Dev and the disposable fixture
+	// use loopback only; production always uses the trusted standard DASL service.
+	const local = import.meta.env.DEV || import.meta.env.MODE === 'event-page-fixture';
+	const loadDomain = local ? import.meta.env.VITE_EVENT_TILE_DOMAIN : 'load.atmotiles.party';
 	if (
-		!creatorAllowed(did) ||
-		typeof loadDomain !== 'string' ||
-		!/^load\.[a-z0-9.-]+\.[a-z0-9-]+(?::\d+)?$/.test(loadDomain)
+		local &&
+		(typeof loadDomain !== 'string' || !/^load\.plus\.localhost:\d{1,5}$/.test(loadDomain))
 	)
 		return null;
-	const options = { loadDomain, network: 'restricted' as const };
+	const options = { loadDomain, network: 'standard' as const };
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
 	return { host: tiles.createTileHost(options), Player: tiles.TilePlayer };
@@ -42,6 +45,14 @@ export function bridge(
 	save: (status: Answer | null, signal: AbortSignal) => Promise<PageRef | void>
 ) {
 	const { event, value, counts, rsvp, rsvpRkey, account, space } = context;
+	// Never downgrade a Space record to standard, even if its Space parameter is missing.
+	const network =
+		space === undefined && event.uri.startsWith('at://')
+			? ('standard' as const)
+			: ('none' as const);
+	if (network === 'none' && (!space || !event.uri.startsWith(`${space}/`))) {
+		return { network, access: 'context' as const, params: {} };
+	}
 	const target: Target = { ...event, rkey: rsvpRkey, ...(space && { space }) };
 	const params = {
 		record: event.uri,
@@ -52,7 +63,6 @@ export function bridge(
 		rsvpRkey,
 		...(counts && { counts })
 	};
-	const network = space ? ('none' as const) : ('restricted' as const);
 	if (!account || !acceptsAnswers(value)) return { network, access: 'context' as const, params };
 	const validate = (request: TileWrite) => answerFor(target, request, !!rsvp);
 	return {

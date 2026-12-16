@@ -60,11 +60,12 @@ const client = {
 };
 
 try {
-	const { port, pin } = await servers(cleanup);
-	const loadDomain = `load.restricted.localhost:${port}`;
+	const { port, pin } = await servers(cleanup, false);
+	const loadDomain = `load.plus.localhost:${port}`;
 	const root = process.cwd();
 	const base = {
 		root,
+		mode: 'event-page-fixture',
 		configFile: false,
 		envDir: false,
 		publicDir: false,
@@ -178,6 +179,7 @@ try {
 	const changedValue = { ...tile.value, createdAt: '2021-01-01T00:00:00.000Z' };
 	const replacement = { uri, value: changedValue, cid: await hash(changedValue) };
 	let changed = false;
+	let probedRestrictedProfile = false;
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
 		const headers = { 'access-control-allow-origin': '*' };
@@ -190,7 +192,12 @@ try {
 				body: asset.code ?? asset.source
 			});
 		}
-		if (url.hostname.endsWith('.restricted.localhost')) return route.continue();
+		if (url.pathname === '/.well-known/web-tiles/restricted.json') {
+			probedRestrictedProfile = true;
+			return route.abort();
+		}
+		if (url.hostname.endsWith('.plus.localhost') && url.port === String(port))
+			return route.continue();
 		if (url.href === `https://plc.directory/${host}`)
 			return route.fulfill({
 				headers,
@@ -258,8 +265,9 @@ try {
 	changed = true;
 	await page.reload();
 	await page.getByText('Standard event').waitFor({ timeout: 10000 });
+	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: upload, pinned playback, decline, create, update, cancel, standard view and stale pin fallback.'
+		'Passed: standard DASL, upload, pinned playback, decline, create, update, cancel, standard view and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();

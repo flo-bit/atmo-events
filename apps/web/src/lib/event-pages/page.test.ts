@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Client } from '@atcute/client';
 import type { EditorAdapter } from '@atmo-dev/kit/events-data';
 import {
@@ -10,7 +10,13 @@ import {
 } from '../private-events/ids';
 import { answerFor, eventPage, pinned, withPage, type TileWrite } from './page';
 import { authorizePage, writeAnswer, type Change } from './answer.server';
-import { bridge, restrictedHost } from './player';
+import { bridge, publicHost } from './player';
+
+vi.mock('@atmo-dev/kit/tiles', () => ({
+	TILE_ATPROTO_VERSION: 1,
+	TilePlayer: {},
+	createTileHost: (options: unknown) => options
+}));
 
 const did = 'did:plc:hosthosthosthosthosthost';
 const account = 'did:plc:guestguestguestguestgues';
@@ -29,6 +35,29 @@ const put: TileWrite = { op: 'putRecord', collection: RSVP_COLLECTION, rkey: tar
 const del: TileWrite = { op: 'deleteRecord', collection: RSVP_COLLECTION, rkey: target.rkey };
 const change: Change = { ...target, page, account, existing: true, status: 'going' };
 
+describe('public runtime', () => {
+	afterEach(() => vi.unstubAllEnvs());
+	it('pins the trusted standard service in production, not a configured dev loader', async () => {
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', did);
+		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.plus.localhost:12345');
+		vi.stubEnv('MODE', 'production');
+		vi.stubEnv('DEV', false);
+		expect((await publicHost(did))?.host).toEqual({
+			loadDomain: 'load.atmotiles.party',
+			network: 'standard'
+		});
+		expect(await publicHost(account)).toBeNull();
+		vi.stubEnv('DEV', true);
+		expect((await publicHost(did))?.host).toEqual({
+			loadDomain: 'load.plus.localhost:12345',
+			network: 'standard'
+		});
+		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.untrusted.example');
+		expect(await publicHost(did)).toBeNull();
+	});
+});
+
 describe('calendar event extension', () => {
 	it('refuses invalid pins, other accounts and non-tile records', async () => {
 		expect(eventPage(value, did)).toEqual(page);
@@ -41,7 +70,7 @@ describe('calendar event extension', () => {
 			event
 		])
 			expect(pinned(wrong, did)).toBeNull();
-		expect(await restrictedHost(account)).toBeNull();
+		expect(await publicHost(account)).toBeNull();
 	});
 	it('retains the strong reference through edits with controls off, replaces and removes it', async () => {
 		const putRecord = vi.fn(async () => ({ uri: event.uri }));
@@ -94,7 +123,7 @@ describe('per-event write policy', () => {
 		const input = { event, value, rsvp: null, rsvpRkey: target.rkey };
 		const guest = bridge(input, vi.fn());
 		expect(guest).toEqual({
-			network: 'restricted',
+			network: 'standard',
 			access: 'context',
 			params: { record: event.uri, cid: event.cid, value, rsvp: null, rsvpRkey: target.rkey }
 		});
@@ -122,6 +151,15 @@ describe('per-event write policy', () => {
 			save
 		);
 		expect(host.network).toBe('none');
+		for (const incomplete of [
+			{ event: subject },
+			{ event, space: '' },
+			{ event: subject, space: space + '2' }
+		]) {
+			expect(
+				bridge({ ...incomplete, account, value, rsvp: null, rsvpRkey: 'dinner' }, save)
+			).toEqual({ network: 'none', access: 'context', params: {} });
+		}
 		const request = { ...put, space, rkey: 'dinner', record: { ...record, subject } };
 		expect(host.write!.describe(request)).toContain('Going');
 		expect(host.write!.describe({ ...request, space: undefined })).toBeNull();

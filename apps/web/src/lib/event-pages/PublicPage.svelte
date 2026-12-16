@@ -4,7 +4,7 @@
 	import { Button } from '@atmo-dev/kit';
 	import { RSVP_COLLECTION } from '../private-events/ids';
 	import { notifyContrailOfUpdate } from '../contrail';
-	import { bridge, restrictedHost } from './player';
+	import { bridge, publicHost } from './player';
 	import { pinned, type PageRef, type AnswerState, type Counts } from './page';
 
 	let {
@@ -30,7 +30,7 @@
 		onfailure?: () => void;
 		onanswer?: (answer: AnswerState, counts?: Counts) => void;
 	} = $props();
-	let runtime = $state.raw<Awaited<ReturnType<typeof restrictedHost>>>(null);
+	let runtime = $state.raw<Awaited<ReturnType<typeof publicHost>>>(null);
 	const pointer = $derived(pinned(selection, did));
 	let rsvp = $derived(initial);
 	let counts = $derived(totals);
@@ -93,7 +93,7 @@
 		if (!pointer || !event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`))
 			failed();
 		else
-			void restrictedHost(did)
+			void publicHost(did)
 				.catch(() => null)
 				.then((result) => {
 					if (closed) return;
