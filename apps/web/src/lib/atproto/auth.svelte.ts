@@ -123,13 +123,21 @@ export interface LoginNotice {
 
 const SIGN_IN_FAILED: LoginNotice = { text: 'Could not sign in. Try again.', alert: true };
 
-/** Call once on arriving at a page. A sign-in that came back rejected for its scopes is started
- *  again with less (`nextRetry`). Resolves to a line to show: that a sign-in
+/** Call once on arriving at a page. Except on custom invitations, a sign-in rejected for its
+ *  scopes is started again with less (`nextRetry`). Resolves to a line to show: that a sign-in
  *  failed, or what someone now signed in could not be asked for. Else null. */
-export async function resumeLogin(url: URL, signedIn: boolean): Promise<LoginNotice | null> {
-	const next = arrival(url, signedIn, takeAttempt());
+export async function resumeLogin(
+	url: URL,
+	signedIn: boolean,
+	{ invitation = false }: { invitation?: boolean } = {}
+): Promise<LoginNotice | null> {
+	const attempt = takeAttempt();
+	// Custom invitations show feedback only for the sign-in this tab started here.
+	// Returning to one never launches another authorization without a fresh gesture.
+	if (invitation && attempt?.returnTo !== withoutAuthError(url)) return null;
+	const next = arrival(url, signedIn, attempt);
 	if (next.kind === 'reduced') return { text: next.notice, alert: false };
-	if (next.kind === 'failed') return SIGN_IN_FAILED;
+	if (next.kind === 'failed' || (invitation && next.kind === 'retry')) return SIGN_IN_FAILED;
 	if (next.kind !== 'retry') return null;
 	// As `start` does: a retry its server rejects at once for its scopes goes on to the next.
 	let current = next.attempt;

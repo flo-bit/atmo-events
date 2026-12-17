@@ -26,8 +26,47 @@ const event = {
 afterEach(() => {
 	vi.clearAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 });
 describe('event visibility fails closed', () => {
+	it('admits a signed-out viewer by resolved event DID, never by handle or embedded identity', async () => {
+		const host = 'did:plc:257wekqxg4hyapkq6k47igmp';
+		const other = event.params.actor;
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', host);
+		for (const [did, author, expected] of [
+			[host, host, true],
+			[other, other, false],
+			[other, host, false],
+			[host, other, false]
+		] as const) {
+			const uri = `at://${did}/community.lexicon.calendar.event/event`;
+			const value = {
+				did: host,
+				repo: host,
+				handle: 'flo-bit.dev',
+				uri: `at://${host}/community.lexicon.calendar.event/event`,
+				name: 'Picnic',
+				startsAt: '2030-07-12T18:00:00Z',
+				atmoPage: {
+					uri: `at://${author}/ing.dasl.masl/page`,
+					cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+				}
+			};
+			mocks.getRecord.mockResolvedValueOnce({ uri, did, rkey: 'event', value });
+			vi.mocked(flattenEventRecord).mockReturnValueOnce({
+				...value,
+				cid: value.atmoPage.cid,
+				uri,
+				did,
+				rkey: 'event'
+			} as never);
+			const result = await load({ ...event, params: { actor: 'flo-bit.dev', rkey: 'event' } });
+			expect(result.pageRecord).toEqual(expected ? value : undefined);
+			expect(result.eventViewport).toBe(expected);
+			expect(result.pageTitle).toBe('Picnic');
+		}
+	});
 	it('uses the resolved record URI, not the route handle or viewer, for AT metadata', async () => {
 		const uri = 'at://did:plc:aaaaaaaaaaaaaaaaaaaaaaaa/community.lexicon.calendar.event/event';
 		mocks.getRecord.mockResolvedValueOnce({ uri });

@@ -29,6 +29,7 @@ const { mocks } = vi.hoisted(() => ({
 	}
 }));
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
+vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: vi.fn(), uploadPage: vi.fn() }));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	savePrivateEvent: mocks.savePrivateEvent,
 	cancelPrivateEvent: vi.fn()

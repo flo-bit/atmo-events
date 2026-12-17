@@ -17,6 +17,7 @@ const { mocks } = vi.hoisted(() => ({
 	}
 }));
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
+vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: vi.fn(), uploadPage: vi.fn() }));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: mocks.putRecord,
 	createRecord: vi.fn(),
@@ -102,8 +103,12 @@ describe('drafts of an edit to your own event', () => {
 		expect(restored().query()).toBeNull();
 	});
 
-	it('saves the change, then removes the draft', async () => {
-		await render(EditPage, { data: editView() } as never);
+	it('saves the change, keeps the pinned page and removes the draft', async () => {
+		const atmoPage = {
+			uri: `at://${ALICE}/ing.dasl.masl/page`,
+			cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+		};
+		await render(EditPage, { data: editView(ALICE, '3kdinner', { atmoPage }) } as never);
 		await rename('Dinner with a band');
 		await expect.poll(() => storedDraft(keyFor(ALICE))).not.toBeNull();
 		await save().click();
@@ -112,7 +117,7 @@ describe('drafts of an edit to your own event', () => {
 			.toHaveBeenCalledWith(
 				expect.objectContaining({
 					rkey: '3kdinner',
-					record: expect.objectContaining({ name: 'Dinner with a band' })
+					record: expect.objectContaining({ name: 'Dinner with a band', atmoPage })
 				})
 			);
 		await expect.poll(storedDraftKeys).toEqual([]);

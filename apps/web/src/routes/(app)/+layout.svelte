@@ -13,6 +13,7 @@
 		LogIn,
 		Settings,
 		Wrench,
+		X,
 		Menu,
 		Users
 	} from '@sketchyicons/svelte';
@@ -20,12 +21,24 @@
 	import { afterNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ModeWatcher } from 'mode-watcher';
-	import { onMount } from 'svelte';
+	import { onMount, setContext } from 'svelte';
 	import LoginModal from '#lib/components/LoginModal.svelte';
 	import AppFooter from '#lib/components/AppFooter.svelte';
 
 	let { children } = $props();
 	let navigationOpen = $state(false);
+	// Keep the route mounted on failure so a confirmed RSVP survives native fallback.
+	let viewport = $derived(
+		!!page.data.eventViewport && !page.error && !page.url.searchParams.has('native')
+	);
+	setContext('event-shell', {
+		get viewport() {
+			return viewport;
+		},
+		fallback() {
+			viewport = false;
+		}
+	});
 	// One line about signing in or out, until the next page.
 	let notice = $state<{ text: string; alert: boolean } | null>(null);
 
@@ -34,7 +47,7 @@
 
 		// Not on arrival: that is when a sign-in's line appears.
 		if (type !== 'enter') notice = null;
-		return (navigationOpen = false);
+		navigationOpen = false;
 	});
 
 	// Signing out can fail (offline, session storage unreachable): they are then still signed in.
@@ -47,11 +60,18 @@
 		}
 	}
 
-	// A sign-in their server rejected for its permissions is tried once more without the optional
-	// ones. Say so when a sign-in failed, and once they are in, what could not be asked for.
+	// Show failed or reduced sign-ins on the host, never in the invitation frame.
 	onMount(async () => {
-		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn);
+		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn, {
+			invitation: viewport
+		});
 		if (arrived) notice = arrived;
+	});
+
+	$effect(() => {
+		if (!viewport || !notice) return;
+		const timer = setTimeout(() => (notice = null), 12000);
+		return () => clearTimeout(timer);
 	});
 
 	let path = $derived(page.url.pathname);
@@ -66,154 +86,164 @@
 </script>
 
 <ModeWatcher />
-<a
-	href="#app-main"
-	class="rounded-ui bg-base-50 dark:bg-base-925 text-accent-700 dark:text-accent-300 sr-only fixed top-3 left-4 z-50 p-3 focus:not-sr-only sm:left-20"
-	>Skip to content</a
->
-<IconRail
-	id="event-navigation"
-	label="Event navigation"
-	mobile="drawer"
-	bind:open={navigationOpen}
-	items={[
-		{ label: 'Home', icon: House, href: '/', active: path === '/' },
-		{
-			label: 'Events',
-			icon: Compass,
-			href: '/events',
-			active: path.startsWith('/events') || /\/p\/[^/]+\/e\//.test(path)
-		},
-
-		{
-			label: 'Topics',
-			icon: Hash,
-			href: '/topics',
-			active: path.startsWith('/topics')
-		},
-
-		{
-			label: 'Nearby',
-			icon: MapPin,
-			href: '/cities',
-			active: path.startsWith('/cities')
-		},
-
-		...(page.data.groupsEnabled
-			? [{ label: 'Groups', icon: Users, href: '/groups', active: path.startsWith('/groups') }]
-			: []),
-
-		{
-			label: 'Search events',
-			icon: Search,
-			href: '/search',
-			active: path === '/search'
-		},
-
-		{
-			label: 'Tools',
-			icon: Wrench,
-			href: '/tools',
-			active: path.startsWith('/tools')
-		},
-
-		{
-			label: 'Create event',
-			icon: Plus,
-			// Signed out, it asks to sign in first and comes back to this page, as before.
-			...(user.isLoggedIn
-				? { href: resolve('/(app)/create') }
-				: { onclick: () => atProtoLoginModalState.show() }),
-			active: path === '/create',
-			primary: true
-		}
-	]}
->
-	{#snippet footer({ expanded, close })}
-		<div class={expanded ? 'grid gap-1' : 'flex flex-col items-center gap-3'}>
-			{#if user.isLoggedIn}
-				<Button
-					href={resolve('/(app)/settings')}
-					variant="ghost"
-					title="Settings"
-					aria-current={path === '/settings' ? 'page' : undefined}
-					onclick={close}
-					class={expanded ? 'min-h-11 w-full justify-start gap-3 px-3 text-sm' : 'size-11 p-0'}
-				>
-					<Icon img={Settings} size={22} />
-					<span class={expanded ? '' : 'sr-only'}>Settings</span>
-				</Button>
-				<AccountMenu
-					name={user.profile?.displayName || user.profile?.handle || user.did || 'Account'}
-					handle={user.profile?.handle}
-					avatar={user.profile?.avatar}
-					profileHref={resolve('/(app)/p/[actor]', {
-						actor: user.profile?.handle || user.did || ''
-					})}
-					{expanded}
-					onprofile={close}
-					onsignout={() => {
-						close();
-						void signOut();
-					}}
-				/>
-			{:else}
-				<Button
-					variant="ghost"
-					title="Log in"
-					onclick={() => {
-						close();
-						atProtoLoginModalState.show();
-					}}
-					class={expanded ? 'min-h-11 w-full justify-start gap-3 px-3 text-sm' : 'size-11 p-0'}
-				>
-					<Icon img={LogIn} size={22} />
-					<span class={expanded ? '' : 'sr-only'}>Log in</span>
-				</Button>
-			{/if}
-		</div>
-	{/snippet}
-</IconRail>
-
-<div class="flex min-h-dvh flex-col sm:ml-18">
-	<header
-		class={hideBrand
-			? 'mx-auto flex w-full max-w-3xl items-center px-6 pt-3 sm:hidden'
-			: 'mx-auto flex w-full max-w-3xl items-center justify-between px-6 pt-7 pb-1'}
+{#if !viewport}
+	<a
+		href="#app-main"
+		class="rounded-ui bg-base-50 dark:bg-base-925 text-accent-700 dark:text-accent-300 sr-only fixed top-3 left-4 z-50 p-3 focus:not-sr-only sm:left-20"
+		>Skip to content</a
 	>
-		<div class="flex items-center gap-3">
-			<IconButton
-				label="Open navigation"
-				aria-expanded={navigationOpen}
-				aria-controls="event-navigation"
-				onclick={() => (navigationOpen = true)}
-				class="sm:hidden"><Icon img={Menu} size={24} /></IconButton
-			>
-			{#if !hideBrand}
-				<a
-					href={resolve('/(app)')}
-					aria-label="atmo.rsvp home"
-					class="text-base-950 dark:text-base-50 focus-visible:outline-accent-700 dark:focus-visible:outline-accent-300 inline-flex items-center gap-2 outline-offset-4 focus-visible:outline-2"
-				>
-					<Icon img={CalendarDays} size={26} />
-					<span class="text-2xl leading-none font-semibold tracking-tight"
-						>atmo<span class="text-base-600 dark:text-base-400">.rsvp</span></span
+	<IconRail
+		id="event-navigation"
+		label="Event navigation"
+		mobile="drawer"
+		bind:open={navigationOpen}
+		items={[
+			{ label: 'Home', icon: House, href: '/', active: path === '/' },
+			{
+				label: 'Events',
+				icon: Compass,
+				href: '/events',
+				active: path.startsWith('/events') || /\/p\/[^/]+\/e\//.test(path)
+			},
+
+			{
+				label: 'Topics',
+				icon: Hash,
+				href: '/topics',
+				active: path.startsWith('/topics')
+			},
+
+			{
+				label: 'Nearby',
+				icon: MapPin,
+				href: '/cities',
+				active: path.startsWith('/cities')
+			},
+
+			...(page.data.groupsEnabled
+				? [{ label: 'Groups', icon: Users, href: '/groups', active: path.startsWith('/groups') }]
+				: []),
+
+			{
+				label: 'Search events',
+				icon: Search,
+				href: '/search',
+				active: path === '/search'
+			},
+
+			{
+				label: 'Tools',
+				icon: Wrench,
+				href: '/tools',
+				active: path.startsWith('/tools')
+			},
+
+			{
+				label: 'Create event',
+				icon: Plus,
+				// Signed out, it asks to sign in first and comes back to this page, as before.
+				...(user.isLoggedIn
+					? { href: resolve('/(app)/create') }
+					: { onclick: () => atProtoLoginModalState.show() }),
+				active: path === '/create',
+				primary: true
+			}
+		]}
+	>
+		{#snippet footer({ expanded, close })}
+			<div class={expanded ? 'grid gap-1' : 'flex flex-col items-center gap-3'}>
+				{#if user.isLoggedIn}
+					<Button
+						href={resolve('/(app)/settings')}
+						variant="ghost"
+						title="Settings"
+						aria-current={path === '/settings' ? 'page' : undefined}
+						onclick={close}
+						class={expanded ? 'min-h-11 w-full justify-start gap-3 px-3 text-sm' : 'size-11 p-0'}
 					>
-				</a>
-			{/if}
-		</div>
-	</header>
+						<Icon img={Settings} size={22} />
+						<span class={expanded ? '' : 'sr-only'}>Settings</span>
+					</Button>
+					<AccountMenu
+						name={user.profile?.displayName || user.profile?.handle || user.did || 'Account'}
+						handle={user.profile?.handle}
+						avatar={user.profile?.avatar}
+						profileHref={resolve('/(app)/p/[actor]', {
+							actor: user.profile?.handle || user.did || ''
+						})}
+						{expanded}
+						onprofile={close}
+						onsignout={() => {
+							close();
+							void signOut();
+						}}
+					/>
+				{:else}
+					<Button
+						variant="ghost"
+						title="Log in"
+						onclick={() => {
+							close();
+							atProtoLoginModalState.show();
+						}}
+						class={expanded ? 'min-h-11 w-full justify-start gap-3 px-3 text-sm' : 'size-11 p-0'}
+					>
+						<Icon img={LogIn} size={22} />
+						<span class={expanded ? '' : 'sr-only'}>Log in</span>
+					</Button>
+				{/if}
+			</div>
+		{/snippet}
+	</IconRail>
+{/if}
+
+<div class={viewport ? 'event-viewport' : 'flex min-h-dvh flex-col sm:ml-18'}>
+	{#if !viewport}
+		<header
+			class={hideBrand
+				? 'mx-auto flex w-full max-w-3xl items-center px-6 pt-3 sm:hidden'
+				: 'mx-auto flex w-full max-w-3xl items-center justify-between px-6 pt-7 pb-1'}
+		>
+			<div class="flex items-center gap-3">
+				<IconButton
+					label="Open navigation"
+					aria-expanded={navigationOpen}
+					aria-controls="event-navigation"
+					onclick={() => (navigationOpen = true)}
+					class="sm:hidden"><Icon img={Menu} size={24} /></IconButton
+				>
+				{#if !hideBrand}
+					<a
+						href={resolve('/(app)')}
+						aria-label="atmo.rsvp home"
+						class="text-base-950 dark:text-base-50 focus-visible:outline-accent-700 dark:focus-visible:outline-accent-300 inline-flex items-center gap-2 outline-offset-4 focus-visible:outline-2"
+					>
+						<Icon img={CalendarDays} size={26} />
+						<span class="text-2xl leading-none font-semibold tracking-tight"
+							>atmo<span class="text-base-600 dark:text-base-400">.rsvp</span></span
+						>
+					</a>
+				{/if}
+			</div>
+		</header>
+	{/if}
 	<main id="app-main" tabindex="-1" class="flex-1 outline-none">{@render children()}</main>
-	<AppFooter subject={page.data.reportSubject} />
+	{#if !viewport}<AppFooter subject={page.data.reportSubject} />{/if}
 </div>
-<LoginModal />
+{#if !viewport}
+	<LoginModal />
+{/if}
 {#if notice}
-	<p
-		role={notice.alert ? 'alert' : 'status'}
-		class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
+	<div
+		class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
 	>
-		{notice.text}
-	</p>
+		<p role={notice.alert ? 'alert' : 'status'}>{notice.text}</p>
+		{#if viewport}
+			<IconButton label="Dismiss" onclick={() => (notice = null)}>
+				<Icon img={X} size={18} />
+			</IconButton>
+		{/if}
+	</div>
 {/if}
 
 <!-- The only owner of description/social tags; routes return pageDescription, ogImage and ogTitle. -->
@@ -228,3 +258,16 @@
 		<meta name="twitter:image" content={ogImage} />
 	{/if}
 </svelte:head>
+
+<style>
+	:global(html):has(.event-viewport),
+	:global(body):has(.event-viewport) {
+		overflow: clip;
+		overscroll-behavior: none;
+	}
+	.event-viewport {
+		position: fixed;
+		inset: 0;
+		height: 100dvh;
+	}
+</style>

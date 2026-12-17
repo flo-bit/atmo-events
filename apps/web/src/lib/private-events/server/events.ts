@@ -9,6 +9,9 @@ import {
 	type AttendeeInfo,
 	type FlatEventRecord
 } from '#lib/contrail.js';
+import { creatorAllowed } from '#lib/event-pages/creators.js';
+import { eventPage } from '#lib/event-pages/page.js';
+import { authorizePage, type Change } from '#lib/event-pages/answer.server.js';
 import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
 import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
@@ -99,9 +102,9 @@ async function write(
 	nsid: string,
 	body: Record<string, unknown>,
 	failed: string
-): Promise<void> {
+) {
 	try {
-		await xrpc(caller.handle, nsid, { body });
+		return await xrpc(caller.handle, nsid, { body });
 	} catch (e) {
 		console.error(`[private-events] ${failed}: ${errorKind(e)}`);
 		throw new PrivateEventRefused('refused');
@@ -193,6 +196,10 @@ export async function savePrivateEvent(
 ): Promise<{ uri: string; cid: string }> {
 	requireHost(caller);
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
+	// No private authoring while private playback is unavailable. An unrelated edit
+	// preserves existing metadata from the Space itself, never from the browser.
+	const echoed = record.atmoPage !== undefined;
+	delete record.atmoPage;
 	// A PDS doesn't validate a space record at all.
 	if (!v.safeParse(eventSchema, record).ok || !arePictures(record.media)) {
 		throw new PrivateEventRefused('not-an-event');
@@ -200,7 +207,11 @@ export async function savePrivateEvent(
 	const address = singleEvent(caller.did, input.rkey);
 	const reader = credentialSpaceReader(caller);
 	try {
-		const space = await ensurePrivateSpace(caller, address.spaceKey);
+		// Kit carries extension fields through edits. An echo can only refer to an
+		// existing event: never create a new Space for a proposed page.
+		const space = echoed
+			? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
+			: await ensurePrivateSpace(caller, address.spaceKey);
 		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
 		// must be what is stored now.
 		const stored = await reader.get({
@@ -209,7 +220,14 @@ export async function savePrivateEvent(
 			collection: EVENT_COLLECTION,
 			rkey: address.rkey
 		});
+		if (echoed) {
+			const previous = eventPage(stored?.value, caller.did);
+			const submitted = eventPage(input.record, caller.did);
+			if (!previous || previous.uri !== submitted?.uri || previous.cid !== submitted.cid)
+				throw new PrivateEventRefused('not-an-event');
+		}
 		keepUnshown(record, stored?.value);
+		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -537,7 +555,11 @@ export async function readPrivateEventForEdit(
 	rkey: string
 ): Promise<FlatEventRecord | null> {
 	requireHost(caller);
-	return readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
+	const event = await readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
+	// The editor cannot change a private page. Keep even legacy or unsupported
+	// metadata out of its draft and restore it from the Space at save time.
+	if (event) Reflect.deleteProperty(event, 'atmoPage');
+	return event;
 }
 
 function requireAccess(caller: CallerSession, host: string): void {
@@ -599,15 +621,58 @@ export async function putPrivateRsvp(
 		if (projectionOn()) syncInBackground(caller, eventSpace(address), address.host);
 		throw new PrivateEventRefused('changed');
 	}
+	await saveAnswer(caller, address, input.status, event.cid);
+}
+
+async function saveAnswer(
+	caller: CallerSession,
+	address: EventAddress,
+	status: RsvpStatus,
+	cid: string
+) {
 	const record = {
 		$type: RSVP_COLLECTION,
-		status: `${RSVP_COLLECTION}#${input.status}`,
-		subject: { uri: eventUri(address), cid: event.cid },
+		status: `${RSVP_COLLECTION}#${status}`,
+		subject: { uri: eventUri(address), cid },
 		createdAt: new Date().toISOString()
 	};
 	const body = { ...ownRsvp(caller, address), record };
-	await write(caller, 'com.atproto.space.putRecord', body, 'answer not saved');
+	const saved = await write(caller, 'com.atproto.space.putRecord', body, 'answer not saved');
 	await afterWrite('an answer', () => syncOwnWrite(caller, eventSpace(address)));
+	return saved;
+}
+
+/** Server policy for isolated pages. No remote entry point while isolation is unavailable.
+ * Check membership live, even for cancellation. Space writes have no swapRecord option. */
+export async function answerPrivatePage(caller: CallerSession, host: string, change: Change) {
+	const address = singleEvent(host, change.rkey);
+	requireAccess(caller, host);
+	if (
+		!creatorAllowed(host) ||
+		change.account !== caller.did ||
+		change.uri !== eventUri(address) ||
+		change.space !== eventSpace(address)
+	) {
+		throw new PrivateEventRefused('refused');
+	}
+	const reader = credentialSpaceReader(caller);
+	const event = await readEvent(reader, address);
+	authorizePage(change, host, event && { uri: event.uri, cid: event.cid, value: event });
+	const slot = ownRsvp(caller, address);
+	const current = await reader.get(slot);
+	if (
+		!!current !== change.existing ||
+		(current && (current.value.$type !== RSVP_COLLECTION || !rsvpStatus(address, current.value)))
+	) {
+		throw new PrivateEventRefused('changed');
+	}
+	if (change.status === null) {
+		if (!current) throw new PrivateEventRefused('changed');
+		return deletePrivateRsvp(caller, address);
+	}
+	const saved = await saveAnswer(caller, address, change.status, change.cid);
+	if (typeof saved.cid !== 'string') throw new PrivateEventRefused('unchecked');
+	return { uri: `${slot.space}/${caller.did}/${RSVP_COLLECTION}/${slot.rkey}`, cid: saved.cid };
 }
 
 export async function deletePrivateRsvp(

@@ -15,6 +15,7 @@ vi.mock('#lib/contrail.js', () => ({ getProfileBlobUrl: vi.fn() }));
 vi.mock('#lib/moderation/reports.remote', () => ({ submitReport: vi.fn() }));
 
 import ProfilePage from './+page.svelte';
+import HostedEventCard from '#lib/components/HostedEventCard.svelte';
 import AppFooter from '#lib/components/AppFooter.svelte';
 
 const personalEvent = (rkey: string, name: string): FlatEventRecord => ({
@@ -84,12 +85,33 @@ function markup(
 }
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	user.isLoggedIn = true;
 	user.did = 'did:plc:host';
 	user.preferredSocialClient = null;
 });
 
 describe('profile actions', () => {
+	it('links only the owner of a custom event directly to its editor', () => {
+		const did = 'did:plc:257wekqxg4hyapkq6k47igmp';
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', did);
+		const event = {
+			...personalEvent('picnic', 'Picnic'),
+			did,
+			uri: `at://${did}/community.lexicon.calendar.event/picnic`,
+			atmoPage: {
+				uri: `at://${did}/ing.dasl.masl/page`,
+				cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+			}
+		};
+		const card = () => render(HostedEventCard, { props: { event } }).body;
+		expect(card()).not.toContain('/edit');
+		user.did = did;
+		expect(card()).toContain(`/p/${did}/e/picnic/edit`);
+		vi.stubEnv('VITE_EVENT_TILES', '0');
+		expect(card()).not.toContain('/edit');
+	});
 	it('shows your combined events and discovery actions on your own profile', () => {
 		const html = markup();
 		expect(html).toContain('Your events');

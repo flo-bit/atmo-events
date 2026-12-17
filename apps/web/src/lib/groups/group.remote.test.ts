@@ -66,6 +66,19 @@ beforeEach(() => {
 });
 
 describe('group writes', () => {
+	it('does not accept custom pages through delegated writes', async () => {
+		for (const placement of ['everyone', 'members'] as const) {
+			await expect(
+				putGroupEvent({
+					groupDid: GROUP,
+					rkey: 'r',
+					placement,
+					record: { atmoPage: { uri: 'page', cid: 'pin' } }
+				})
+			).rejects.toMatchObject({ status: 403 });
+		}
+		expect(mocks.handle).not.toHaveBeenCalled();
+	});
 	it("go out only on the caller's own linked session", async () => {
 		mocks.requireGroupWriter.mockImplementation(() => error(404, 'Group not found'));
 		await expect(putGroupEvent({ groupDid: GROUP, rkey: 'r', record: {} })).rejects.toMatchObject({

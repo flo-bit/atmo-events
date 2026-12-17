@@ -1,0 +1,496 @@
+// Loopback-only integration with the runtime's disposable TLS harness. No OAuth or live PDS.
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { build, createServer } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
+import { encode } from '@atcute/cbor';
+
+const [runtime, example] = process.argv.slice(2);
+assert(runtime && example, 'Pass the runtime root and a built invitation folder.');
+const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
+const cleanup = new AsyncDisposableStack();
+const host = 'did:plc:hosthosthosthosthosthost';
+const account = 'did:plc:guestguestguestguestgues';
+const uri = `at://${host}/ing.dasl.masl/page`;
+const eventUri = `at://${host}/community.lexicon.calendar.event/3lzzzzzzzzzzz`;
+const blobs = new Map();
+const hash = async (value) => toString(await create(CODEC_DCBOR, encode(value)));
+let stored, tile;
+const writes = [];
+const client = {
+	async get(method, { params }) {
+		assert.equal(method, 'com.atproto.repo.getRecord');
+		assert.equal(stored.uri, `at://${params.repo}/${params.collection}/${params.rkey}`);
+		return { ok: true, data: stored };
+	},
+	async post(method, { input }) {
+		if (method === 'com.atproto.repo.uploadBlob') {
+			const cid = toString(await create(CODEC_RAW, input));
+			blobs.set(cid, input);
+			return {
+				ok: true,
+				data: {
+					blob: { ref: { $link: cid }, mimeType: 'application/octet-stream', size: input.length }
+				}
+			};
+		}
+		if (method === 'com.atproto.repo.createRecord') {
+			tile = { uri, cid: await hash(input.record), value: input.record };
+			return { ok: true, data: tile };
+		}
+		assert.equal(input.repo, account);
+		assert.equal(input.collection, 'community.lexicon.calendar.rsvp');
+		assert.equal(input.swapRecord, stored?.cid ?? null);
+		writes.push(method);
+		if (method === 'com.atproto.repo.deleteRecord') stored = null;
+		else {
+			assert.equal(method, 'com.atproto.repo.putRecord');
+			assert.equal(input.record.subject.uri, eventUri);
+			stored = {
+				uri: `at://${account}/${input.collection}/${input.rkey}`,
+				cid: await hash(input.record),
+				value: input.record
+			};
+		}
+		return { ok: true, data: stored };
+	}
+};
+
+try {
+	const { port, pin } = await servers(cleanup, false);
+	const loadDomain = `load.plus.localhost:${port}`;
+	const root = process.cwd();
+	const base = {
+		root,
+		mode: 'event-page-fixture',
+		configFile: false,
+		envDir: false,
+		publicDir: false,
+		cacheDir: '.svelte-kit/test-event-page',
+		define: {
+			'import.meta.env.VITE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
+			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
+		}
+	};
+	const server = await createServer({
+		...base,
+		appType: 'custom',
+		server: { host: '127.0.0.1', port: 0, hmr: false }
+	});
+	cleanup.defer(() => server.close());
+	await server.listen();
+	const origin = server.resolvedUrls.local[0];
+	const eventPath = 'p/host.test/e/3lzzzzzzzzzzz?via=invite';
+	const built = await build({
+		...base,
+		build: {
+			write: false,
+			minify: false,
+			rollupOptions: { input: '/entry.js', output: { entryFileNames: 'entry.js' } }
+		},
+		resolve: { dedupe: ['svelte', 'bits-ui', '@internationalized/date'] },
+		plugins: [
+			svelte(),
+			tailwindcss(),
+			{
+				name: 'event-page-fixture',
+				enforce: 'pre',
+				resolveId(id, importer) {
+					if (
+						importer?.endsWith('/PublicPage.svelte') &&
+						['../contrail', './answer.remote'].includes(id)
+					)
+						return '\0fixture';
+					if (id === '$app/state' || id === '../groups/ask-access') return '\0fixture';
+					if (
+						id.startsWith('#lib/event-pages/') ||
+						[
+							'#lib/components/LoginModal.svelte',
+							'#lib/atproto/auth.svelte.js',
+							'#lib/atproto/settings.js',
+							'#lib/groups/join-intent.js'
+						].includes(id)
+					)
+						return resolve(root, 'src/lib', id.slice(5).replace(/\.js$/, '.ts'));
+					if (id === '@atmo-dev/kit/events' && importer?.endsWith('/[rkey]/+page.svelte'))
+						return '\0fixture';
+					if (
+						importer?.startsWith(resolve(root, 'src/routes')) &&
+						(id.startsWith('#lib/') || id.startsWith('$app/'))
+					)
+						return '\0fixture';
+					if (['/entry.js', '/Fixture.svelte', '/Native.svelte'].includes(id))
+						return resolve(root, id.slice(1));
+				},
+				load(id) {
+					// Use the actual layout and event route. Stub only the surrounding app services and native view.
+					if (id === '\0fixture')
+						return `
+						export const page = {data:{eventViewport:true,did:window.fixture.account},url:new URL(location.href)};
+						export const answerEvent = input => window.save(input);
+						export const resolve = () => '/';
+						const noop = () => {};
+						export {noop as default,noop as afterNavigate,noop as signInReturnTo,
+						noop as StarterPackButton,
+						noop as createInAppAdapter,noop as openStarterPack,noop as loadEventAttendees,noop as notifyContrailOfUpdate};
+						export {default as EventView} from '/Native.svelte';`;
+					if (id === resolve(root, 'Native.svelte')) return '<p>Standard event</p>';
+					if (id === resolve(root, 'Fixture.svelte'))
+						return `
+						<script>
+							import Layout from './src/routes/(app)/+layout.svelte';
+							import Event from './src/routes/(app)/p/[actor]/e/[rkey]/+page.svelte';
+							const {event,did,value,totals} = window.fixture;
+							let data = $state.raw({actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
+								pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
+							window.rerender = () => { data = {...data, starterPacksEnabled:true}; };
+							window.closeEvent = (cid) => {
+								data = {...data, eventData:{...data.eventData,cid}, pageRecord:{...value,rsvpExpected:false}};
+							};
+						</script>
+						<Layout><Event {data}/></Layout>`;
+					if (id === resolve(root, 'entry.js'))
+						return `
+						import { mount, unmount } from 'svelte';
+						import './src/app.css';
+						import Fixture from '/Fixture.svelte';
+						const app = mount(Fixture,{target:document.body});
+						window.leave = () => unmount(app);`;
+				}
+			}
+		]
+	});
+	const assets = new Map(built.output.map((item) => ['/' + item.fileName, item]));
+	const styles = [...assets.keys()]
+		.filter((name) => name.endsWith('.css'))
+		.map((name) => `<link rel="stylesheet" href="${name}">`)
+		.join('');
+	const { creatorAllowed } = await server.ssrLoadModule('/src/lib/event-pages/creators.ts');
+	assert(creatorAllowed(host) && !creatorAllowed(account));
+	const { publishPage } = await server.ssrLoadModule('/src/lib/event-pages/publish.server.ts');
+	const { authorizePage, writeAnswer } = await server.ssrLoadModule(
+		'/src/lib/event-pages/answer.server.ts'
+	);
+	const manifest = JSON.parse(await readFile(resolve(example, 'manifest.json'), 'utf8'));
+	const files = await Promise.all(
+		(await readdir(example))
+			.filter((f) => f !== 'manifest.json')
+			.map(async (path) => ({ path, bytes: await readFile(resolve(example, path)) }))
+	);
+	const { cid } = await publishPage(client, host, {
+		name: manifest.name,
+		scopes: manifest.protocols.atproto.scopes,
+		files
+	});
+	const selection = { uri, cid };
+	const value = {
+		$type: 'community.lexicon.calendar.event',
+		name: 'Local picnic',
+		description: 'Bring something to share. Meet by the apple trees. '.repeat(16),
+		startsAt: '2030-07-12T18:00:00Z',
+		atmoPage: selection
+	};
+	const event = { uri: eventUri, cid: await hash(value) };
+	const fixture = {
+		did: host,
+		selection,
+		value,
+		event,
+		account: null,
+		initial: null,
+		totals: { going: 1, interested: 3 }
+	};
+	server.middlewares.use((request, response) => {
+		if (!['/', '/?native', '/' + eventPath].includes(request.url))
+			return response.writeHead(404).end();
+		response.setHeader('content-type', 'text/html');
+		response.end(
+			`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${styles}<body class="atmo min-h-dvh"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`
+		);
+	});
+	const browser = await chromium.launch({
+		chromiumSandbox: true,
+		args: [
+			'--no-proxy-server',
+			`--ignore-certificate-errors-spki-list=${pin}`,
+			'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.localhost, EXCLUDE 127.0.0.1'
+		]
+	});
+	cleanup.defer(() => browser.close());
+	const page = await browser.newPage();
+	page.on('pageerror', (e) => console.error(e.message));
+	page.on('console', (m) => {
+		if (m.type() === 'error') console.error(m.text().slice(0, 300));
+	});
+	const logins = [];
+	const pending = Promise.withResolvers();
+	await page.exposeFunction('save', async (change) => {
+		authorizePage(change, host, { ...event, value });
+		const result = await writeAnswer(client, account, change);
+		if (writes.length === 1) await pending.promise;
+		return result;
+	});
+	const changedValue = { ...tile.value, createdAt: '2021-01-01T00:00:00.000Z' };
+	const replacement = { uri, value: changedValue, cid: await hash(changedValue) };
+	let changed = false;
+	let probedRestrictedProfile = false;
+	await page.route('**/*', (route) => {
+		const url = new URL(route.request().url());
+		const headers = { 'access-control-allow-origin': '*' };
+		if ([origin, origin + '?native', origin + eventPath].includes(url.href))
+			return route.continue();
+		if (url.href === origin + 'oauth/login' && route.request().method() === 'POST') {
+			// Simulate the provider returning the signed-in guest to the host's requested URL.
+			const request = route.request().postDataJSON();
+			logins.push(request);
+			fixture.account = account;
+			return route.fulfill({ json: { url: request.returnTo } });
+		}
+		if (url.origin + '/' === origin) {
+			const asset = assets.get(url.pathname);
+			if (!asset) return route.abort();
+			return route.fulfill({
+				contentType: asset.type === 'chunk' ? 'text/javascript' : 'text/css',
+				body: asset.code ?? asset.source
+			});
+		}
+		if (url.pathname === '/.well-known/web-tiles/restricted.json') {
+			probedRestrictedProfile = true;
+			return route.abort();
+		}
+		if (url.hostname.endsWith('.plus.localhost') && url.port === String(port))
+			return route.continue();
+		if (url.href === `https://plc.directory/${host}`)
+			return route.fulfill({
+				headers,
+				json: {
+					id: host,
+					service: [
+						{
+							id: '#atproto_pds',
+							type: 'AtprotoPersonalDataServer',
+							serviceEndpoint: 'https://pds.example.com'
+						}
+					]
+				}
+			});
+		if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getRecord'))
+			return route.fulfill({ headers, json: changed ? replacement : tile });
+		if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getBlob'))
+			return route.fulfill({
+				headers,
+				contentType: 'application/octet-stream',
+				body: blobs.get(url.searchParams.get('cid'))
+			});
+		return route.abort();
+	});
+	async function waitForInvitation() {
+		const deadline = Date.now() + 30000;
+		let invitation;
+		while (!invitation && Date.now() < deadline) {
+			// Playwright evaluations can activate a new document. Never evaluate in a
+			// starting dock: only inspect the invitation's own content frame.
+			for (const frame of page.frames())
+				if (
+					frame.url().startsWith('https://') &&
+					new URL(frame.url()).host !== loadDomain &&
+					(await frame
+						.getByText('Local picnic', { exact: true })
+						.isVisible()
+						.catch(() => false))
+				)
+					invitation = frame;
+			if (!invitation) await page.waitForTimeout(100);
+		}
+		assert(invitation, `Invitation unavailable: ${await page.locator('body').innerText()}`);
+		return invitation;
+	}
+	async function assertViewport(width, height) {
+		await page.setViewportSize({ width, height });
+		await page.waitForFunction(
+			([w, h]) => {
+				const box = document.querySelector('iframe')?.getBoundingClientRect();
+				return box && box.left === 0 && box.top === 0 && box.width === w && box.height === h;
+			},
+			[width, height],
+			{ timeout: 5000 }
+		);
+		assert.equal(await page.locator('header,nav,footer,#event-navigation').count(), 0);
+		assert.equal(
+			await page
+				.locator('body')
+				.innerText()
+				.then((s) => s.trim()),
+			''
+		);
+		assert.equal(await page.getByRole('button').count(), 0);
+		assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+		assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+	}
+	async function hidden(value) {
+		await page.evaluate((hidden) => {
+			Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+			document.dispatchEvent(new Event('visibilitychange'));
+		}, value);
+	}
+	for (const closed of [
+		{ rsvpExpected: false },
+		{ status: 'community.lexicon.calendar.event#cancelled' },
+		{ additionalData: { externalSource: { rsvpMode: 'external_only' } } }
+	]) {
+		fixture.value = { ...value, ...closed };
+		fixture.event = { ...event, cid: await hash(fixture.value) };
+		await page.goto(origin + eventPath);
+		const closedInvitation = await waitForInvitation();
+		assert.equal(await closedInvitation.getByRole('button').count(), 0);
+		assert.equal(await page.getByRole('dialog').count(), 0);
+	}
+	Object.assign(fixture, { value, event });
+	await page.goto(origin + eventPath);
+	let invitation = await waitForInvitation();
+	await assertViewport(390, 844);
+	const handle = page.getByRole('combobox', { name: 'Your handle' });
+	const rsvp = () => invitation.getByRole('button', { name: 'RSVP', exact: true });
+	await invitation.evaluate(() => {
+		window.responses = [];
+		window.addEventListener('message', ({ source, data }) => {
+			if (source === parent && data?.action === 'tiles-protocol-down-atproto-access-result')
+				window.responses.push(data.payload.result);
+		});
+	});
+	await rsvp().click();
+	await handle.waitFor();
+	await handle.fill('retry.test');
+	await page.evaluate(() => window.rerender());
+	await page.setViewportSize({ width: 430, height: 900 });
+	assert.equal(await handle.inputValue({ timeout: 2000 }), 'retry.test');
+	await page.keyboard.press('Escape');
+	await handle.waitFor({ state: 'hidden' });
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor();
+	assert.deepEqual(await invitation.evaluate(() => window.responses), ['declined']);
+	assert.equal(await invitation.locator('#message').textContent(), '');
+	assert.deepEqual(logins, []);
+	// A genuine second click after leaving a text field, still within Kit's six-second cooldown.
+	await page.waitForTimeout(1200);
+	await rsvp().click();
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor({ timeout: 2000 });
+	assert.equal(await page.getByRole('dialog').count(), 0);
+	assert.deepEqual(await invitation.evaluate(() => window.responses), ['declined', 'deferred']);
+	// Exercise a normal cancel and retry separately from the rapid repeat above.
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await handle.waitFor();
+	await page.keyboard.press('Escape');
+	await handle.waitFor({ state: 'hidden' });
+	await page.waitForTimeout(6200);
+	await rsvp().click();
+	await handle.waitFor({ timeout: 5000 });
+	const closedCid = await hash({ ...value, rsvpExpected: false });
+	await Promise.all([
+		page.waitForEvent('framedetached', (frame) => frame === invitation),
+		page.evaluate((cid) => window.closeEvent(cid), closedCid)
+	]);
+	await handle.waitFor({ state: 'hidden' });
+	invitation = await waitForInvitation();
+	assert.equal(await invitation.getByRole('button').count(), 0);
+	assert.equal(await page.getByRole('dialog').count(), 0);
+	assert.deepEqual(logins, []);
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await handle.fill('guest.test');
+	await page.getByRole('button', { name: 'Log in', exact: true }).click();
+	await Promise.all([
+		page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+		page.getByRole('button', { name: 'Continue to log in', exact: true }).click()
+	]);
+	assert.equal(logins.length, 1);
+	assert.equal(logins[0].handle, 'guest.test');
+	assert(logins[0].scope.includes('include:community.lexicon.calendar.authFull'));
+	assert.equal(logins[0].returnTo, '/' + eventPath);
+	assert.equal(page.url(), origin + eventPath);
+	invitation = await waitForInvitation();
+	await invitation.getByRole('button', { name: 'Going', exact: true }).waitFor();
+	assert.equal(await rsvp().count(), 0);
+	assert.deepEqual(writes, []);
+	await assertViewport(1440, 900);
+	await assertViewport(390, 844);
+	await assertViewport(390, 620);
+	await invitation.waitForFunction(() => document.body.scrollHeight > innerHeight);
+	await invitation.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+	await invitation.waitForFunction(() => window.scrollY > 0);
+	assert.equal(await page.evaluate(() => window.scrollY), 0);
+	await assertViewport(1440, 900);
+	for (const [label, action] of [
+		['Going', 'Cancel'],
+		['Going', 'Confirm'],
+		['Interested', 'Confirm'],
+		['Cancel RSVP', 'Confirm']
+	]) {
+		const before = writes.length;
+		const choice = invitation.getByRole('button', { name: label, exact: true });
+		await choice.scrollIntoViewIfNeeded();
+		await choice.click({ timeout: 15000 });
+		const dialog = page.getByRole('dialog', { name: 'Confirm change' });
+		try {
+			await dialog.getByRole('button', { name: action, exact: true }).click({ timeout: 15000 });
+		} catch (error) {
+			console.error(
+				'No confirmation for',
+				label,
+				await invitation.locator('#message').textContent({ timeout: 1000 })
+			);
+			throw error;
+		}
+		await dialog.waitFor({ state: 'hidden', timeout: 10000 });
+		if (action === 'Confirm' && label === 'Going') {
+			// The PDS has written, but the result arrives after the hidden player disconnected.
+			await page.waitForTimeout(350);
+			assert.equal(writes.length, 1);
+			await hidden(true);
+			await page.locator('iframe').first().waitFor({ state: 'detached', timeout: 45000 });
+			pending.resolve();
+			await page.waitForTimeout(350);
+			await hidden(false);
+			invitation = await waitForInvitation();
+			await invitation.locator('button[value=going][aria-pressed=true]').waitFor();
+			await assertViewport(390, 844);
+		}
+		await page.waitForTimeout(350);
+		assert.equal(writes.length, before + Number(action === 'Confirm'));
+	}
+	assert.equal(stored, null);
+	await page.evaluate(() => window.leave());
+	// DASL tears down the worker frame asynchronously after removing the content.
+	await page
+		.locator('iframe,.event-viewport')
+		.first()
+		.waitFor({ state: 'detached', timeout: 10000 });
+	assert.notEqual(
+		await page.evaluate(() => getComputedStyle(document.documentElement).overflow),
+		'clip'
+	);
+	await page.goto(origin + '?native');
+	await page.getByText('Standard event').waitFor();
+	assert.equal(await page.locator('iframe').count(), 0);
+	changed = true;
+	await page.goto(origin);
+	await page.getByText('Standard event').waitFor({ timeout: 10000 });
+	assert.equal(await page.locator('header').count(), 1);
+	await page
+		.locator('iframe,.event-viewport')
+		.first()
+		.waitFor({ state: 'detached', timeout: 10000 });
+	assert.equal(probedRestrictedProfile, false);
+	console.log(
+		'Passed: standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+	);
+} finally {
+	await cleanup.disposeAsync();
+}

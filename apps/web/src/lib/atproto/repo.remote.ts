@@ -1,6 +1,11 @@
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
+import type { Client } from '@atcute/client';
+import type { Did } from '@atcute/lexicons';
+import { eventPage } from '../event-pages/page';
+import { creatorAllowed } from '../event-pages/creators';
+import { EVENT_COLLECTION } from '../private-events/ids';
 import { allowedCollections } from './settings';
 import { getAuth } from './server/oauth';
 
@@ -14,6 +19,50 @@ async function assertWritePermission(collection: string, action: 'create' | 'upd
 }
 
 const collectionSchema = v.picklist(allowedCollections);
+
+function checkedRecord(
+	input: { collection: string; record: Record<string, unknown> },
+	did: string
+) {
+	if (input.collection !== EVENT_COLLECTION || input.record.atmoPage === undefined)
+		return input.record;
+	if (!creatorAllowed(did)) error(403, 'Custom pages are unavailable.');
+	const page = eventPage(input.record, did);
+	if (!page) error(400, 'Choose a page from your own account.');
+	return { ...input.record, atmoPage: page };
+}
+
+// Ordinary event puts keep their original one-request, full-record semantics.
+// The editor carries an existing pin even after rollback. Only a submitted pin
+// outside the rollout needs a live read and CAS to prevent adding or replacing it.
+async function checkedPut(
+	client: Client,
+	repo: Did,
+	input: { collection: string; rkey?: string; record: Record<string, unknown> }
+) {
+	if (
+		input.collection !== EVENT_COLLECTION ||
+		input.record.atmoPage === undefined ||
+		creatorAllowed(repo)
+	)
+		return { record: checkedRecord(input, repo) };
+	const key = { repo, collection: EVENT_COLLECTION, rkey: input.rkey || 'self' } as const;
+	const found = await client.get('com.atproto.repo.getRecord', { params: key });
+	if (!found.ok) {
+		if (found.data.error === 'RecordNotFound') error(403, 'Custom pages are unavailable.');
+		error(502, 'Could not verify the current event.');
+	}
+	if (!found.data.cid || found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${key.rkey}`)
+		error(409, 'Reload this event.');
+	const previous = eventPage(found.data.value, repo);
+	const proposed = eventPage(input.record, repo);
+	if (!previous || previous.uri !== proposed?.uri || previous.cid !== proposed.cid)
+		error(403, 'Custom pages are unavailable.');
+	return {
+		record: { ...input.record, atmoPage: found.data.value.atmoPage },
+		swapRecord: found.data.cid
+	};
+}
 
 // AT Protocol rkey: TID, 'self', or other valid record keys (alphanumeric, dash, underscore, dot)
 const rkeySchema = v.optional(v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,512}$/)));
@@ -34,7 +83,7 @@ export const putRecord = command(
 				collection: input.collection,
 				repo: locals.did,
 				rkey: input.rkey || 'self',
-				record: input.record
+				...(await checkedPut(locals.client, locals.did, input))
 			}
 		});
 
@@ -59,7 +108,7 @@ export const createRecord = command(
 				collection: input.collection,
 				repo: locals.did,
 				...(input.rkey ? { rkey: input.rkey } : {}),
-				record: input.record
+				record: checkedRecord(input, locals.did)
 			}
 		});
 
@@ -100,6 +149,8 @@ export const uploadBlob = command(
 		const { locals } = getRequestEvent();
 		if (!locals.client || !locals.did) error(401, 'Not authenticated');
 
+		// Page binaries go only through uploadPage, never the editor's media endpoint.
+		if (!input.mimeType.toLowerCase().startsWith('image/')) error(400, 'Expected an image.');
 		const blob = new Blob([new Uint8Array(input.bytes)], { type: input.mimeType });
 
 		const response = await locals.client.post('com.atproto.repo.uploadBlob', {
