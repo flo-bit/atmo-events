@@ -45,7 +45,7 @@ beforeEach(() => {
 
 it('previews only on demand with sample data, then saves and removes explicitly', async () => {
 	await render(InvitationDesign, data);
-	await button('Orchard').click();
+	await expect.element(button('Orchard')).toBeVisible();
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 	expect(mocks.runtime).not.toHaveBeenCalled();
 	await button('Preview').click();
@@ -53,6 +53,8 @@ it('previews only on demand with sample data, then saves and removes explicitly'
 	expect(mocks.bridge.mock.calls[0][0].value.name).toBe('Garden party');
 	expect(JSON.stringify(mocks.bridge.mock.calls)).not.toContain(data.name);
 	await button('Close preview').click();
+	expect(button('Save design').query()).toBeNull();
+	await button('Orchard').click();
 	await button('Save design').click();
 	expect(mocks.saveDesign).toHaveBeenCalledWith({
 		did,
@@ -72,6 +74,17 @@ it('previews only on demand with sample data, then saves and removes explicitly'
 		pin: null
 	});
 	expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it('falls back to a compact Preview row if the artwork fails', async () => {
+	mocks.ownPages.mockResolvedValue({
+		choices: [{ name: 'Orchard', ...pin, artwork: 'data:image/png;base64,AAAA' }],
+		allowed: true
+	});
+	await render(InvitationDesign, data);
+	await expect.element(button('Preview')).toBeVisible();
+	expect(button('Orchard').element().querySelector('img')).toBeNull();
+	expect(mocks.runtime).not.toHaveBeenCalled();
 });
 
 it('shows a static proof and public warning without sending event data or publishing on selection', async () => {

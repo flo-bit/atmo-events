@@ -4,10 +4,9 @@ import { TILE_COLLECTION } from '@atmo-dev/kit/tiles-data';
 import * as v from 'valibot';
 import { getAuth } from '../atproto/server/oauth';
 import { pinned } from './page';
-import { getProfileBlobUrl } from '../contrail';
 import { creatorAllowed } from './creators';
 import { maxFiles } from './folder';
-import { publishPage } from './publish.server';
+import { artwork, publishPage } from './publish.server';
 import { savePublicDesign } from './design.server';
 import { savePrivateDesign } from '../private-events/server/events';
 import { asCaller } from '../private-events/server/command';
@@ -48,28 +47,6 @@ export const saveDesign = command(
 		return savePublicDesign(client, repo, rkey, cid, pin);
 	}
 );
-
-// Use only a raster blob from this author's public record through the configured
-// thumbnail service. Never follow a template-provided URL or run a gallery of tiles.
-function artwork(did: string, value: unknown) {
-	const tile = value as {
-		screenshots?: { src?: unknown }[];
-		resources?: Record<string, { src?: { ref?: { $link?: unknown } }; 'content-type'?: string }>;
-	} | null;
-	const screenshot = tile?.screenshots?.[0]?.src;
-	const paths = ['/preview.png', '/cover.jpg', '/preview.webp'];
-	if (typeof screenshot === 'string') paths.unshift('/' + screenshot.replace(/^\.?\//, ''));
-	for (const path of paths) {
-		const file = tile?.resources?.[path];
-		const cid = file?.src?.ref?.$link;
-		if (
-			typeof cid === 'string' &&
-			/^b[a-z2-7]{50,120}$/.test(cid) &&
-			/^image\/(png|jpeg|webp)$/.test(file?.['content-type'] ?? '')
-		)
-			return getProfileBlobUrl(did, file?.src);
-	}
-}
 
 export const ownPages = command(
 	v.object({ did: v.string(), cursor: v.optional(v.string()) }),

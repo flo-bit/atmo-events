@@ -3,7 +3,7 @@ import type { Client } from '@atcute/client';
 import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 import { checkFolder, pageScopes, readFolder } from './folder';
-import { publishPage } from './publish.server';
+import { artwork, publishPage } from './publish.server';
 
 const repo = 'did:plc:hosthosthosthosthosthost';
 const uri = `at://${repo}/ing.dasl.masl/page`;
@@ -45,6 +45,15 @@ describe('public folder publication', () => {
 			expect(() => checkFolder({ ...folder, files: [...folder.files, { path, bytes }] })).toThrow();
 		}
 		expect(() => checkFolder({ ...folder, scopes: ['repo:other.any.write'] })).toThrow();
+	});
+	it('uses a public preview.webp blob for the gallery, never a remote screenshot URL', async () => {
+		const cid = toString(await create(CODEC_RAW, bytes));
+		const tile = { screenshots: [{ src: 'https://example.invalid/preview.webp' }] };
+		expect(artwork(repo, tile)).toBeUndefined();
+		const preview = { src: { ref: { $link: cid } }, 'content-type': 'image/webp' };
+		expect(artwork(repo, { ...tile, resources: { '/preview.webp': preview } })).toContain(
+			`/img/feed_thumbnail/plain/${repo}/${cid}@webp`
+		);
 	});
 	it('uses blob, manifest and record CIDs in their respective positions', async () => {
 		const raw = toString(await create(CODEC_RAW, bytes));
