@@ -13,12 +13,24 @@ import { unwasm } from 'unwasm/plugin';
 const kitRoot = dirname(dirname(createRequire(import.meta.url).resolve('@atmo-dev/kit/theme.css')));
 const webRoot = fileURLToPath(new URL('.', import.meta.url));
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
 	const { OAUTH_PUBLIC_URL, LOCAL_STATE_DIR } = loadEnv(mode, process.cwd(), [
 		'OAUTH_PUBLIC_URL',
 		'LOCAL_STATE_DIR'
 	]);
+	// Keep the flo-bit.dev rollout in both production bundles. Explicit build
+	// settings, including an empty creator list for rollback, take precedence.
+	const tiles =
+		command === 'build' && mode === 'production' ? loadEnv(mode, webRoot, 'VITE_EVENT_') : null;
 	return {
+		define: tiles
+			? {
+					'import.meta.env.VITE_EVENT_TILES': JSON.stringify(tiles.VITE_EVENT_TILES ?? '1'),
+					'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(
+						tiles.VITE_EVENT_TILE_CREATORS ?? 'did:plc:257wekqxg4hyapkq6k47igmp'
+					)
+				}
+			: {},
 		plugins: [
 			sveltekit({
 				preprocess: vitePreprocess(),
