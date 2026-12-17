@@ -9,7 +9,12 @@ import {
 	type StoredState
 } from '@atcute/oauth-node-client';
 import { CONNECTION_SCOPE } from '../meet/connection';
-import { destination, reportPermissions } from './destination.server';
+import {
+	destination,
+	directIntakeScope,
+	holdsDirectReportGrant,
+	reportPermissions
+} from './destination.server';
 
 // Exercise the installed server library with RSVP's actual reporting policy. Only the
 // SDK transport and request boundary are synthetic. Exercise the real session-store decorator,
@@ -56,7 +61,8 @@ const settings = {
 	REPORT_HANDLE: '@mods.example.com'
 };
 const reports = destination(settings);
-if (!reports || reports === 'invalid') throw Error('Invalid test destination');
+if (!reports || reports === 'invalid' || reports.mode !== 'service')
+	throw Error('Invalid test destination');
 const report = reports.scope;
 const askReport = { scope: report, requirements: [reports.capability] };
 const existing = [
@@ -214,4 +220,75 @@ it('a second explicit request cannot overwrite a concurrent approval with a part
 	await finish(early, existing, '/?error=auth_failed');
 	expect(fake.failure).toBe('reduced_grant');
 	expect((await auth.api.getPermissions()).grantedScope).toEqual([...existing, report]);
+});
+
+it('upgrades an old session holding the retired Mod RPC cleanly to direct Space reporting and preserves it on Meet', async () => {
+	await finish(await auth.api.requestPermissions(askReport), [...existing, report]);
+	const directScope = directIntakeScope(settings.REPORT_GROUP);
+	auth = configured({
+		REPORT_GROUP: settings.REPORT_GROUP,
+		REPORT_HANDLE: settings.REPORT_HANDLE,
+		REPORT_PREVIOUS_ORIGINS: settings.REPORT_ORIGIN
+	});
+	// Old RPC grant does not satisfy direct Space intake.
+	expect(
+		holdsDirectReportGrant((await auth.api.getPermissions()).grantedScope, settings.REPORT_GROUP)
+	).toBe(false);
+	const upgrade = await auth.api.requestPermissions({ scope: directScope });
+	const requested = fake.requests.get(new URL(upgrade.url!).searchParams.get('state')!);
+	expect(requested).toEqual([...existing, directScope]);
+	expect(requested).not.toContain(report);
+	await finish(upgrade, [...existing, directScope]);
+	expect(
+		holdsDirectReportGrant((await auth.api.getPermissions()).grantedScope, settings.REPORT_GROUP)
+	).toBe(true);
+	// Subsequent Meet upgrade keeps the direct Space grant intact.
+	const meet = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
+	expect(fake.requests.get(new URL(meet.url!).searchParams.get('state')!)).toEqual([
+		...existing,
+		directScope,
+		CONNECTION_SCOPE
+	]);
+	await finish(meet, [...existing, directScope, CONNECTION_SCOPE]);
+	expect((await auth.api.getPermissions()).grantedScope).toEqual([
+		...existing,
+		directScope,
+		CONNECTION_SCOPE
+	]);
+});
+
+it('keeps old direct-intake sessions upgradable across rollback when REPORT_PREVIOUS_GROUPS is kept', async () => {
+	const directScope = directIntakeScope(settings.REPORT_GROUP);
+	auth = configured({
+		REPORT_GROUP: settings.REPORT_GROUP,
+		REPORT_HANDLE: settings.REPORT_HANDLE,
+		REPORT_PREVIOUS_ORIGINS: settings.REPORT_ORIGIN
+	});
+	const upgrade = await auth.api.requestPermissions({ scope: directScope });
+	await finish(upgrade, [...existing, directScope]);
+	// Roll back to legacy service mode while keeping REPORT_PREVIOUS_GROUPS declared.
+	auth = configured({
+		...settings,
+		REPORT_PREVIOUS_GROUPS: settings.REPORT_GROUP
+	});
+	const meet = await auth.api.requestPermissions({ scope: CONNECTION_SCOPE });
+	expect(fake.requests.get(new URL(meet.url!).searchParams.get('state')!)).toEqual([
+		...existing,
+		directScope,
+		CONNECTION_SCOPE
+	]);
+	await finish(meet, [...existing, directScope, CONNECTION_SCOPE]);
+});
+
+it('does not falsely grant direct reporting if a PDS drops the space scope during consent', async () => {
+	const directScope = directIntakeScope(settings.REPORT_GROUP);
+	auth = configured({
+		REPORT_GROUP: settings.REPORT_GROUP,
+		REPORT_HANDLE: settings.REPORT_HANDLE
+	});
+	const upgrade = await auth.api.requestPermissions({ scope: directScope });
+	await finish(upgrade, existing);
+	expect(
+		holdsDirectReportGrant((await auth.api.getPermissions()).grantedScope, settings.REPORT_GROUP)
+	).toBe(false);
 });

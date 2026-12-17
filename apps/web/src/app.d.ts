@@ -43,6 +43,8 @@ declare global {
 			REPORT_ORIGIN?: string;
 			/** Comma-separated former service origins, for OAuth replay policy only. */
 			REPORT_PREVIOUS_ORIGINS?: string;
+			/** Comma-separated former direct-intake group DIDs, kept declared in OAuth metadata for old sessions only. */
+			REPORT_PREVIOUS_GROUPS?: string;
 			REPORT_GROUP?: string;
 			REPORT_HANDLE?: string;
 			/** Additional public action authors. Never grants dashboard access. */

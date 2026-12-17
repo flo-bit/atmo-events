@@ -1,9 +1,17 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { hasCapability } from '@svelte-atproto/oauth/permissions';
 import { getLoginScopes } from '../atproto/settings';
 import { deliver } from './deliver.server';
-import { destination } from './destination.server';
+import {
+	APPEAL_COLLECTION,
+	REPORT_COLLECTION,
+	destination,
+	directIntakeScope,
+	directIntakeSpace,
+	holdsDirectReportGrant,
+	reportPermissions
+} from './destination.server';
 
 const mocks = vi.hoisted(() => ({
 	send: vi.fn(),
@@ -22,7 +30,8 @@ const config = {
 	REPORT_HANDLE: '@mods.example'
 };
 const target = destination(config);
-if (!target || target === 'invalid') throw Error('Bad test configuration');
+if (!target || target === 'invalid' || target.mode !== 'service')
+	throw Error('Bad test configuration');
 const did = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
 const locals = {
 	did,
@@ -56,7 +65,6 @@ afterEach(() => {
 it('pins one canonical HTTPS destination and never adds its RPC to login', () => {
 	expect(destination({})).toBeNull();
 	for (const origin of [
-		'',
 		'http://mod.example',
 		'https://mod.example/',
 		'https://user@mod.example',
@@ -68,6 +76,8 @@ it('pins one canonical HTTPS destination and never adds its RPC to login', () =>
 	}
 	expect(destination({ ...config, REPORT_HANDLE: 'did:plc:private' })).toBe('invalid');
 	expect(destination({ ...config, REPORT_GROUP: '@mods.example' })).toBe('invalid');
+	expect(destination({ REPORT_GROUP: config.REPORT_GROUP })).toBe('invalid');
+	expect(destination({ REPORT_HANDLE: config.REPORT_HANDLE })).toBe('invalid');
 	expect(target.scope).toBe(
 		'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport'
 	);
@@ -169,4 +179,148 @@ it('treats a lost or malformed receipt as uncertain', async () => {
 	expect(await deliver(locals, input)).toBe('uncertain');
 	expect(await deliver(locals, input)).toBe('uncertain');
 	expect(mocks.send).toHaveBeenCalledTimes(2);
+});
+
+describe('direct Space intake (no Mod service dependency)', () => {
+	const directConfig = {
+		REPORT_GROUP: config.REPORT_GROUP,
+		REPORT_HANDLE: config.REPORT_HANDLE
+	};
+	const directTarget = destination(directConfig);
+	if (!directTarget || directTarget === 'invalid' || directTarget.mode !== 'direct')
+		throw Error('Bad direct test configuration');
+	const directInput = { ...input, version: directTarget.version };
+
+	beforeEach(() => {
+		delete env.REPORT_ORIGIN;
+		Object.assign(env, directConfig);
+		mocks.getPermissions.mockResolvedValue({
+			did,
+			grantedScope: ['atproto', directTarget.scope]
+		});
+		mocks.handler.mockImplementation(async (_path: string, init?: RequestInit) => {
+			const payload = JSON.parse(String(init?.body ?? '{}'));
+			return Response.json({
+				uri: `${directTarget.space}/${did}/${payload.collection}/3ktestrkey`,
+				cid: 'bafyreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy'
+			});
+		});
+	});
+
+	it('builds the minimal team-scoped space create grant and checks it strictly', () => {
+		expect(directTarget.space).toBe(
+			`at:space/${config.REPORT_GROUP}/tools.atmo.moderation.intake/self`
+		);
+		expect(directTarget.scope).toBe(
+			`space:tools.atmo.moderation.intake?authority=${config.REPORT_GROUP}&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create`
+		);
+		expect(directIntakeSpace(config.REPORT_GROUP)).toBe(directTarget.space);
+		expect(directIntakeScope(config.REPORT_GROUP)).toBe(directTarget.scope);
+		expect(getLoginScopes([directTarget.scope])).not.toContain(directTarget.scope);
+		expect(holdsDirectReportGrant([directTarget.scope], config.REPORT_GROUP)).toBe(true);
+		// Wrong group, read-only, missing collection, wrong type or legacy RPC never satisfy it.
+		expect(holdsDirectReportGrant([directTarget.scope], 'did:plc:dddddddddddddddddddddddd')).toBe(
+			false
+		);
+		expect(
+			holdsDirectReportGrant(
+				[directTarget.scope.replace('action=create', 'action=read_self')],
+				config.REPORT_GROUP
+			)
+		).toBe(false);
+		expect(
+			holdsDirectReportGrant(
+				[
+					`space:tools.atmo.moderation.intake?authority=${config.REPORT_GROUP}&skey=self&collection=${REPORT_COLLECTION}&action=create`
+				],
+				config.REPORT_GROUP
+			)
+		).toBe(false);
+		expect(holdsDirectReportGrant([target.scope], config.REPORT_GROUP)).toBe(false);
+		for (const broad of [
+			directTarget.scope.replace(config.REPORT_GROUP, '*'),
+			directTarget.scope.replace('skey=self', 'skey=*'),
+			directTarget.scope + '&action=read'
+		]) {
+			expect(holdsDirectReportGrant([broad], config.REPORT_GROUP)).toBe(false);
+		}
+		// REPORT_PREVIOUS_GROUPS keeps retired direct groups declared in metadata without routing.
+		const perms = reportPermissions({
+			REPORT_PREVIOUS_ORIGINS: 'https://mod.example.com',
+			REPORT_PREVIOUS_GROUPS: config.REPORT_GROUP
+		});
+		expect(perms.scope).toEqual([directTarget.scope]);
+		expect(perms.replayGrantedRpc).toEqual([target.scope]);
+	});
+
+	it.each([
+		[directInput.subject, 'com.atproto.moderation.defs#reasonOther' as const, REPORT_COLLECTION],
+		[event, 'com.atproto.moderation.defs#reasonSpam' as const, REPORT_COLLECTION],
+		[event, 'com.atproto.moderation.defs#reasonAppeal' as const, APPEAL_COLLECTION]
+	])(
+		'submits directly to the reporter PDS without contacting Mod',
+		async (subject, reasonType, expectedCollection) => {
+			expect(await deliver(locals, { ...directInput, subject, reasonType })).toBe('submitted');
+			expect(mocks.send).not.toHaveBeenCalled();
+			expect(mocks.handler).toHaveBeenCalledOnce();
+			const [path, init] = mocks.handler.mock.calls[0];
+			expect(path).toBe('/xrpc/com.atproto.space.createRecord');
+			expect(init).toMatchObject({ method: 'POST', redirect: 'manual' });
+			const body = JSON.parse(String(init.body));
+			expect(body.space).toBe(directTarget.space);
+			expect(body.repo).toBe(did);
+			expect(body.collection).toBe(expectedCollection);
+			expect(body.record).toMatchObject({
+				$type: expectedCollection,
+				subject: 'did' in subject ? subject.did : subject.uri,
+				...('cid' in subject ? { subjectCid: subject.cid } : {}),
+				reasonType,
+				reason: directInput.reason
+			});
+			expect(body.record.actor).toBeUndefined();
+			expect(typeof body.record.createdAt).toBe('string');
+		}
+	);
+
+	it('requires the space grant before touching the PDS and refreshes on 401/403', async () => {
+		mocks.getPermissions.mockResolvedValueOnce({ did, grantedScope: ['atproto', target.scope] });
+		expect(await deliver(locals, directInput)).toBe('permission');
+		expect(mocks.handler).not.toHaveBeenCalled();
+
+		mocks.handler.mockResolvedValue(Response.json({ error: 'ScopeMissingError' }, { status: 403 }));
+		mocks.getPermissions
+			.mockResolvedValueOnce({ did, grantedScope: ['atproto', directTarget.scope] })
+			.mockResolvedValueOnce({ did, grantedScope: ['atproto'] })
+			.mockResolvedValueOnce({ did, grantedScope: ['atproto', directTarget.scope] })
+			.mockResolvedValueOnce({ did, grantedScope: ['atproto', directTarget.scope] });
+		expect(await deliver(locals, directInput)).toBe('permission');
+		expect(await deliver(locals, directInput)).toBe('revoked');
+		expect(mocks.send).not.toHaveBeenCalled();
+	});
+
+	it('never falls back to Mod or retries on uncertain PDS failures', async () => {
+		mocks.handler
+			.mockRejectedValueOnce(new Error('network dropped'))
+			.mockResolvedValueOnce(new Response(null, { status: 502 }))
+			.mockResolvedValueOnce(new Response(null, { status: 307 }))
+			.mockResolvedValueOnce(Response.json({ uri: 'at://wrong/uri', cid: 'x' }))
+			.mockResolvedValueOnce(
+				Response.json({ uri: `${directTarget.space}/${did}/${REPORT_COLLECTION}/test`, cid: 'x' })
+			);
+		for (let i = 0; i < 5; i++) {
+			expect(await deliver(locals, directInput)).toBe('uncertain');
+		}
+		expect(mocks.send).not.toHaveBeenCalled();
+	});
+
+	it('reports unsupported PDS, rate limits and invalid requests truthfully', async () => {
+		mocks.handler
+			.mockResolvedValueOnce(Response.json({ error: 'MethodNotImplemented' }, { status: 501 }))
+			.mockResolvedValueOnce(Response.json({ error: 'RateLimitExceeded' }, { status: 429 }))
+			.mockResolvedValueOnce(Response.json({ error: 'InvalidRequest' }, { status: 400 }));
+		expect(await deliver(locals, directInput)).toBe('unsupported');
+		expect(await deliver(locals, directInput)).toBe('limited');
+		expect(await deliver(locals, directInput)).toBe('invalid');
+		expect(mocks.send).not.toHaveBeenCalled();
+	});
 });

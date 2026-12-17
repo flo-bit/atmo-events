@@ -5,7 +5,13 @@ import { hasCapability } from '@svelte-atproto/oauth/permissions';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
 import { canReportSubject, type ReportSubject } from './reporting';
-import { destination, method } from './destination.server';
+import {
+	APPEAL_COLLECTION,
+	REPORT_COLLECTION,
+	destination,
+	holdsDirectReportGrant,
+	method
+} from './destination.server';
 
 type Input = {
 	viewer: string;
@@ -35,11 +41,123 @@ function redirected(response: Response) {
 	);
 }
 
-/** Server-only subset of the Atmo Moderation createReport client. Return only known outcomes,
- * never service messages, tokens, receipts or drafts. No retry after dispatch. */
+const AUTH_ERRORS = new Set([
+	'ExpiredToken',
+	'InvalidToken',
+	'InsufficientScope',
+	'ScopeMissing',
+	'ScopeMissingError'
+]);
+
+const INVALID_SPACE_ERRORS = new Set([
+	'InvalidRequest',
+	'InvalidRecord',
+	'InvalidSpaceUri',
+	'RecordTooLarge'
+]);
+
+/** Direct Space intake: write a private report record in the reporter's own repo on their PDS.
+ *  Never contacts Mod or falls back to the legacy reporting service. No retry after dispatch. */
+async function deliverDirect(
+	locals: App.Locals,
+	target: Extract<Exclude<ReturnType<typeof destination>, null | 'invalid'>, { mode: 'direct' }>,
+	input: Input
+) {
+	const { did, session, client } = locals;
+	if (!did || !client || session?.did !== did || input.viewer !== did) return 'session' as const;
+	const { subject, reasonType, reason } = input;
+	if (!valid(subject) || !canReportSubject(subject, did) || (reason?.length ?? 0) > 2000)
+		return 'invalid' as const;
+
+	const collection =
+		reasonType === 'com.atproto.moderation.defs#reasonAppeal'
+			? APPEAL_COLLECTION
+			: REPORT_COLLECTION;
+	const record = {
+		$type: collection,
+		subject: 'did' in subject ? subject.did : subject.uri,
+		...('cid' in subject ? { subjectCid: subject.cid } : {}),
+		reasonType,
+		...(reason !== undefined ? { reason } : {}),
+		createdAt: new Date().toISOString()
+	};
+	const body = JSON.stringify({ space: target.space, repo: did, collection, record });
+	if (new TextEncoder().encode(body).length > 16384) return 'invalid' as const;
+
+	try {
+		const snapshot = await getAuth().api.getPermissions();
+		if (snapshot.did !== did) return 'session' as const;
+		if (!holdsDirectReportGrant(snapshot.grantedScope, target.group, collection))
+			return 'permission' as const;
+	} catch {
+		return 'unavailable' as const;
+	}
+
+	try {
+		const response = await client.handler('/xrpc/com.atproto.space.createRecord', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body,
+			redirect: 'manual',
+			signal: AbortSignal.timeout(8000)
+		});
+		if (redirected(response)) return 'uncertain' as const;
+		const result = (await response.json().catch(() => null)) as {
+			uri?: unknown;
+			cid?: unknown;
+			error?: unknown;
+		} | null;
+		if (response.ok) {
+			const prefix = `${target.space}/${did}/${collection}/`;
+			if (
+				typeof result?.uri === 'string' &&
+				result.uri.startsWith(prefix) &&
+				isRecordKey(result.uri.slice(prefix.length)) &&
+				typeof result?.cid === 'string' &&
+				result.cid.length <= 256 &&
+				fromString(result.cid).codec === CODEC_DCBOR &&
+				toString(fromString(result.cid)) === result.cid
+			) {
+				return 'submitted' as const;
+			}
+			return 'uncertain' as const;
+		}
+		const code = typeof result?.error === 'string' ? result.error : '';
+		if (
+			response.status === 401 ||
+			response.status === 403 ||
+			(response.status === 400 && AUTH_ERRORS.has(code))
+		) {
+			try {
+				const snapshot = await getAuth().api.getPermissions({ refresh: true });
+				if (
+					snapshot.did === did &&
+					!holdsDirectReportGrant(snapshot.grantedScope, target.group, collection)
+				) {
+					return 'permission' as const;
+				}
+			} catch {
+				/* session itself may have been revoked */
+			}
+			return 'revoked' as const;
+		}
+		if (response.status === 429 || code === 'RateLimitExceeded') return 'limited' as const;
+		if (response.status === 501 || code === 'MethodNotImplemented' || code === 'XRPCNotSupported')
+			return 'unsupported' as const;
+		if (response.status === 400 && INVALID_SPACE_ERRORS.has(code)) return 'invalid' as const;
+		return 'uncertain' as const;
+	} catch {
+		return 'uncertain' as const;
+	}
+}
+
+/** Server-only moderation report delivery. Direct mode writes straight to the reporter's PDS
+ *  into the team's intake Space; legacy service mode sends to a pinned Mod origin. Return only
+ *  known outcomes, never service messages, tokens, receipts or drafts. No retry after dispatch. */
 export async function deliver(locals: App.Locals, input: Input) {
 	const target = destination();
 	if (!target || target === 'invalid' || input.version !== target.version) return 'changed';
+	if (target.mode === 'direct') return deliverDirect(locals, target, input);
 	const { did, session, client } = locals;
 	if (!did || !client || session?.did !== did || input.viewer !== did) return 'session';
 	const { subject, reasonType, reason } = input;

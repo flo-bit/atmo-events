@@ -4,14 +4,31 @@
 
 ## Operator settings
 
-Set the three `REPORT_*` destination variables together. Pin one canonical HTTPS origin without a port, path or trailing slash, the receiving group's DID and a display handle including `@`. The handle is not resolved at runtime. Verify its mapping before enabling. The destination is shared across apps, without an RSVP-specific queue or membership requirement.
+Two group-reporting modes are supported. Only clearing all three destination variables (`REPORT_ORIGIN`, `REPORT_GROUP`, `REPORT_HANDLE`) returns new reports to the local `REPORTS_DB` inbox; any partial or malformed destination blocks sends.
 
-Production settings, **not local test endpoints**. The group is hosted at `https://gh1.host.atmo.garden`. Send to the reporting service, not to the group host:
+### Direct Space intake (no Mod service dependency)
+
+Set `REPORT_GROUP` and `REPORT_HANDLE`, leave `REPORT_ORIGIN` unset/empty, and keep the retired Mod origin in `REPORT_PREVIOUS_ORIGINS`:
+
+```ini
+REPORT_GROUP=did:plc:yk5bfk7xzezvcoyfr36wv2r3
+REPORT_HANDLE=@moderation.atmo.foundation
+REPORT_PREVIOUS_ORIGINS=https://mod.atmo.works
+MODERATOR_DIDS=did:plc:b63bmauox6z5rbibwrhxrdnw
+MODERATION_SOURCE_DIDS=did:plc:yk5bfk7xzezvcoyfr36wv2r3
+```
+
+In direct mode, RSVP requests a minimal `space:` create grant (`space:tools.atmo.moderation.intake?authority=<group>&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create`) and calls `com.atproto.space.createRecord` directly on the reporter's own PDS into `at:space/<group>/tools.atmo.moderation.intake/self`. Submission has no runtime dependency on `mod.atmo.works` and never falls back to the legacy service on uncertain errors. A 200 from the reporter's PDS confirms local submission only; background notification to `gh1.host.atmo.garden` is asynchronous. Before enabling direct mode in `apps/web/wrangler.jsonc`, provision `tools.atmo.moderation.intake/self` on the group host first (writes before the Space exists are not tracked until the sender writes again).
+
+### Legacy Mod service intake (current production / rollback)
+
+Set all three `REPORT_*` destination variables together (`REPORT_ORIGIN`, `REPORT_GROUP`, `REPORT_HANDLE`). If rolling back from direct mode to legacy service intake (or rotating `REPORT_GROUP`), list the former direct group DID in `REPORT_PREVIOUS_GROUPS` so existing direct-intake sessions keep upgrading unrelated permissions cleanly:
 
 ```ini
 REPORT_ORIGIN=https://mod.atmo.works
 REPORT_GROUP=did:plc:yk5bfk7xzezvcoyfr36wv2r3
 REPORT_HANDLE=@moderation.atmo.foundation
+REPORT_PREVIOUS_GROUPS=did:plc:yk5bfk7xzezvcoyfr36wv2r3
 MODERATOR_DIDS=did:plc:b63bmauox6z5rbibwrhxrdnw
 MODERATION_SOURCE_DIDS=did:plc:yk5bfk7xzezvcoyfr36wv2r3
 ```
@@ -24,7 +41,7 @@ The existing Contrail 0.41.0 moderation configuration already registers `tools.a
 
 1. Review the operational and privacy requirements below. Verify current public actions in both trusted repos before switching: the group may already have decisions from other apps. Confirm the deployment uses the intended production variables and existing D1, OAuth, KV and cron bindings. Do not mix Workers or CLI writers with different policies against one database.
 2. From the repository root run `pnpm install --frozen-lockfile`, checks below and `pnpm build`. **A push to `main` automatically deploys through Cloudflare. No manual Wrangler deploy is needed.** Complete review before pushing. The canonical `apps/web/wrangler.jsonc` points at the generated `.svelte-kit/worker.js` wrapper, which must retain `scheduled()` and the one-minute cron. No new secret, database, schema migration, cursor reset, generation switch or backfill is required for incremental ingestion.
-3. On first Contrail initialization the existing projection updates `moderation_sources` and the `moderation_policy_applied` key in `_contrail_meta`. Expect a source-change warning. Verify both rows with `SELECT did, moderator, enforced FROM moderation_sources WHERE moderator = 1` and the current reporting RPC in `/oauth-client-metadata.json`. Keep the projection epoch and check cron logs for ingest and reconciliation failures. Jetstream includes new actions; cron also reconciles public records from the authors' PDSes within a shared time budget (up to 10 pages and 1,000 records per author). This can apply existing actions, not just future reports. A timeout, cap or incomplete listing can delay updates and deletions. A successful cron HTTP response alone is not evidence that reconciliation completed.
+3. On first Contrail initialization the existing projection updates `moderation_sources` and the `moderation_policy_applied` key in `_contrail_meta`. Expect a source-change warning. Verify both rows with `SELECT did, moderator, enforced FROM moderation_sources WHERE moderator = 1` and the current reporting scope in `/oauth-client-metadata.json`. Keep the projection epoch and check cron logs for ingest and reconciliation failures. Jetstream includes new actions; cron also reconciles public records from the authors' PDSes within a shared time budget (up to 10 pages and 1,000 records per author). This can apply existing actions, not just future reports. A timeout, cap or incomplete listing can delay updates and deletions. A successful cron HTTP response alone is not evidence that reconciliation completed.
 4. Runtime queries, notifications and scheduled ingestion share the Worker config. Generation and Contrail CLI commands use shell variables instead of Wrangler's production vars. Keep both DID lists identical for any writer. The remote CLI configuration refuses implicit defaults; the local wrapper also reads these variables from `.env`. No CLI write is part of this rollout.
 
 ### Rotation and rollback
@@ -39,13 +56,13 @@ These origins **never receive reports** and add no client metadata or login perm
 
 Only clearing all three intake settings returns new reports to the local inbox. A partial destination blocks sends. To stop trusting the group separately, remove it from `MODERATION_SOURCE_DIDS` and leave `MODERATOR_DIDS` intact. Check the source rows again. **This does not undo materialized hides.** Contrail does not retroactively rebuild `moderation_hidden` on a policy change. If decisions were already ingested, review affected subjects and plan correction separately. Do not delete public group decisions to roll back one app, clear tables, rewind the stream or promise a full historical rebuild from an incremental switch. Keep privacy and reporting copy aligned with any rollback.
 
-The personal OAuth client declares only the current `rpc?aud=did:web:<host>%23atmo_mod&lxm=tools.atmo.moderation.createReport` in addition to existing permissions. It supplies exact current and former method/audience selectors to `replayGrantedRpc`. The delegated group client is unchanged. Login and signup explicitly select normal scopes. After partial consent, an unrelated permission request does not retry the declined RPC. If already granted and still declared, it is retained. An upgrade can drop a retired standalone grant with matching history, not unrelated permissions. Changing the group on the same origin does not change the OAuth audience. Disabling is not revocation. Deploy settings consistently: stale concurrent flows, incomplete history or loopback client ID changes can still require restarting authorization.
+The personal OAuth client declares the current direct `space:` scope or legacy `rpc?aud=did:web:<host>%23atmo_mod&lxm=tools.atmo.moderation.createReport`, plus former direct scopes listed in `REPORT_PREVIOUS_GROUPS`. It supplies exact current and former method/audience selectors to `replayGrantedRpc`. The delegated group client is unchanged. Login and signup explicitly select normal scopes. After partial consent, an unrelated permission request does not retry the declined RPC. If already granted and still declared, it is retained. An upgrade can drop a retired standalone grant with matching history, not unrelated permissions. Changing the group on the same origin does not change the OAuth audience. Disabling is not revocation. Deploy settings consistently: stale concurrent flows, incomplete history or loopback client ID changes can still require restarting authorization.
 
 ## Reporting flow and delivery limits
 
-On Report, a signed-in person without access sees Kit's permission step. Only Continue starts a reporting upgrade. The return is the same pathname with a random fragment, not a draft. A ten-minute tab-local fingerprint binds it to the viewer, destination and public subject including event CID. It is consumed once. Blocked storage prevents starting this flow. A changed page, denied grant or expired return requires manual reopening. No report is sent until Send report. Drafts are not restored across navigation.
+On Report, a signed-in person without access sees a permission step. Only Continue starts a reporting upgrade. The return is the same pathname with a random fragment, not a draft. A ten-minute tab-local fingerprint binds it to the viewer, destination and public subject including event CID. It is consumed once. Blocked storage prevents starting this flow. A changed page, denied grant or expired return requires manual reopening. No report is sent until Send report. Drafts are not restored across navigation.
 
-The same-origin remote command checks the session and grant, validates the public account or event reference, obtains method-bound service auth and sends only the service bearer and report to the pinned origin. It does not look up the latest event or prove a claim. A personal authorization refusal triggers a token recheck. If permission disappeared, Continue is offered again. If the PDS still advertises access or the session cannot refresh, use a fresh sign-in. Service errors never request additional OAuth access.
+The same-origin remote command checks the session and grant and validates the public account or event reference. In direct mode it writes a private Space record with the reporter’s authenticated PDS client. Only in legacy mode does it obtain method-bound service auth and send the service bearer and report to the pinned origin. It does not look up the latest event or prove a claim. A personal authorization refusal triggers a token recheck. If permission disappeared, Continue is offered again. If the PDS still advertises access or the session cannot refresh, use a fresh sign-in. Service errors never request additional OAuth access.
 
 A receipt confirms intake only. A timeout, malformed receipt or `DeliveryUnconfirmed` may follow a write. The form blocks another dispatch for that mounted subject after an uncertain result. Check with the moderators before retrying. The service deduplicates identical submissions for 24 hours; changed input, expiry or lost service state can allow duplicates. There is no durable app outbox, automatic retry or exactly-once guarantee.
 

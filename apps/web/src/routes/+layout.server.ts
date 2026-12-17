@@ -1,5 +1,5 @@
 import { hasCapability } from '@svelte-atproto/oauth/permissions';
-import { destination } from '#lib/moderation/destination.server.js';
+import { destination, holdsDirectReportGrant } from '#lib/moderation/destination.server.js';
 import { env } from 'cloudflare:workers';
 import type { LayoutServerLoad } from './$types';
 import { getViewerProfileFromContrail } from '#lib/contrail.js';
@@ -33,7 +33,10 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			const snapshot = await getAuth().api.getPermissions();
 			if (snapshot.did === locals.did) {
 				canPostToBluesky = hasCapability(snapshot.grantedScope, blueskyPostCapability);
-				granted = hasCapability(snapshot.grantedScope, reports.capability);
+				granted =
+					reports.mode === 'direct'
+						? holdsDirectReportGrant(snapshot.grantedScope, reports.group)
+						: hasCapability(snapshot.grantedScope, reports.capability);
 			}
 		} else canPostToBluesky = await getAuth().api.can(blueskyPostCapability);
 	} catch {
@@ -50,13 +53,22 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 					reporting:
 						reports === 'invalid' || granted === undefined
 							? null
-							: {
-									recipient: reports.recipient,
-									scope: reports.scope,
-									capability: reports.capability,
-									version: reports.version,
-									granted
-								}
+							: reports.mode === 'direct'
+								? {
+										mode: 'direct' as const,
+										recipient: reports.recipient,
+										scope: reports.scope,
+										version: reports.version,
+										granted
+									}
+								: {
+										mode: 'service' as const,
+										recipient: reports.recipient,
+										scope: reports.scope,
+										capability: reports.capability,
+										version: reports.version,
+										granted
+									}
 				}
 			: {}),
 		...groups()

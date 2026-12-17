@@ -63,6 +63,32 @@ describe('viewer permission state', () => {
 			delete env.REPORT_HANDLE;
 		}
 	});
+	it('evaluates direct Space reporting grants from the same token snapshot', async () => {
+		Object.assign(env, {
+			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_HANDLE: '@mods.example'
+		});
+		try {
+			const did = 'did:plc:alice';
+			const scope =
+				'space:tools.atmo.moderation.intake?authority=did:plc:aaaaaaaaaaaaaaaaaaaaaaaa&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create';
+			for (const granted of [false, true]) {
+				mocks.getPermissions.mockResolvedValue({
+					did,
+					requestedScope: [scope],
+					grantedScope: granted ? [scope] : []
+				});
+				expect(await load(request(did))).toMatchObject({
+					reporting: { mode: 'direct', granted, scope, recipient: '@mods.example' }
+				});
+			}
+			expect(mocks.getPermissions).toHaveBeenCalledTimes(2);
+			expect(mocks.can).not.toHaveBeenCalled();
+		} finally {
+			delete env.REPORT_GROUP;
+			delete env.REPORT_HANDLE;
+		}
+	});
 	it('never grants posting to a signed-out viewer', async () => {
 		expect(await load(request(null))).toEqual({
 			did: null,

@@ -10,7 +10,21 @@ const mocks = vi.hoisted(() => ({
 	data: {
 		reporting: undefined as
 			| undefined
-			| { scope: string; version: string; recipient: string; granted: boolean; capability: object }
+			| {
+					mode: 'service';
+					scope: string;
+					version: string;
+					recipient: string;
+					granted: boolean;
+					capability: object;
+			  }
+			| {
+					mode: 'direct';
+					scope: string;
+					version: string;
+					recipient: string;
+					granted: boolean;
+			  }
 	},
 	request: vi.fn(),
 	send: vi.fn(),
@@ -34,9 +48,18 @@ const event = {
 	cid: 'first'
 } as const;
 const reporting = {
+	mode: 'service' as const,
 	version: 'v1',
 	scope: 'reportScope',
 	capability: { type: 'rpc' },
+	recipient: '@mods.example',
+	granted: true
+};
+const directReporting = {
+	mode: 'direct' as const,
+	version: 'v-direct',
+	scope:
+		'space:tools.atmo.moderation.intake?authority=did:plc:team&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create',
 	recipient: '@mods.example',
 	granted: true
 };
@@ -199,5 +222,84 @@ describe('Kit permission step', () => {
 		await button('Send report').click();
 		await expect.element(button('Continue')).toBeVisible();
 		expect(mocks.request).not.toHaveBeenCalled();
+	});
+});
+
+describe('Direct Space reporting mode', () => {
+	it('shows precise submitted vs delivered copy and blocks double submit on uncertain error', async () => {
+		mocks.data.reporting = { ...directReporting };
+		mocks.send.mockResolvedValueOnce('submitted');
+		render(ReportButton, { subject: event });
+		await button('Report').click();
+		await expect
+			.element(
+				page.getByText(
+					'Your report is saved privately on your account provider for @mods.example to review.'
+				)
+			)
+			.toBeVisible();
+		await button('Send report').click();
+		await expect
+			.element(page.getByRole('status'))
+			.toHaveTextContent(
+				'Report submitted. Your account provider saved it for @mods.example. Delivery to the moderators happens in the background and is not confirmed here.'
+			);
+		expect(mocks.legacy).not.toHaveBeenCalled();
+		expect(mocks.send).toHaveBeenCalledOnce();
+	});
+
+	it('blocks double submission and never falls back to legacy inbox on uncertain PDS failure', async () => {
+		mocks.data.reporting = { ...directReporting };
+		mocks.send.mockResolvedValue('uncertain');
+		render(ReportButton, { subject: event });
+		await button('Report').click();
+		await button('Send report').click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(
+				'Submission is uncertain. Your account provider may have saved the report. Check before sending another report, or report by email.'
+			);
+		await button('Send report').click();
+		expect(mocks.send).toHaveBeenCalledOnce();
+		expect(mocks.legacy).not.toHaveBeenCalled();
+		expect(mocks.request).not.toHaveBeenCalled();
+	});
+
+	it('requests the space scope without RPC requirements and handles old-session history errors truthfully', async () => {
+		mocks.data.reporting = { ...directReporting, granted: false };
+		mocks.request.mockRejectedValueOnce(new Error('permission_history_unavailable'));
+		render(ReportButton, { subject: account });
+		await button('Report').click();
+		await expect
+			.element(
+				page.getByText(
+					'This app needs permission on your account provider to save private reports for @mods.example in your account. Continuing requests access without sending a report.'
+				)
+			)
+			.toBeVisible();
+		await button('Continue').click();
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(
+				'Your current sign-in cannot be updated for reporting. Sign in again to continue, or report by email.'
+			);
+		expect(mocks.request).toHaveBeenCalledExactlyOnceWith(directReporting.scope, {
+			returnTo: expect.stringMatching(/#report-[\da-f-]+$/)
+		});
+		await button('Sign in again').click();
+		expect(mocks.show).toHaveBeenCalledOnce();
+	});
+
+	it('reopens with a truthful alert when returning from a PDS that did not grant the space scope', async () => {
+		mocks.data.reporting = { ...directReporting, granted: false };
+		const attempt = await beginReport(mocks.user.did, event, directReporting.version);
+		history.replaceState(null, '', attempt.returnTo);
+		render(ReportButton, { subject: event });
+		await expect
+			.element(page.getByRole('alert'))
+			.toHaveTextContent(
+				'Your account provider did not grant reporting permission. It may not support private Spaces yet, or permission was declined. Try again or report by email.'
+			);
+		expect(mocks.send).not.toHaveBeenCalled();
 	});
 });
