@@ -27,7 +27,12 @@
 				action === 'remove' ? { action, rkey, key: key! } : { action, rkey }
 			);
 		} catch {
+			// A failed removal may have reached the server, or access may have changed.
+			// Only show names again after a successful, newly authorized read.
 			data = undefined;
+			if (action === 'remove') {
+				data = await manageGuestReplies({ action: 'list', rkey }).catch(() => undefined);
+			}
 			failure = true;
 		} finally {
 			busy = false;

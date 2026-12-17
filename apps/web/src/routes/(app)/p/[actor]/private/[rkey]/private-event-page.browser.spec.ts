@@ -233,6 +233,27 @@ describe('a private event’s page', () => {
 		expect(dialog.getByRole('link').elements()).toHaveLength(2);
 		expect(dialog.getByText(/Name only/).elements()).toHaveLength(0);
 		expect(dialog.getByText('Alex', { exact: true }).elements()).toHaveLength(3);
+		expect(dialog.getByText('Names without profiles are unverified.').elements()).toHaveLength(1);
+	});
+
+	it('omits the note for an account-only group on a mixed event', async () => {
+		watchRequests();
+		const data = {
+			...guestView(),
+			viewerDid: GUEST,
+			named: [{ name: 'Alex', status: 'interested' }],
+			attendees: {
+				going: [{ did: HOST, name: 'Host', status: 'going' }],
+				goingCount: 1,
+				interested: [],
+				interestedCount: 0
+			}
+		};
+		await render(EventPage, { data } as never);
+		await page.getByRole('button', { name: /1 Going/i }).click();
+		const dialog = page.getByRole('dialog');
+		await expect.element(dialog).toBeVisible();
+		expect(dialog.getByText(/unverified/).elements()).toHaveLength(0);
 	});
 
 	it('asks a guest who answers Going to share nothing', async () => {
@@ -336,6 +357,40 @@ describe('a private event’s page, for its host', () => {
 		await page.getByRole('button', { name: 'Remove access' }).click();
 		expect(mocks.remove).toHaveBeenCalledWith({ rkey: '3kabc', did: GUEST });
 		mocks.remove.mockClear();
+	});
+
+	it('avoids a partial warning during loading and rechecks access after removal errors', async () => {
+		watchRequests();
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', HOST);
+		mocks.user.did = HOST;
+		const replies = {
+			granted: true,
+			enabled: true,
+			replies: [{ key: 'one', name: 'Alex', status: 'going' }]
+		};
+		const initial = Promise.withResolvers<typeof replies>();
+		mocks.manage
+			.mockReturnValueOnce(initial.promise)
+			.mockRejectedValueOnce({ status: 409 })
+			.mockResolvedValueOnce(replies)
+			.mockRejectedValueOnce({ status: 401 })
+			.mockRejectedValueOnce({ status: 401 });
+		await render(GuestsPage, { data: hostView() } as never);
+		await expect.element(page.getByText(/Loading RSVPs/)).toBeVisible();
+		expect(page.getByText(/Some guests or answers/).elements()).toHaveLength(0);
+		expect(page.getByRole('heading', { name: 'Guest list', exact: true }).elements()).toHaveLength(
+			1
+		);
+		initial.resolve(replies);
+		const remove = page.getByRole('button', { name: 'Remove reply' });
+		await remove.click();
+		await expect.element(page.getByRole('alert')).toBeVisible();
+		await expect.element(page.getByText('Alex', { exact: true })).toBeVisible();
+		expect(mocks.manage).toHaveBeenLastCalledWith({ action: 'list', rkey: '3kabc' });
+		await remove.click();
+		await expect.element(page.getByText('Alex', { exact: true })).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 	});
 
 	it('searches and filters the combined list and removes by reply key, not by name', async () => {

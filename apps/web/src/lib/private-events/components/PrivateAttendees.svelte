@@ -66,6 +66,11 @@
 	{/if}
 {/each}
 <Modal bind:open title={`${ANSWER_WORDS[selected]} (${groups[selected].length})`}>
+	{#if groups[selected].some((person) => !person.account)}
+		<p class="text-base-600 dark:text-base-400 px-6 pb-3 text-sm">
+			Names without profiles are unverified.
+		</p>
+	{/if}
 	<ul class="max-h-80 space-y-3 overflow-y-auto px-6 pb-6">
 		{#each groups[selected] as person (person)}
 			<li><GuestIdentity {...person} /></li>

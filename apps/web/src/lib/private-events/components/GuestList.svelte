@@ -20,9 +20,8 @@
 	let settings = $state<GuestResponseSettings>();
 	let replies = $state<HostReplies>();
 	let allowNames = $derived(guestResponsesAllowed(data.actorDid));
-	let partial = $derived(
-		data.guestsCapped || data.answersUnread || (allowNames && !replies?.granted)
-	);
+	let awaitingReplies = $derived(allowNames && !replies);
+	let partial = $derived(data.guestsCapped || data.answersUnread || replies?.granted === false);
 	const labels = { ...ANSWER_WORDS, invited: 'Invited', unread: 'Answer unavailable' };
 	let rows = $derived([
 		...data.guests.map((account) => ({
@@ -106,7 +105,10 @@
 	</form>
 	{#if failure}<p role="alert" class="mt-2 text-sm">{failure}</p>{/if}
 	<section class="border-base-200 dark:border-base-800 mt-8 border-t pt-6">
-		<h2 class="mb-3 text-lg font-semibold">Guest list ({rows.length}{partial ? '+' : ''})</h2>
+		<h2 class="mb-3 text-lg font-semibold">
+			Guest list{#if !awaitingReplies}
+				({rows.length}{partial ? '+' : ''}){/if}
+		</h2>
 		<div class="flex gap-2">
 			<div class="min-w-0 flex-1">
 				<Input
@@ -153,7 +155,7 @@
 					</li>
 				{/each}
 			</ul>
-		{:else if !partial || rows.length}
+		{:else if (!partial && !awaitingReplies) || rows.length}
 			<p class="text-base-600 dark:text-base-400 mt-4 text-sm">
 				{rows.length ? 'No matching guests.' : 'No guests yet.'}
 			</p>
