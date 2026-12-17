@@ -29,9 +29,14 @@ it('pins the production group independently for private intake and public action
 		group: did,
 		recipient: '@moderation.atmo.foundation'
 	});
-	expect(reportPermissions().scope).toEqual([
-		'rpc?aud=did:web:mod.atmo.works%23atmo_mod&lxm=tools.atmo.moderation.createReport'
-	]);
+	const rpc = 'rpc?aud=did:web:mod.atmo.works%23atmo_mod&lxm=tools.atmo.moderation.createReport';
+	const intake = `space:tools.atmo.moderation.intake?authority=${did}&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create`;
+	expect(destination()).toMatchObject({ scope: rpc });
+	expect(reportPermissions()).toEqual({
+		scope: [rpc, intake],
+		replayGrantedRpc: [rpc],
+		replayGrantedScopes: [intake]
+	});
 	expect(moderationConfig(env)).toEqual({
 		moderators: ['did:plc:b63bmauox6z5rbibwrhxrdnw', did],
 		reports: false

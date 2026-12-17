@@ -73,6 +73,8 @@ function configured(config: Parameters<typeof reportPermissions>[0] = settings) 
 		cookieSecret: 'synthetic-only-cookie-secret-for-test',
 		scope: [...existing, CONNECTION_SCOPE, ...policy.scope],
 		replayGrantedRpc: policy.replayGrantedRpc,
+		replayGrantedScopes: policy.replayGrantedScopes,
+		signupPDS: 'https://pds.example.com',
 		sessions
 	});
 }
@@ -115,6 +117,32 @@ async function addMeet() {
 		grantedScope: expected
 	});
 }
+
+it('stages the exact Space without requesting it at login, signup, Report or Meet after refusal', async () => {
+	const bridge = {
+		...settings,
+		REPORT_GROUP: 'did:plc:yk5bfk7xzezvcoyfr36wv2r3',
+		REPORT_ORIGIN: 'https://mod.atmo.works'
+	};
+	const [rpc, intake] = reportPermissions(bridge).scope;
+	expect(intake).toMatch(/^space:/);
+	auth = configured(bridge);
+	const requested = (flow: { url: string | null }) =>
+		fake.requests.get(new URL(flow.url!).searchParams.get('state')!);
+	for (const input of [{ handle: fake.did }, { signup: true as const }]) {
+		const tokens = requested(await auth.api.startLogin(input));
+		expect(tokens).toContain('atproto');
+		expect(tokens).not.toContain(intake);
+		// RSVP always supplies explicit login/signup scopes. Only exact selectors
+		// (not historical RPC selectors) filter the SDK's omitted-scope default.
+		expect(requested(await auth.api.startLogin({ ...input, scope: existing }))).toEqual(existing);
+	}
+	const probe = await auth.api.requestPermissions({ scope: intake });
+	expect(requested(probe)).toEqual([...existing, intake]);
+	await finish(probe, existing, '/?error=permissions_missing');
+	expect(requested(await auth.api.requestPermissions({ scope: rpc }))).toEqual([...existing, rpc]);
+	await addMeet();
+});
 
 it('partial consent omits reporting from Meet and preserves Meet on explicit retry', async () => {
 	await finish(

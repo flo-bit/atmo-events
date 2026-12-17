@@ -49,6 +49,25 @@ describe('OAuth library configuration', () => {
 			})
 		);
 	});
+	it('selects the personal intake declaration for granted-only replay', async () => {
+		const { env } = await import('cloudflare:workers');
+		Object.assign(env, {
+			REPORT_GROUP: 'did:plc:yk5bfk7xzezvcoyfr36wv2r3',
+			REPORT_HANDLE: '@moderation.atmo.foundation',
+			REPORT_ORIGIN: 'https://mod.atmo.works'
+		});
+		const { getAuth } = await import('./oauth');
+		getAuth();
+		const config = mocks.create.mock.calls[0][0];
+		const intake =
+			'space:tools.atmo.moderation.intake?authority=did:plc:yk5bfk7xzezvcoyfr36wv2r3&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create';
+		expect(config.scope).toContain(intake);
+		expect(config.replayGrantedScopes).toEqual([intake]);
+		expect(config.metadataPath).toBeUndefined();
+		delete env.REPORT_GROUP;
+		delete env.REPORT_HANDLE;
+		delete env.REPORT_ORIGIN;
+	});
 	it('normalizes a tunnel URL with a trailing slash before configuring OAuth', async () => {
 		const { env } = await import('cloudflare:workers');
 		env.OAUTH_PUBLIC_URL = 'https://atmo.example/';

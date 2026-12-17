@@ -2,6 +2,16 @@
 
 `apps/web/wrangler.jsonc` configures the production Worker. Private intake and public enforcement are separate choices. Sending a report never creates a public action or automatically hides anything. Old reports stay in `REPORTS_DB` and `/mod` remains available to personal moderators. Email remains a separate choice.
 
+## Temporary metadata bridge
+
+This build still sends **only** to Mod. The personal `/oauth-client-metadata.json` declares the existing RPC plus the exact token below for the production team. No login, signup or Report button requests this new permission. Do not remove the RPC, change the client ID or switch delivery until the new permission is accepted by the providers in scope.
+
+```text
+space:tools.atmo.moderation.intake?authority=did:plc:yk5bfk7xzezvcoyfr36wv2r3&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create
+```
+
+After separate approval and provider cache expiry, use a dedicated tester's pre-existing RSVP session without the report RPC. Verify the served declaration and original client ID. For a permission-only check, use a reviewed browser-local override of the Report confirmation handler on that tester's browser only. Replace its permission request with the installed SDK's `requestPermissions(exactToken, { returnTo: '/' })` using the literal above, without RPC requirements, and stop there. Never override server checks or share cookies or callback URLs. Click Report, explicitly confirm, inspect provider consent and verify the actual grant in the provider's authorized apps view. Never click Send. Remove the override, reload, verify ordinary sign-in and unrelated upgrades, and repeat with refusal on a separate test session. If the check or grant inspection is unavailable, mark it unverified and hold the switch. No test route or production override is required.
+
 ## Operator settings
 
 Set the three `REPORT_*` destination variables together. Pin one canonical HTTPS origin without a port, path or trailing slash, the receiving group's DID and a display handle including `@`. The handle is not resolved at runtime. Verify its mapping before enabling. The destination is shared across apps, without an RSVP-specific queue or membership requirement.

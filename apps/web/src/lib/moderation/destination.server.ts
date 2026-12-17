@@ -28,8 +28,22 @@ export function reportPermissions(settings: Settings = env) {
 		const rpc = reportRpc(origin?.trim());
 		if (rpc) selectors.add(rpc.scope);
 	}
+	// Metadata bridge only. The Report button and delivery still use the RPC above.
+	const scope = current && current !== 'invalid' ? [current.scope] : [];
+	const replayGrantedScopes: string[] = [];
+	if (
+		current &&
+		current !== 'invalid' &&
+		current.group === 'did:plc:yk5bfk7xzezvcoyfr36wv2r3' &&
+		current.origin === 'https://mod.atmo.works'
+	) {
+		const intake = `space:tools.atmo.moderation.intake?authority=${current.group}&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create`;
+		scope.push(intake);
+		replayGrantedScopes.push(intake);
+	}
 	return {
-		scope: current && current !== 'invalid' ? [current.scope] : [],
+		scope,
+		replayGrantedScopes,
 		replayGrantedRpc: [...selectors]
 	};
 }
