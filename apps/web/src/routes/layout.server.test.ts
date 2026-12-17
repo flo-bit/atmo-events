@@ -34,16 +34,31 @@ describe('viewer permission state', () => {
 		expect(data).not.toHaveProperty('preferredSocialClient');
 		expect(mocks.preferredClient).not.toHaveBeenCalled();
 	});
-	it('shares one token snapshot with reporting and does not infer a grant from requests', async () => {
+	it('blocks reporting when a retired service origin is still configured', async () => {
 		Object.assign(env, {
 			REPORT_ORIGIN: 'https://mod.example.com',
 			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
 			REPORT_HANDLE: '@mods.example'
 		});
 		try {
+			expect(await load(request('did:plc:alice'))).toMatchObject({ reporting: null });
+			expect(await load(request(null))).not.toHaveProperty('reporting');
+			expect(mocks.getPermissions).not.toHaveBeenCalled();
+		} finally {
+			delete env.REPORT_ORIGIN;
+			delete env.REPORT_GROUP;
+			delete env.REPORT_HANDLE;
+		}
+	});
+	it('evaluates direct Space reporting grants from the same token snapshot', async () => {
+		Object.assign(env, {
+			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_HANDLE: '@mods.example'
+		});
+		try {
 			const did = 'did:plc:alice';
 			const scope =
-				'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport';
+				'space:tools.atmo.moderation.intake?authority=did:plc:aaaaaaaaaaaaaaaaaaaaaaaa&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create';
 			for (const granted of [false, true]) {
 				mocks.getPermissions.mockResolvedValue({
 					did,
@@ -51,14 +66,12 @@ describe('viewer permission state', () => {
 					grantedScope: granted ? [scope] : []
 				});
 				expect(await load(request(did))).toMatchObject({
-					reporting: { granted, scope, recipient: '@mods.example' }
+					reporting: { mode: 'direct', granted, scope, recipient: '@mods.example' }
 				});
 			}
-			expect(await load(request(null))).not.toHaveProperty('reporting');
 			expect(mocks.getPermissions).toHaveBeenCalledTimes(2);
 			expect(mocks.can).not.toHaveBeenCalled();
 		} finally {
-			delete env.REPORT_ORIGIN;
 			delete env.REPORT_GROUP;
 			delete env.REPORT_HANDLE;
 		}

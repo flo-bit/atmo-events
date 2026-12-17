@@ -33,9 +33,9 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'reports',
 			title: 'Reports and moderation',
 			paragraphs: [
-				'When you send a report in the app, atmo.rsvp sends your account identifier, the event or account reference, the reason and any details through mod.atmo.works to @moderation.atmo.foundation. This group handles reports from multiple apps.',
-				'Reports are private, not anonymous. Group moderators and the operators of the app, reporting service and group host (gh1.host.atmo.garden) may have access. Email goes separately to reports@atmo.social and includes your email address and anything you send.',
-				'A moderation decision can publicly identify an event or account and affect other apps that trust the same group. The public action does not include your private report or case notes.'
+				'Reports to @moderation.atmo.foundation include your account identifier, the event or account you report, the reason and any details you provide. The group handles reports from multiple apps. atmo.rsvp creates a private record in your account. Your provider notifies the group host in the background. Submission confirms storage, not delivery.',
+				'Reports are private, not anonymous or end-to-end encrypted. Moderators, atmo.rsvp, the group host (gh1.host.atmo.garden) and your account provider may have access. Edits and deletions can reach moderators after a delay. They do not erase notes or decisions. Email goes separately to reports@atmo.social and includes your email address and anything you send.',
+				'A moderation decision can publicly identify an event or account and affect other apps that trust the same group. The public action does not include your private report, reporter identity or case notes.'
 			]
 		},
 		{
@@ -71,7 +71,7 @@ export const legalDraftConfig: LegalDraftConfig = {
 			id: 'reporting',
 			title: 'How to report',
 			paragraphs: [
-				'Use Report on an event or profile to contact @moderation.atmo.foundation. Reporting permission is optional. Continuing to your account provider does not send anything to the moderators. Choose Send report to submit.',
+				'Use Report on an event or profile to submit a private report to @moderation.atmo.foundation. Reporting permission is optional. It lets atmo.rsvp create private reports for that group through your account provider. Continuing to your account provider requests permission without sending a report. Choose Send report to submit.',
 				'You can also email us the link and your reason without signing in. Check the message before sending: the email link may include details you typed in the form.',
 				'For illegal content, explain why you believe it is illegal. Do not attach or redistribute illegal imagery.'
 			],

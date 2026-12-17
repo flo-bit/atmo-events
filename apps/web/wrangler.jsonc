@@ -24,7 +24,7 @@
 		// Additional public action authors only. This grants no dashboard access.
 		"MODERATION_SOURCE_DIDS": "did:plc:yk5bfk7xzezvcoyfr36wv2r3",
 		// Private intake, independent of public action trust. See docs/group-reporting.md.
-		"REPORT_ORIGIN": "https://mod.atmo.works",
+		"REPORT_PREVIOUS_ORIGINS": "https://mod.atmo.works",
 		"REPORT_GROUP": "did:plc:yk5bfk7xzezvcoyfr36wv2r3",
 		"REPORT_HANDLE": "@moderation.atmo.foundation",
 		// Reply bot. BOT_APP_PASSWORD is a secret: `wrangler secret put BOT_APP_PASSWORD`.

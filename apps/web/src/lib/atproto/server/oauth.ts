@@ -26,6 +26,8 @@ export function getAuth(): AtprotoAuth {
 		cookieSecret: env.COOKIE_SECRET,
 		clientAssertionKey: env.CLIENT_ASSERTION_KEY,
 		replayGrantedRpc: reports.replayGrantedRpc,
+		// Never replay a declined reporting permission during another upgrade.
+		replayGrantedScopes: reports.replayGrantedScopes,
 		// The beta scope is declared only so people who once asked for it can still ask for more.
 		scope: [
 			...scopes,
