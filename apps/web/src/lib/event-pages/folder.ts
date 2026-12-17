@@ -69,16 +69,47 @@ export function isSystemFile(file: File) {
 	return /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(file.name);
 }
 
-export async function readFolder(list: FileList) {
+// Capture the entry during the drop event. Directory readers may return several batches.
+export async function droppedFolder(root: FileSystemEntry | null) {
+	if (!root?.isDirectory) throw new Error('Drop one folder.');
+	const entries: FileSystemEntry[] = [root];
+	const files: File[] = [];
+	const paths = new Map<File, string>();
+	for (const entry of entries) {
+		if (entry.isDirectory) {
+			const reader = (entry as FileSystemDirectoryEntry).createReader();
+			while (true) {
+				const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+					reader.readEntries(resolve, reject)
+				);
+				if (!batch.length) break;
+				entries.push(...batch);
+				if (entries.length > 500) throw new Error('Choose a built folder with only web files.');
+			}
+		} else {
+			const file = await new Promise<File>((resolve, reject) =>
+				(entry as FileSystemFileEntry).file(resolve, reject)
+			);
+			paths.set(file, entry.fullPath.slice(1));
+			files.push(file);
+		}
+	}
+	return readFolder(files, (file) => paths.get(file)!);
+}
+
+export async function readFolder(
+	list: FileList | File[],
+	pathOf = (file: File) => file.webkitRelativePath
+) {
 	const files = [...list].filter((file) => !isSystemFile(file));
 	if (files.length > maxFiles + 1 || files.reduce((n, f) => n + f.size, 0) > maxBytes)
 		throw new Error('Choose up to 100 files and 10 MB.');
-	const root = files[0]?.webkitRelativePath.split('/')[0];
+	const root = files.length ? pathOf(files[0]).split('/')[0] : '';
 	const assets: Asset[] = [];
 	let name = root || 'Event page';
 	let scopes: string[] = [];
 	for (const file of files) {
-		const path = file.webkitRelativePath.slice(root.length + 1);
+		const path = pathOf(file).slice(root.length + 1);
 		if (path === 'manifest.json') {
 			if (file.size > 65536) throw new Error('Manifest too large.');
 			const manifest = JSON.parse(await file.text());

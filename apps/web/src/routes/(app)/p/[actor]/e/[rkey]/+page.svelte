@@ -9,6 +9,7 @@
 	import { getContext } from 'svelte';
 	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 	import { eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
+	import InvitationDesignLink from '#lib/event-pages/InvitationDesignLink.svelte';
 	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
 	import PublicPage from '#lib/event-pages/PublicPage.svelte';
 
@@ -79,6 +80,11 @@
 				: undefined}
 			loadAttendees={() => loadEventAttendees({ eventUri: data.eventData.uri })}
 		>
+			{#snippet extraActions()}
+				{#if !data.eventViewport && user.did === data.actorDid && allowedPublicEvent(data.eventData)}
+					<InvitationDesignLink href={`/p/${data.actorDid}/e/${data.eventData.rkey}/design`} />
+				{/if}
+			{/snippet}
 			{#snippet attendeeActions({ goingCount, interestedCount })}
 				{#if data.starterPacksEnabled && goingCount + interestedCount > 5}
 					{#key data.eventData.uri}

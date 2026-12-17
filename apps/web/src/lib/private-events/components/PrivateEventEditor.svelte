@@ -4,9 +4,6 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createPrivateEventAdapter } from '../editor-adapter';
 	import { holdPrivateEmbeds } from '../embeds';
-	import PagePicker from '#lib/event-pages/PagePicker.svelte';
-	import { privateCreatorAllowed } from '#lib/event-pages/creators.js';
-	import { eventPage } from '#lib/event-pages/page.js';
 	import { pictureUrl } from '../pictures';
 
 	// A host's own event.
@@ -25,26 +22,10 @@
 		displayName: user.profile?.displayName,
 		avatar: user.profile?.avatar
 	});
-	const canChoose = $derived(
-		user.did === data.actorDid && !!data.eventData.cid && privateCreatorAllowed(data.actorDid)
-	);
-	const previous = $derived(eventPage(data.eventData, data.actorDid));
-	let selection = $derived(previous);
-	let adapter = $derived(
-		createPrivateEventAdapter(viewer, () => {
-			if (!canChoose || (selection?.uri === previous?.uri && selection?.cid === previous?.cid))
-				return;
-			return { from: data.eventData.cid!, to: selection };
-		})
-	);
+	let adapter = $derived(createPrivateEventAdapter(viewer));
 </script>
 
-{#snippet customPage()}
-	<PagePicker did={data.actorDid} privateEvent bind:selection />
-{/snippet}
-
 <EventEditor
-	{...canChoose ? { eventPage: customPage } : {}}
 	eventData={data.eventData}
 	actorDid={data.actorDid}
 	rkey={data.rkey}

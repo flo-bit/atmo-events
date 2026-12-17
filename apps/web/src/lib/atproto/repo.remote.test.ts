@@ -68,6 +68,23 @@ describe('Bluesky write enforcement', () => {
 		expect(mocks.can).not.toHaveBeenCalled();
 		expect(mocks.post).toHaveBeenCalledTimes(2);
 	});
+	it('guards ordinary public edits against account changes and newer invitation designs', async () => {
+		const input = {
+			collection: 'community.lexicon.calendar.event',
+			rkey: 'event',
+			record: {}
+		} as const;
+		const editing = { did: 'did:plc:alice', rkey: 'event', cid: 'original' };
+		await expect(
+			putRecord({ ...input, editing: { ...editing, did: 'did:plc:bob' } })
+		).rejects.toMatchObject({ status: 409 });
+		expect(mocks.post).not.toHaveBeenCalled();
+		mocks.post.mockResolvedValue({ ok: false, status: 400, data: { error: 'InvalidSwap' } });
+		await expect(putRecord({ ...input, editing })).rejects.toMatchObject({ status: 409 });
+		expect(mocks.post).toHaveBeenCalledWith('com.atproto.repo.putRecord', {
+			input: { ...input, repo: editing.did, swapRecord: editing.cid }
+		});
+	});
 	it('propagates PDS write failures instead of returning a successful-looking result', async () => {
 		mocks.post.mockResolvedValue({ ok: false, status: 409, data: { error: 'InvalidSwap' } });
 		const input = {

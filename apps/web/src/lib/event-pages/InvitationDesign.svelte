@@ -1,0 +1,371 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { Button, Icon, Modal } from '@atmo-dev/kit';
+	import { ArrowLeft, Check, Eye, FolderOpen, Mail, Palette } from '@sketchyicons/svelte';
+	import { requestPermissions } from '@svelte-atproto/oauth/client';
+	import { notifyContrailOfUpdate } from '../contrail';
+	import { EVENT_COLLECTION, privateEventPath } from '../private-events/ids';
+	import { guestResponsesAllowed } from '../private-events/guest-responses';
+	import { publishScopes, type Choice, type PageRef } from './page';
+	import { droppedFolder, readFolder, type Folder } from './folder';
+	import { ownPages, saveDesign, uploadPage } from './pages.remote';
+	import { staticPreview } from './preview';
+	import PublicPage from './PublicPage.svelte';
+
+	let {
+		did,
+		rkey,
+		privateEvent,
+		name,
+		cid,
+		pin
+	}: {
+		did: string;
+		rkey: string;
+		privateEvent: boolean;
+		name: string;
+		cid: string;
+		pin: PageRef | null;
+	} = $props();
+	const back = $derived(privateEvent ? privateEventPath(did, rkey) : `/p/${did}/e/${rkey}`);
+	const guestWarning = $derived(privateEvent && guestResponsesAllowed(did));
+	let current = $derived(pin);
+	let version = $derived(cid);
+	let selected = $derived(pin);
+	let choices = $state<Choice[]>([]);
+	let cursor = $state<string>();
+	let allowed = $state(false);
+	let busy = $state('Loading templates…');
+	let message = $state('');
+	let failure = $state('');
+	let loadFailed = $state(false);
+	let dragging = $state(false);
+	let folder = $state.raw<Folder>();
+	let picker: HTMLInputElement;
+	let preview = $state(false);
+	let unavailable = $state(false);
+	const proof = $derived(folder && staticPreview(folder));
+	const changed = $derived(!same(current, selected));
+	function same(a: PageRef | null, b: PageRef | null) {
+		return a?.uri === b?.uri && a?.cid === b?.cid;
+	}
+	function title(ref: PageRef | null) {
+		if (!ref) return 'Standard invitation';
+		return choices.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
+	}
+	function choose(item: PageRef | null) {
+		selected = item ? { uri: item.uri, cid: item.cid } : null;
+		message = failure = '';
+	}
+	async function load() {
+		busy = 'Loading templates…';
+		loadFailed = false;
+		try {
+			const result = await ownPages({ did, cursor });
+			choices = [
+				...choices,
+				...result.choices.filter((item) => !choices.some((other) => same(item, other)))
+			];
+			cursor = result.cursor;
+			allowed = result.allowed;
+		} catch {
+			loadFailed = true;
+		} finally {
+			busy = '';
+		}
+	}
+	onMount(() => {
+		void load();
+	});
+	async function openFolder(read: () => Promise<Folder>) {
+		if (busy) return;
+		busy = 'Reading folder…';
+		message = failure = '';
+		try {
+			folder = await read();
+		} catch (e) {
+			failure = e instanceof Error ? e.message : 'Could not open this folder.';
+		} finally {
+			if (picker) picker.value = '';
+			busy = '';
+		}
+	}
+	async function publish() {
+		if (!folder || busy || !allowed) return;
+		busy = 'Publishing…';
+		failure = '';
+		try {
+			const item = await uploadPage({ did, ...folder });
+			choices = [item, ...choices];
+			folder = undefined;
+			choose(item);
+			message = 'Template published. Save to use it for this event.';
+		} catch {
+			failure = 'Could not publish. Check your files and permissions.';
+		} finally {
+			busy = '';
+		}
+	}
+	async function save() {
+		if (!changed || busy || folder) return;
+		busy = 'Saving…';
+		failure = message = '';
+		try {
+			version = await saveDesign({ did, rkey, privateEvent, cid: version, pin: selected });
+			current = selected;
+			message = 'Invitation saved.';
+			if (!privateEvent) void notifyContrailOfUpdate(`at://${did}/${EVENT_COLLECTION}/${rkey}`);
+		} catch {
+			failure = 'Could not save. Reload the event and check your permissions.';
+		} finally {
+			busy = '';
+		}
+	}
+</script>
+
+<!-- eslint-disable svelte/no-navigation-without-resolve -->
+<div class="mx-auto w-full max-w-2xl px-5 pt-6 pb-16 sm:px-8 sm:pt-10">
+	<a
+		href={back}
+		class="text-base-600 dark:text-base-400 inline-flex items-center gap-2 text-sm hover:underline"
+		><Icon img={ArrowLeft} size={16} />Back to event</a
+	>
+	<h1 class="mt-6 text-3xl font-semibold tracking-tight">Design invitation</h1>
+	<p class="text-base-500 mt-1 truncate">{name}</p>
+
+	{#if folder}
+		<div class="mt-7 space-y-4">
+			<h2 class="text-lg font-semibold wrap-anywhere">{folder.name}</h2>
+			{#if proof}
+				<iframe
+					title="Static folder preview"
+					class="border-base-200 h-80 w-full rounded-xl border bg-white"
+					sandbox=""
+					referrerpolicy="no-referrer"
+					srcdoc={proof}
+				></iframe>
+				<p class="text-base-500 text-sm">Static preview. Scripts and network access are off.</p>
+			{:else}
+				<p class="text-sm">
+					No static content. Review index.html below or include a preview.png for scripted designs.
+				</p>
+				<pre
+					class="bg-base-100 dark:bg-base-800 max-h-52 overflow-auto rounded-xl p-4 text-xs">{new TextDecoder().decode(
+						folder.files.find((file) => file.path === 'index.html')?.bytes.slice(0, 8000)
+					)}</pre>
+			{/if}
+			<details class="text-sm">
+				<summary class="cursor-pointer">Files to publish ({folder.files.length})</summary>
+				<ul class="mt-2 max-h-44 overflow-auto">
+					{#each folder.files as file (file.path)}<li>{file.path}</li>{/each}
+				</ul>
+			</details>
+			<p class="text-sm">
+				<strong>All files will be public</strong>, even after you remove the design. Leave out
+				personal details and private event information.
+			</p>
+			<div class="flex flex-wrap gap-2">
+				{#if allowed}
+					<Button disabled={!!busy} onclick={publish}>Publish template</Button>
+				{:else}
+					<p class="w-full text-sm">
+						After granting permission, choose the folder again. Nothing is published automatically.
+					</p>
+					<Button
+						disabled={!!busy}
+						onclick={() =>
+							requestPermissions(publishScopes, { returnTo: location.pathname }).catch(
+								() => (failure = 'Could not request permission.')
+							)}>Allow publishing</Button
+					>
+				{/if}
+				<Button
+					variant="ghost"
+					disabled={!!busy}
+					onclick={() => {
+						folder = undefined;
+						failure = '';
+					}}>Cancel</Button
+				>
+			</div>
+		</div>
+	{:else}
+		<div
+			class="border-base-200 dark:border-base-800 mt-7 flex flex-wrap items-center gap-3 border-b pb-6"
+		>
+			<div
+				class="bg-accent-50 text-accent-700 dark:bg-accent-950 dark:text-accent-300 flex size-14 items-center justify-center rounded-xl"
+			>
+				<Icon img={current ? Palette : Mail} size={28} />
+			</div>
+			<div class="min-w-0 flex-1">
+				<p class="text-base-500 text-sm">Current design</p>
+				<p class="truncate font-medium">{title(current)}</p>
+			</div>
+			{#if current}<Button
+					size="sm"
+					variant="secondary"
+					disabled={!!busy}
+					onclick={() => choose(null)}>Remove</Button
+				>{/if}
+		</div>
+		<h2 class="mt-6 mb-3 font-semibold">Your templates</h2>
+		{#if choices.length}
+			<div class="grid max-h-80 grid-cols-2 gap-3 overflow-y-auto p-1 sm:grid-cols-3">
+				{#each choices as item (item)}
+					<button
+						type="button"
+						class="template border-base-200 hover:border-base-400 dark:border-base-700 relative min-w-0 rounded-xl border p-3 text-left"
+						disabled={!!busy}
+						aria-pressed={same(item, selected)}
+						onclick={() => choose(item)}
+					>
+						<span
+							aria-hidden="true"
+							class="bg-base-100 dark:bg-base-800 relative mb-3 flex h-20 items-center justify-center overflow-hidden rounded-lg font-serif text-3xl italic"
+						>
+							{item.name
+								.split(/\s+/)
+								.slice(0, 2)
+								.map((word) => Array.from(word)[0])
+								.join('')
+								.toUpperCase()}
+							{#if item.artwork}<img
+									src={item.artwork}
+									loading="lazy"
+									alt=""
+									referrerpolicy="no-referrer"
+									class="absolute inset-0 size-full object-cover"
+									onerror={(e) => e.currentTarget.setAttribute('hidden', '')}
+								/>{/if}
+						</span>
+						<span class="block truncate text-sm font-medium">{item.name}</span>
+						{#if same(item, selected)}<span
+								class="bg-accent-600 absolute top-2 right-2 rounded-full p-1 text-white"
+								><Icon img={Check} size={14} /></span
+							>{/if}
+					</button>
+				{/each}
+			</div>
+		{:else if !busy && !loadFailed}
+			<p class="text-base-500 mb-3 text-sm">No templates yet. Start with a built website folder.</p>
+		{/if}
+		{#if loadFailed}<p role="alert" class="text-sm">Could not load templates.</p>{/if}
+		{#if cursor || loadFailed}<Button variant="ghost" disabled={!!busy} onclick={load}
+				>{loadFailed ? 'Retry' : 'Load more'}</Button
+			>{/if}
+		<button
+			type="button"
+			disabled={!!busy}
+			class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
+			class:dragging
+			onclick={() => picker.click()}
+			ondragover={(e) => {
+				e.preventDefault();
+				dragging = true;
+			}}
+			ondragleave={() => (dragging = false)}
+			ondrop={(e) => {
+				e.preventDefault();
+				dragging = false;
+				const items = e.dataTransfer?.items;
+				const root = items?.length === 1 ? items[0].webkitGetAsEntry?.() : null;
+				void openFolder(() => droppedFolder(root));
+			}}
+		>
+			<Icon img={FolderOpen} size={24} />
+			<span
+				>Drop a folder or <span class="text-accent-700 dark:text-accent-300 font-medium"
+					>choose one</span
+				></span
+			>
+			<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
+		</button>
+		{#if selected || changed}
+			<div class="mt-6 space-y-3">
+				{#if changed}<p class="font-medium wrap-anywhere">
+						{selected ? `Use ${title(selected)}?` : 'Switch to the standard invitation?'}
+					</p>{/if}
+				{#if privateEvent && selected}<p class="text-sm">
+						Use only trusted templates. They can share private event details and each viewer’s own
+						RSVP.
+					</p>{/if}
+				{#if changed && guestWarning}<p class="text-sm">
+						If you accept RSVPs by name, turn them back on in Guests after saving.
+					</p>{/if}
+				<div class="flex flex-wrap gap-2">
+					{#if selected}<Button
+							variant="secondary"
+							disabled={!!busy}
+							onclick={() => {
+								unavailable = false;
+								preview = true;
+							}}><Icon img={Eye} size={16} /> Preview</Button
+						>{/if}
+					{#if changed}
+						<Button disabled={!!busy} onclick={save}
+							>{!selected ? 'Save removal' : current ? 'Replace design' : 'Save design'}</Button
+						>
+						<Button variant="ghost" disabled={!!busy} onclick={() => choose(current)}>Cancel</Button
+						>
+					{/if}
+				</div>
+			</div>
+		{/if}
+	{/if}
+	<input
+		type="file"
+		hidden
+		webkitdirectory
+		multiple
+		bind:this={picker}
+		onchange={() => {
+			if (picker.files?.length) void openFolder(() => readFolder(picker.files!));
+		}}
+	/>
+	{#if failure}<p class="mt-3 text-sm" role="alert">{failure}</p>{/if}
+	{#if busy || message}<p class="mt-3 text-sm" role="status">
+			{busy || message}
+			{#if guestWarning && message && !changed}<a href={`${back}/guests`} class="underline"
+					>Manage RSVPs in Guests</a
+				>{/if}
+		</p>{/if}
+</div>
+<!-- eslint-enable svelte/no-navigation-without-resolve -->
+<svelte:head><meta name="referrer" content="no-referrer" /></svelte:head>
+<Modal bind:open={preview} title="Preview with sample details">
+	{#if unavailable}<p role="status">
+			Preview unavailable. Check that the template is still published.
+		</p>
+	{:else if preview && selected}
+		<PublicPage
+			{did}
+			selection={selected}
+			event={{ uri: `at://${did}/${EVENT_COLLECTION}/preview`, cid: selected.cid }}
+			value={{
+				$type: EVENT_COLLECTION,
+				name: 'Garden party',
+				startsAt: '2030-07-12T18:00:00Z',
+				description: 'An evening in the garden.'
+			}}
+			initial={null}
+			totals={{ going: 12, interested: 3 }}
+			onfailure={() => (unavailable = true)}
+			onexit={() => (preview = false)}
+		/>
+	{/if}
+</Modal>
+
+<style>
+	.template[aria-pressed='true'],
+	.dragging {
+		border-color: var(--color-accent-500);
+		box-shadow: 0 0 0 1px var(--color-accent-500);
+	}
+	.template[aria-pressed='true'] > span:first-child {
+		background: color-mix(in srgb, var(--color-accent-500) 12%, transparent);
+	}
+	.drop > :global(*) {
+		pointer-events: none;
+	}
+</style>

@@ -117,6 +117,7 @@ describe('drafts of an edit to your own event', () => {
 			.toHaveBeenCalledWith(
 				expect.objectContaining({
 					rkey: '3kdinner',
+					editing: { did: ALICE, rkey: '3kdinner', cid: 'cid' },
 					record: expect.objectContaining({ name: 'Dinner with a band', atmoPage })
 				})
 			);

@@ -1,4 +1,3 @@
-import type { PageRef } from '#lib/event-pages/page.js';
 import { goto } from '$app/navigation';
 import { resolve } from '$app/paths';
 import {
@@ -12,13 +11,9 @@ import { cancelPrivateEvent, savePrivateEvent } from './private-events.remote';
 /** The in-app adapter, with every write sent to the event's space, and nothing about it to the
  *  index. A picture is uploaded to the host's own repo as any is, and only the event's record in its
  *  space cites it, so the host's server gives it out only to the people on the event's list. */
-export function createPrivateEventAdapter(
-	viewer: EditorViewer,
-	pageChange?: () => { from: string | null; to: PageRef | null } | undefined
-): EditorAdapter {
+export function createPrivateEventAdapter(viewer: EditorViewer): EditorAdapter {
 	function save(rkey: string, record: Record<string, unknown>) {
-		const change = pageChange?.();
-		return savePrivateEvent({ rkey, record, ...(change && { pageChange: change }) });
+		return savePrivateEvent({ rkey, record });
 	}
 	return {
 		...createInAppAdapter({ viewer }),
