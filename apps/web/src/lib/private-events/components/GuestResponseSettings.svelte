@@ -3,11 +3,11 @@
 	import { Button } from '@atmo-dev/kit';
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { manageGuestReplies } from '../guest-responses.remote';
-	import { hostScopes } from '../scopes';
+	import { HOST_SCOPES } from '../scopes';
 	import { ANSWER_WORDS } from '../ids';
 	import type { HostReplies } from '../guest-responses';
 
-	let { rkey, hostDid }: { rkey: string; hostDid: string } = $props();
+	let { rkey }: { rkey: string } = $props();
 	let data = $state<HostReplies>();
 	let busy = $state(false);
 	let failure = $state(false);
@@ -16,7 +16,7 @@
 		failure = false;
 		try {
 			if (action === 'grant') {
-				await requestPermissions([...hostScopes(hostDid)], { returnTo: location.pathname });
+				await requestPermissions([...HOST_SCOPES], { returnTo: location.pathname });
 				action = 'list';
 			}
 			data = await manageGuestReplies(

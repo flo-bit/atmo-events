@@ -88,9 +88,12 @@ the expected `migrations/invites/0002_guest_responses.sql` is pending on `INVITE
 public indexing or backfill is required. The draft Lexicon is in
 `apps/web/lexicons/custom/rsvp/atmo/guestResponse.json`. It has not been published.
 
-1. Sign-in and signup cannot establish the host identity in advance and never request reply access,
-   even with **Private events** selected. Only the signed-in pilot host's private hosting updates add `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`.
-   An ordinary login can drop it again. Older host grants still work
+1. With replies enabled, **Private events** hosting includes
+   `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`
+   for everyone selecting it at sign-in, signup or permission updates, including default and saved
+   hosting selections. Guest-only access does not request it. The grant alone never enables replies:
+   the UI and server restrict management, offers and guest operations to the pilot host's events.
+   Older host grants still work
    for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
    requests the current host permissions. This resumes previously enabled replies if the grant
    was missing. It never opts in a new event.

@@ -3,8 +3,6 @@ import { env } from 'cloudflare:workers';
 import type { RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { getAuth } from '#lib/atproto/server/oauth.js';
-import { guestResponsesAllowed } from '#lib/private-events/guest-responses.js';
-import { GUEST_RESPONSE_SCOPE, HOST_SCOPE } from '#lib/private-events/scopes.js';
 import { LOGOUT_PATH } from '#lib/atproto/settings.js';
 import {
 	clearedPendingCookie,
@@ -32,13 +30,6 @@ export const handle: Handle = async (input) => {
 	if (event.request.method === 'POST' && event.url.pathname === LOGOUT_PATH) {
 		return signOut(event);
 	}
-	if (
-		event.request.method === 'POST' &&
-		(event.url.pathname === '/oauth/login' || event.url.pathname === '/oauth/permissions')
-	) {
-		if (!(await permittedScopes(event)))
-			return Response.json({ error: 'invalid_authorization_request' }, { status: 400 });
-	}
 	const response = await getAuth().handle(input);
 	// An invite link's page and every command's answer (a link is opened and answered by command):
 	// never indexed, and no address of theirs handed on to another site.
@@ -51,30 +42,6 @@ export const handle: Handle = async (input) => {
 	}
 	return response;
 };
-
-// Metadata is shared. Never use it as the default login request. Only an upgrade tied to
-// the signed-in host can add replies. The OAuth library still verifies the live session.
-async function permittedScopes({ request, url, cookies }: RequestEvent) {
-	try {
-		const copy = request.clone();
-		const input = copy.headers.get('content-type')?.includes('application/json')
-			? ((await copy.json()) as { scope?: unknown; previousScope?: unknown })
-			: { scope: (await copy.formData()).getAll('scope') };
-		const tokens = (value: unknown) =>
-			(Array.isArray(value) ? value : [value]).join(' ').split(/\s+/);
-		const scopes = tokens(input.scope);
-		if (!scopes.some(Boolean) || tokens(input.previousScope).includes(GUEST_RESPONSE_SCOPE))
-			return false;
-		if (!scopes.includes(GUEST_RESPONSE_SCOPE)) return true;
-		return (
-			url.pathname === '/oauth/permissions' &&
-			scopes.includes(HOST_SCOPE) &&
-			guestResponsesAllowed(await signedInDid(cookies, env.COOKIE_SECRET))
-		);
-	} catch {
-		return false;
-	}
-}
 
 /**
  * Signs this browser out and nothing else: its sign-in cookies go, the grant and the stored

@@ -1,7 +1,8 @@
 import type { RsvpStatus } from './ids.ts';
 
 export function guestResponsesEnabled() {
-	return import.meta.env.VITE_GUEST_RESPONSES === '1';
+	// Vite imports login settings before it supplies import.meta.env.
+	return import.meta.env?.VITE_GUEST_RESPONSES === '1';
 }
 
 export function privateInvitationHost(did: string | null | undefined) {

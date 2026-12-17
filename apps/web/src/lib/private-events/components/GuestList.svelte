@@ -75,7 +75,7 @@
 	</p>
 	<InviteLinks {rkey} links={inviteLinks} {custom} />
 	{#if hostDid && guestResponsesAllowed(hostDid)}
-		{#key rkey}<GuestResponseSettings {hostDid} {rkey} />{/key}
+		{#key rkey}<GuestResponseSettings {rkey} />{/key}
 	{/if}
 	<form class="mt-3 flex gap-2" onsubmit={add}>
 		<Input

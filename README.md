@@ -32,7 +32,7 @@ The production Worker is configured for private reports to @moderation.atmo.foun
 
 ### Optional private RSVPs by name
 
-Production builds enable `VITE_GUEST_RESPONSES=1` for flo-bit.dev as host only, independently of private templates. Development defaults off. Apply the second invites migration first. Initial login never requests reply access. The signed-in pilot host can update private event permissions and must opt in for each event. For rollback after rollout, rebuild with `VITE_GUEST_RESPONSES=metadata` to retain the OAuth declaration without enabling replies. Names and responses, including declines, are visible to Space members. See [invite links](docs/invite-links.md#optional-rsvps-by-name) for setup, limits and rollback.
+Production builds enable `VITE_GUEST_RESPONSES=1` for flo-bit.dev as host only, independently of private templates. Development defaults off. Apply the second invites migration first. When enabled, everyone selecting **Private events** at login or signup requests reply access as part of hosting. Only the pilot host can use it and must opt in for each event. Guest-only scopes do not change. For rollback after rollout, rebuild with `VITE_GUEST_RESPONSES=metadata` to retain the OAuth declaration without enabling replies. Names and responses, including declines, are visible to Space members. See [invite links](docs/invite-links.md#optional-rsvps-by-name) for setup, limits and rollback.
 
 ### Experimental event pages
 
