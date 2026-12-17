@@ -126,6 +126,19 @@ function hostView() {
 }
 
 describe('a private event’s page', () => {
+	it('keeps native management but hides replies for an unlisted event or changed viewer', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		watchRequests();
+		mocks.user.did = HOST;
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', GUEST);
+		const data = { ...hostView(), inviteLinks: [] };
+		const view = await render(EventPage, { data } as never);
+		await expect.element(page.getByTestId('guest-list')).toBeVisible();
+		expect(mocks.manage).not.toHaveBeenCalled();
+		mocks.user.did = GUEST;
+		await view.rerender({ data: { ...data } } as never);
+		expect(mocks.manage).not.toHaveBeenCalled();
+	});
 	it.each([
 		[false, false],
 		[false, true],

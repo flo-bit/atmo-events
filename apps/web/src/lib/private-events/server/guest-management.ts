@@ -1,4 +1,4 @@
-import { guestResponsesEnabled, type HostReplies } from '../guest-responses';
+import { guestResponsesAllowed, type HostReplies } from '../guest-responses';
 import { holdsResponseGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { ownPrivateSpace, PrivateEventRefused, readPrivateEventForEdit } from './events';
@@ -17,7 +17,7 @@ export async function manageReplies(
 	caller: CallerSession,
 	input: Management
 ): Promise<HostReplies> {
-	if (!guestResponsesEnabled()) throw new PrivateEventRefused('refused');
+	if (!guestResponsesAllowed(caller.did)) throw new PrivateEventRefused('refused');
 	const event = { hostDid: caller.did, eventKey: input.rkey };
 	try {
 		const db = await invitesDb();
@@ -61,7 +61,7 @@ export async function manageReplies(
 
 /** Only after the host deleted the entire Space. Revoking a link alone keeps replies. */
 export async function forgetReplies(caller: CallerSession, rkey: string) {
-	if (!guestResponsesEnabled()) return;
+	if (!guestResponsesAllowed(caller.did)) return;
 	const db = await invitesDb();
 	await db.batch(
 		['guest_settings', 'guest_slots'].map((table) =>

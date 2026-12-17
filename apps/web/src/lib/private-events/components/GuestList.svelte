@@ -7,15 +7,17 @@
 	import type { InviteLinkInfo } from '../server/invite-store';
 	import InviteLinks from './InviteLinks.svelte';
 	import GuestResponseSettings from './GuestResponseSettings.svelte';
-	import { guestResponsesEnabled } from '../guest-responses';
+	import { guestResponsesAllowed } from '../guest-responses';
 
 	let {
+		hostDid,
 		rkey,
 		guests,
 		capped = false,
 		custom = false,
 		inviteLinks = null
 	}: {
+		hostDid: string | null;
 		rkey: string;
 		guests: Guest[];
 		capped?: boolean;
@@ -72,8 +74,8 @@
 		link keeps the people who already joined.
 	</p>
 	<InviteLinks {rkey} links={inviteLinks} {custom} />
-	{#if guestResponsesEnabled()}
-		{#key rkey}<GuestResponseSettings {rkey} />{/key}
+	{#if hostDid && guestResponsesAllowed(hostDid)}
+		{#key rkey}<GuestResponseSettings {hostDid} {rkey} />{/key}
 	{/if}
 	<form class="mt-3 flex gap-2" onsubmit={add}>
 		<Input

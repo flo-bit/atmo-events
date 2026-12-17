@@ -6,7 +6,7 @@ import { cloudflareD1Sessions, cloudflareKV } from '@svelte-atproto/oauth/server
 import { ALLOW_SIGNUP, DEV_PORT, LOGOUT_PATH, REDIRECT_PATH, scopes, signUpPDS } from '../settings';
 import { oauthNetwork } from '../../spaces/server/other-servers';
 import { oauthOrigin } from './origin';
-import { DECLARED_HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { declaredHostScopes, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
 import { publishScopes } from '../../event-pages/page';
 import { pagesEnabled } from '../../event-pages/creators';
 import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
@@ -20,6 +20,7 @@ let auth: AtprotoAuth | undefined;
 export function getAuth(): AtprotoAuth {
 	if (auth) return auth;
 	const reports = reportPermissions();
+	const hostScopes = declaredHostScopes();
 	return (auth = createAtprotoAuth({
 		origin: oauthOrigin(env.OAUTH_PUBLIC_URL),
 		cookieSecret: env.COOKIE_SECRET,
@@ -30,13 +31,11 @@ export function getAuth(): AtprotoAuth {
 			...scopes,
 			...(pagesEnabled() ? publishScopes : []),
 			...reports.scope,
-			...DECLARED_HOST_SCOPES,
+			...hostScopes,
 			LEGACY_BETA_SCOPE,
 			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.
 			// Private events' guest scope, which groups also ask for, once.
-			...(groupsEnabled()
-				? GROUP_PERSON_SCOPES.filter((scope) => !DECLARED_HOST_SCOPES.includes(scope))
-				: [])
+			...(groupsEnabled() ? GROUP_PERSON_SCOPES.filter((scope) => !hostScopes.includes(scope)) : [])
 		],
 		signupPDS: ALLOW_SIGNUP
 			? (PUBLIC_SIGNUP_PDS_URL ?? signUpPDS[dev ? 'development' : 'production'])

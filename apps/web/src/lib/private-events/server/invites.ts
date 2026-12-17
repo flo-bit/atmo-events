@@ -50,7 +50,12 @@ import {
 } from './invite-store';
 import { invitesDb } from './invites-db';
 import { PENDING_COOKIE, PENDING_COOKIE_FLAGS, RECEIPT_COOKIE } from './pending-cookie';
-import { guestResponsesEnabled, type GuestAction, type GuestOffer } from '../guest-responses';
+import {
+	guestResponsesAllowed,
+	guestResponsesEnabled,
+	type GuestAction,
+	type GuestOffer
+} from '../guest-responses';
 import { enabledFor, receiptHash, slot } from './guest-store';
 import { verifiedHandle } from './people';
 
@@ -376,7 +381,7 @@ export async function openInvite(
 		granted: caller ? holdsGuestGrant(caller.scope) : null,
 		// Defer receipt creation and lookup until the native handoff. This hint can
 		// only suppress an offer, never authorize one. Keep native fallbacks usable.
-		...(guestResponsesEnabled() &&
+		...(guestResponsesAllowed(invite.hostDid) &&
 		acceptingReplies(event) &&
 		!(input.presentation && privatePresentation(event, invite.hostDid, invite.eventKey))
 			? await offerReply(request, invite, record.cid).catch(() => ({}))
@@ -411,6 +416,7 @@ export async function guestResponse(
 	if (!guestResponsesEnabled()) return { state: 'invalid' } as const;
 	const proof = await check(request, input);
 	if ('state' in proof) return proof;
+	if (!guestResponsesAllowed(proof.invite.hostDid)) return { state: 'invalid' } as const;
 	const secret = receipt(request);
 	if (!secret) return { state: 'invalid' } as const;
 	try {

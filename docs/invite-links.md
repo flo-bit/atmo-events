@@ -79,15 +79,18 @@ Unlike the native preview, **opening the custom route allows network access** by
 
 ## Optional RSVPs by name
 
-`VITE_GUEST_RESPONSES=1` enables the option in the Worker and browser at build time. It is off
-by default. Apply `apps/web/migrations/invites/0002_guest_responses.sql` to `INVITES_DB` before
-enabling it. Development creates those tables on first use with the flag on. No new binding,
+Production builds default `VITE_GUEST_RESPONSES=1` in the Worker and browser for events hosted
+by flo-bit.dev (`did:plc:257wekqxg4hyapkq6k47igmp`) only. Guests need no particular identity.
+Development defaults off; set the flag and `VITE_PRIVATE_INVITATION_HOST` to a fixture DID for tests.
+Before release, from `apps/web`, check `pnpm exec wrangler d1 migrations list atmo-events-invites --remote`
+and apply `pnpm exec wrangler d1 migrations apply atmo-events-invites --remote` after confirming only
+the expected `migrations/invites/0002_guest_responses.sql` is pending on `INVITES_DB`. Development creates those tables on first use with the flag on. No new binding,
 public indexing or backfill is required. The draft Lexicon is in
 `apps/web/lexicons/custom/rsvp/atmo/guestResponse.json`. It has not been published.
 
-1. While enabled, sign-in, signup and permission updates with **Private events** (hosting)
-   include `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`.
-   Guest-only requests and sign-ins without hosting do not add it. Older host grants still work
+1. Sign-in and signup cannot establish the host identity in advance and never request reply access,
+   even with **Private events** selected. Only the signed-in pilot host's private hosting updates add `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`.
+   An ordinary login can drop it again. Older host grants still work
    for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
    requests the current host permissions. This resumes previously enabled replies if the grant
    was missing. It never opts in a new event.
@@ -130,8 +133,9 @@ and browser. This keeps the scope declared for existing sessions and permission 
 removes it from new host login presets, hides the controls and denies guest response commands.
 Normal invitation access and account RSVPs remain available. Existing grants are not revoked,
 and permission upgrades may replay prior requests. Keep this setting while previously granted
-sessions or request histories may exist. Unset or `VITE_GUEST_RESPONSES=0` is the pre-rollout
-default with no declaration, not a rollback for those sessions. Keep the tables and Space records.
+sessions or request histories may exist. `VITE_GUEST_RESPONSES=0` omits the
+declaration and is not a rollback for those sessions. Unset means enabled in production.
+Use `VITE_PRIVATE_EVENT_TILES=0` separately to turn off private templates. Keep the tables and Space records.
 Disable opted-in events before rollback if they should stay off after reenabling.
 
 **Local evidence:** a disposable Terrarium 0.15.0 probe with Chromium consent, DPoP, the same

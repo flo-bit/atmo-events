@@ -172,6 +172,30 @@ it('defers guest offers and receipts to the verified native handoff and fails cl
 	expect(handle.mock.calls.some(([path]) => path.endsWith('.putMembers'))).toBe(false);
 });
 
+it('denies an unlisted host even with the grant, an existing opt-in and a receipt', async () => {
+	const a = browser();
+	await openInvite(a, link);
+	expect(await save(a)).toMatchObject({ state: 'ok' });
+	vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', 'did:plc:other');
+	const b = browser();
+	const view = await openInvite(b, link);
+	expect(view.state).toBe('event');
+	expect(view).not.toHaveProperty('guestOffer');
+	expect(b.jar.has(RECEIPT_COOKIE)).toBe(false);
+	handle.mockClear();
+	for (const action of ['list', 'enable', 'disable'] as const) {
+		await expect(manageReplies(host, { action, rkey: eventKey })).rejects.toThrow();
+	}
+	for (const action of ['read', 'cancel'] as const) {
+		expect(await guestResponse(a, { ...link, cid, reply: { action } })).toEqual({
+			state: 'invalid'
+		});
+	}
+	expect(await save(a)).toEqual({ state: 'invalid' });
+	expect(handle).not.toHaveBeenCalled();
+	expect(records.size).toBe(1);
+});
+
 it('keeps old host invitations usable and resumes existing opt-ins after a host update', async () => {
 	const a = browser();
 	granted = HOST_SCOPE;

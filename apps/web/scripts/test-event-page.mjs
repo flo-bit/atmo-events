@@ -75,6 +75,7 @@ try {
 			'import.meta.env.VITE_EVENT_TILES': '"1"',
 			'import.meta.env.VITE_PRIVATE_EVENT_TILES': '"1"',
 			'import.meta.env.VITE_GUEST_RESPONSES': '"1"',
+			'import.meta.env.VITE_PRIVATE_INVITATION_HOST': JSON.stringify(host),
 			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
 			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
 		}

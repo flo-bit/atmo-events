@@ -41,7 +41,7 @@ import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../i
 import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
 import { flatEvent, policyRefusal } from './events';
-import { guestResponsesEnabled, type GuestAction } from '../guest-responses';
+import { guestResponsesAllowed, type GuestAction } from '../guest-responses';
 import { holdsHostGrant, holdsResponseGrant } from '../scopes';
 import { enabledFor, reserve, slot, withSlot } from './guest-store';
 import { oneReply } from './guest-records';
@@ -213,7 +213,7 @@ export async function invitedReply(
 	input: GuestAction,
 	stillValid: () => Promise<boolean>
 ) {
-	if (!guestResponsesEnabled() || !(await enabledFor(db, invite, cid)))
+	if (!guestResponsesAllowed(invite.hostDid) || !(await enabledFor(db, invite, cid)))
 		throw new InviteHostError('gone');
 	return asHost(invite, 'guest response', async (handle, getScope) => {
 		const scope = await getScope();

@@ -8,7 +8,7 @@
 	import { privateEventPath, singleEvent } from '../ids';
 	import { pictureUrl } from '../pictures';
 	import { createPrivateRsvpAdapter } from '../rsvp-adapter';
-	import { GUEST_SCOPES, HOST_SCOPES } from '../scopes';
+	import { GUEST_SCOPES, hostScopes } from '../scopes';
 	import type { loadEventPage } from '../server/event-page';
 	import { holdPrivateEmbeds } from '../embeds';
 	import GuestList from './GuestList.svelte';
@@ -68,6 +68,7 @@
 			{/if}
 			{#if data.guests}
 				<GuestList
+					hostDid={viewer.did === data.actorDid ? data.actorDid : null}
 					{custom}
 					rkey={data.rkey}
 					guests={data.guests}
@@ -92,7 +93,7 @@
 			<SpacesAccessNotice
 				access={data.access}
 				did={data.did}
-				scopes={data.isHost ? HOST_SCOPES : GUEST_SCOPES}
+				scopes={data.isHost ? hostScopes(data.did) : GUEST_SCOPES}
 				purpose={data.isHost
 					? 'Your sign-in no longer lets atmo open your private events. Allow it again to see this one and its guest list.'
 					: 'Private events are kept on the host’s server. atmo needs your permission to open them for you and save your answer in your own account.'}

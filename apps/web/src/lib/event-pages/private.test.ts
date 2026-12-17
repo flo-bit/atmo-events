@@ -38,6 +38,12 @@ describe('trusted private invitation', () => {
 		vi.stubEnv('VITE_EVENT_TILE_CREATORS', host);
 	});
 	afterEach(() => vi.unstubAllEnvs());
+	it('does not widen the private pilot when another public creator is allowed', () => {
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', `${host},${account}`);
+		expect(read()).not.toBeNull();
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', account);
+		expect(read()).toBeNull();
+	});
 	it('refuses disabled rollout, unsupported Kit and mismatched records or pins', async () => {
 		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.plus.localhost:12345');
 		expect(await publicHost(host, true)).toBeNull();

@@ -11,7 +11,7 @@
 	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 	import { createPrivateEventAdapter } from '#lib/private-events/editor-adapter.js';
 	import { PRIVATE_LINK_EMBEDS } from '#lib/private-events/embeds.js';
-	import { HOST_SCOPES } from '#lib/private-events/scopes.js';
+	import { hostScopes } from '#lib/private-events/scopes.js';
 
 	import PagePicker from '#lib/event-pages/PagePicker.svelte';
 	import { creatorAllowed, privateCreatorAllowed } from '#lib/event-pages/creators.js';
@@ -144,7 +144,7 @@
 			<SpacesAccessNotice
 				access={data.hostAccess}
 				did={data.actorDid}
-				scopes={HOST_SCOPES}
+				scopes={hostScopes(data.actorDid)}
 				purpose="A private event is kept on your own server. atmo needs your permission to create it there and manage its guest list. Asking leaves this page, and what you've typed isn't kept."
 				label="Allow atmo to host private events"
 				returnTo="/create?audience={PRIVATE}"

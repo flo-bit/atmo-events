@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { GUEST_RESPONSE_SCOPE, HOST_SCOPE } from '#lib/private-events/scopes.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const inner = vi.fn();
 const logout = vi.fn();
@@ -28,14 +29,15 @@ async function respond(
 	response = new Response('ok'),
 	method = 'GET',
 	headers: Record<string, string> = {},
-	jar: Record<string, string> = {}
+	jar: Record<string, string> = {},
+	body?: string
 ) {
 	inner.mockResolvedValue(response);
 	const url = new URL(`https://atmo.example${path}`);
 	const event = {
 		url,
 		isRemoteRequest,
-		request: new Request(url, { method, headers }),
+		request: new Request(url, { method, headers, body }),
 		cookies: { serialize, get: (name: string) => jar[name] }
 	};
 	return handle({ event, resolve: vi.fn() } as never);
@@ -69,7 +71,42 @@ describe('response headers', () => {
 	});
 });
 
-describe('signing out', () => {
+describe('signed account cookies', () => {
+	afterEach(() => vi.unstubAllEnvs());
+	it('only adds guest replies through a known host permission update, never initial login', async () => {
+		const host = 'did:plc:257wekqxg4hyapkq6k47igmp';
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', host);
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		Object.assign(env, { COOKIE_SECRET: 'secret' });
+		const cookie = await didCookie(host, 'secret');
+		const post = async (path: string, did: string, input: unknown) =>
+			(
+				await respond(
+					'/oauth/' + path,
+					false,
+					undefined,
+					'POST',
+					{ 'content-type': 'application/json' },
+					{ did },
+					JSON.stringify(input)
+				)
+			).status;
+		const bundle = { scope: [HOST_SCOPE, GUEST_RESPONSE_SCOPE] };
+		expect(await post('login', cookie, { handle: host })).toBe(400);
+		expect(await post('login', cookie, { scope: `atproto ${HOST_SCOPE}` })).toBe(200);
+		expect(
+			await post('login', cookie, { scope: `atproto ${HOST_SCOPE} ${GUEST_RESPONSE_SCOPE}` })
+		).toBe(400);
+		expect(await post('permissions', await didCookie('did:plc:other', 'secret'), bundle)).toBe(400);
+		expect(
+			await post('permissions', cookie, { scope: HOST_SCOPE, previousScope: GUEST_RESPONSE_SCOPE })
+		).toBe(400);
+		expect(await post('permissions', cookie, { scope: GUEST_RESPONSE_SCOPE })).toBe(400);
+		expect(await post('permissions', cookie, bundle)).toBe(200);
+		vi.stubEnv('VITE_GUEST_RESPONSES', 'metadata');
+		expect(await post('permissions', cookie, bundle)).toBe(400);
+		expect(await post('permissions', cookie, { scope: HOST_SCOPE })).toBe(200);
+	});
 	const CLEARED = [
 		'did=; path=/; maxAge=0',
 		'scope=; path=/; maxAge=0',
@@ -146,7 +183,15 @@ describe('signing out', () => {
 			['/events', 'GET']
 		]) {
 			inner.mockClear();
-			const response = await respond(path, false, new Response('ok'), method);
+			const response = await respond(
+				path,
+				false,
+				new Response('ok'),
+				method,
+				{ 'content-type': 'application/x-www-form-urlencoded' },
+				{},
+				method === 'POST' ? 'scope=atproto' : undefined
+			);
 			expect(inner).toHaveBeenCalledOnce();
 			expect(response.headers.getSetCookie()).toEqual([]);
 		}

@@ -8,7 +8,7 @@ import LockKeyhole from '@sketchyicons/svelte/icons/lock-keyhole';
 import Users from '@sketchyicons/svelte/icons/users';
 import { JOIN_SCOPES } from '../groups/scopes.ts';
 import type { Capability } from '@svelte-atproto/oauth/permissions';
-import { GUEST_RESPONSE_SCOPE, HOST_SCOPE, HOST_SCOPES } from '../private-events/scopes.ts';
+import { HOST_SCOPES } from '../private-events/scopes.ts';
 
 // Shared with Vite: import only framework-free helpers, types and icon data.
 // ATMO_DEV_PORT moves it, so a second local network's atmo can run beside another's.
@@ -62,9 +62,7 @@ export const loginPermissions: readonly LoginPermission[] = [
 		id: 'private-events',
 		icon: LockKeyhole,
 		label: 'Private events',
-		description: HOST_SCOPES.includes(GUEST_RESPONSE_SCOPE)
-			? 'Host and join private events and manage RSVPs by name.'
-			: 'Host and join events only invited people can see.',
+		description: 'Host and join events only invited people can see.',
 		scopes: HOST_SCOPES,
 		defaultSelected: true
 	},
@@ -128,10 +126,7 @@ export function getLoginScopes(
 ): string[] {
 	return [
 		...requiredScopes,
-		// Bundle replies with hosting, including older selections. Never grant them alone.
-		...optionalLoginScopes.filter((scope) =>
-			selected.includes(scope === GUEST_RESPONSE_SCOPE ? HOST_SCOPE : scope)
-		),
+		...optionalLoginScopes.filter((scope) => selected.includes(scope)),
 		...(meetings ? [CONNECTION_SCOPE] : []),
 		...(groups ? JOIN_SCOPES : [])
 	];

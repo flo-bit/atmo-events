@@ -15,7 +15,7 @@
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
 	import GuestResponse from './GuestResponse.svelte';
-	import { guestResponsesEnabled } from '../guest-responses';
+	import { guestResponsesAllowed } from '../guest-responses';
 	import type { InviteProblem, InviteView } from '../server/invites';
 	import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
@@ -162,7 +162,7 @@
 	<PrivatePage {presentation} onexit={nativeInvite} />
 {:else if view.state === 'event'}
 	{@const granted = view.granted}
-	{@const offer = guestResponsesEnabled() && view.guestOffer}
+	{@const offer = guestResponsesAllowed(view.actorDid) && view.guestOffer}
 	<EventView
 		data={{
 			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,

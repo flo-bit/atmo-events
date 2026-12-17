@@ -33,10 +33,15 @@ describe('the sign-in permissions the app declares', () => {
 			vi.stubEnv('VITE_GUEST_RESPONSES', mode);
 			const { getLoginScopes, scopes, requiredScopes, loginPermissions } =
 				await import('#lib/atproto/settings.js');
-			const { HOST_SCOPES, GUEST_SCOPES } = await import('./scopes');
+			const { HOST_SCOPES, GUEST_SCOPES, hostScopes } = await import('./scopes');
 			const base = [HOST_SCOPE, GUEST_SCOPE];
-			const host = mode === '1' ? [...base, GUEST_RESPONSE_SCOPE] : base;
-			const metadata = mode === 'metadata' ? [...base, GUEST_RESPONSE_SCOPE] : host;
+			const host = base;
+			const metadata = mode === 'metadata' || mode === '1' ? [...base, GUEST_RESPONSE_SCOPE] : base;
+			const allowed = 'did:plc:257wekqxg4hyapkq6k47igmp';
+			vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', allowed);
+			expect(hostScopes(allowed)).toEqual(mode === '1' ? metadata : base);
+			expect(hostScopes('did:plc:other')).toEqual(base);
+			expect(hostScopes('flo-bit.dev')).toEqual(base);
 			expect(await declared()).toEqual([...scopes, ...metadata, LEGACY_BETA_SCOPE]);
 			expect(HOST_SCOPES).toEqual(host);
 			expect(loginPermissions.find((p) => p.id === 'private-events')?.scopes).toEqual(host);

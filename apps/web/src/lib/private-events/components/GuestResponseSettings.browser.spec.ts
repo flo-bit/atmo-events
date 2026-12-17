@@ -1,11 +1,13 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { HOST_SCOPE, GUEST_SCOPE, GUEST_RESPONSE_SCOPE } from '../scopes';
 import GuestResponseSettings from './GuestResponseSettings.svelte';
 
 const mocks = vi.hoisted(() => ({ manage: vi.fn(), ask: vi.fn() }));
-vi.mock('../guest-responses', () => ({ guestResponsesEnabled: () => true }));
+const hostDid = 'did:plc:hosthosthosthosthosthost';
+beforeEach(() => vi.stubEnv('VITE_GUEST_RESPONSES', '1'));
+afterEach(() => vi.unstubAllEnvs());
 vi.mock('../guest-responses.remote', () => ({ manageGuestReplies: mocks.manage }));
 vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: mocks.ask }));
 const rkey = '3lzzzzzzzzzzz';
@@ -16,7 +18,7 @@ it('explains a paused opt-in and restores host permissions only on request', asy
 	mocks.manage
 		.mockResolvedValueOnce({ granted: false, enabled: true, replies: [] })
 		.mockResolvedValue({ granted: true, enabled: true, replies: [] });
-	render(GuestResponseSettings, { rkey });
+	render(GuestResponseSettings, { rkey, hostDid });
 	await expect.element(page.getByText(/RSVPs by name are paused/)).toBeVisible();
 	await expect.element(button('Disable RSVPs by name')).toBeVisible();
 	expect(mocks.ask).not.toHaveBeenCalled();
@@ -32,7 +34,7 @@ it('separates host permissions from opt-in and discloses who sees declines', asy
 	mocks.manage
 		.mockResolvedValueOnce({ granted: false, enabled: false, replies: [] })
 		.mockResolvedValue({ granted: true, enabled: false, replies: [] });
-	render(GuestResponseSettings, { rkey });
+	render(GuestResponseSettings, { rkey, hostDid });
 	const disclosure = page.getByText(
 		/Space members can read names and\s+responses, including “Not going”/
 	);
