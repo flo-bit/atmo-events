@@ -167,3 +167,24 @@ describe('sidebar account menu', () => {
 		expect(atProtoLoginModalState.open).toBe(true);
 	});
 });
+
+describe('Create event in the sidebar', () => {
+	it('goes straight to the editor when signed in, with no chooser', async () => {
+		await render(Layout, { children });
+		await expect
+			.element(page.getByRole('link', { name: 'Create event', exact: true }))
+			.toHaveAttribute('href', '/create');
+		expect(document.body.textContent).not.toContain('Start from scratch');
+	});
+
+	it('asks to sign in first when signed out, on the page they are on', async () => {
+		mocks.user.isLoggedIn = false;
+		mocks.user.profile = null;
+		await render(Layout, { children });
+		await page.getByRole('button', { name: 'Create event', exact: true }).click();
+		expect(atProtoLoginModalState.open).toBe(true);
+		expect(page.getByRole('link', { name: 'Create event', exact: true }).elements()).toHaveLength(
+			0
+		);
+	});
+});

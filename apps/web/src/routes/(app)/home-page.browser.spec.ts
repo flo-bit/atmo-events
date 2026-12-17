@@ -206,3 +206,24 @@ describe('Your events on the home page', () => {
 		expect(note.textContent?.replace(/\s+/g, ' ')).toMatch(/Members-only event · Knitters/);
 	});
 });
+
+describe('Create Event on the home page', () => {
+	it('links straight to the editor when signed in', async () => {
+		const html = await markup({}, { mine: [] });
+		const link = new DOMParser()
+			.parseFromString(html, 'text/html')
+			.querySelector<HTMLAnchorElement>('a[href="/create"]');
+		expect(link?.textContent?.trim()).toBe('Create Event');
+	});
+
+	it('asks to sign in first when signed out', async () => {
+		user.isLoggedIn = false;
+		try {
+			const html = await markup({}, { mine: [] });
+			expect(html).not.toContain('href="/create"');
+			expect(shown(html)).toContain('Create Event');
+		} finally {
+			user.isLoggedIn = true;
+		}
+	});
+});

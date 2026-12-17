@@ -22,7 +22,6 @@
 	import { ModeWatcher } from 'mode-watcher';
 	import { onMount } from 'svelte';
 	import LoginModal from '#lib/components/LoginModal.svelte';
-	import CreateEventModal, { createEventModalState } from '#lib/components/CreateEventModal.svelte';
 	import AppFooter from '#lib/components/AppFooter.svelte';
 
 	let { children } = $props();
@@ -64,10 +63,6 @@
 		page.data.pageDescription ?? 'Discover and attend events for the open social web.'
 	);
 	let ogImage = $derived(page.data.ogImage ?? `${page.url.origin}/og.png`);
-	function createEvent() {
-		if (user.isLoggedIn) createEventModalState.show();
-		else atProtoLoginModalState.show();
-	}
 </script>
 
 <ModeWatcher />
@@ -125,7 +120,10 @@
 		{
 			label: 'Create event',
 			icon: Plus,
-			onclick: createEvent,
+			// Signed out, it asks to sign in first and comes back to this page, as before.
+			...(user.isLoggedIn
+				? { href: resolve('/(app)/create') }
+				: { onclick: () => atProtoLoginModalState.show() }),
 			active: path === '/create',
 			primary: true
 		}
@@ -209,7 +207,6 @@
 	<AppFooter subject={page.data.reportSubject} />
 </div>
 <LoginModal />
-<CreateEventModal />
 {#if notice}
 	<p
 		role={notice.alert ? 'alert' : 'status'}

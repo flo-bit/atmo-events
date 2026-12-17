@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { Button, Modal, setLinkEmbeds } from '@atmo-dev/kit';
-	import { EventEditor, type EventEditorPrefill } from '@atmo-dev/kit/events';
+	import { Button, Icon, Modal, setLinkEmbeds } from '@atmo-dev/kit';
+	import { Link } from '@sketchyicons/svelte';
+	import { EventEditor } from '@atmo-dev/kit/events';
 	import type { EventVisibility } from '@atmo-dev/kit/events-data';
-	import { onMount } from 'svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter, withVisibilitySwitch } from '#lib/components/editor/adapter.js';
-	import { readPendingImportPrefill } from '#lib/components/CreateEventModal.svelte';
+	import ImportEventModal from '#lib/components/ImportEventModal.svelte';
+	import type { ImportTarget } from '#lib/import-event-prefill.js';
 	import { page } from '$app/state';
 	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 	import { createPrivateEventAdapter } from '#lib/private-events/editor-adapter.js';
@@ -75,59 +76,34 @@
 	// the page makes a new one each visit. Unset while signed out, so nothing is kept.
 	let draftKey = $derived(user.did ? `${user.did}:new` : undefined);
 
-	// Pulled out of sessionStorage on mount so the editor sees it on its first
-	// pass. EventEditor only reads `prefill` in its own onMount, so we gate
-	// rendering until after this runs.
-	let prefill: EventEditorPrefill | null = $state(null);
-	let ready = $state(false);
-	onMount(async () => {
-		const pending = readPendingImportPrefill();
-		if (!pending) {
-			ready = true;
-			return;
-		}
-		let thumbnailFile: File | undefined;
-		if (pending.imageDataUrl) {
-			try {
-				const blob = await (await fetch(pending.imageDataUrl)).blob();
-				const ext = (blob.type.split('/')[1] || 'jpg').split('+')[0];
-				thumbnailFile = new File([blob], `imported-cover.${ext}`, { type: blob.type });
-			} catch (err) {
-				console.error('Could not decode imported cover image:', err);
-			}
-		}
-		prefill = {
-			name: pending.name,
-			description: pending.description,
-			startsAt: pending.startsAt,
-			endsAt: pending.endsAt,
-			timezone: pending.timezone,
-			mode: pending.mode,
-			location: pending.location,
-			links: pending.links,
-			additionalData: pending.additionalData,
-			...(thumbnailFile ? { thumbnailFile } : {})
-		};
-		ready = true;
-	});
+	let editor: ImportTarget | undefined = $state();
+	let importing = $state(false);
 </script>
 
-{#if ready}
-	{#key draftKey}
-		<EventEditor
-			{draftKey}
-			eventData={null}
-			actorDid={data.actorDid}
-			rkey={data.rkey}
-			{adapter}
-			{viewer}
-			{prefill}
-			visibilityOptions={['public', 'unlisted', PRIVATE]}
-			{confirmVisibility}
-			bind:visibility
-		/>
-	{/key}
+{#if user.isLoggedIn}
+	<div class="relative z-10 mx-auto -mb-10 flex max-w-3xl justify-end px-6 pt-4 sm:-mb-8">
+		<Button variant="ghost" size="sm" onclick={() => (importing = true)}>
+			<Icon img={Link} size={16} />
+			Import event
+		</Button>
+	</div>
 {/if}
+{#key draftKey}
+	<EventEditor
+		bind:this={editor}
+		{draftKey}
+		eventData={null}
+		actorDid={data.actorDid}
+		rkey={data.rkey}
+		{adapter}
+		{viewer}
+		visibilityOptions={['public', 'unlisted', PRIVATE]}
+		{confirmVisibility}
+		bind:visibility
+	/>
+{/key}
+
+<ImportEventModal bind:open={importing} target={() => editor} account={user.did ?? undefined} />
 
 <Modal bind:open={asking} title="Make this event private?">
 	<ul class="text-base-700 dark:text-base-300 mt-2 list-disc space-y-1.5 pl-5 text-sm">
