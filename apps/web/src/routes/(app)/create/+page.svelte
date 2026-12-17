@@ -80,17 +80,6 @@
 	let importing = $state(false);
 </script>
 
-{#if user.isLoggedIn}
-	<!-- Laid out as the editor is, so it lines up with the editor's right edge, without its padding. -->
-	<div class="relative z-10 -mb-10 px-6 pt-4 sm:-mb-8">
-		<div class="mx-auto flex max-w-3xl justify-end">
-			<Button variant="ghost" size="sm" class="-mr-3" onclick={() => (importing = true)}>
-				<Icon img={Link} size={16} />
-				Import event
-			</Button>
-		</div>
-	</div>
-{/if}
 {#key draftKey}
 	<EventEditor
 		bind:this={editor}
@@ -103,7 +92,20 @@
 		visibilityOptions={['public', 'unlisted', PRIVATE]}
 		{confirmVisibility}
 		bind:visibility
-	/>
+	>
+		{#snippet headerAction()}
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				class="-mr-3"
+				onclick={() => (importing = true)}
+			>
+				<Icon img={Link} size={16} />
+				Import event
+			</Button>
+		{/snippet}
+	</EventEditor>
 {/key}
 
 <ImportEventModal bind:open={importing} target={() => editor} account={user.did ?? undefined} />
