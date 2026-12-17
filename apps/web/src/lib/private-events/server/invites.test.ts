@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { COPY_SCHEMA } from './invite-copies';
 import { env } from 'cloudflare:workers';
 import type { GrantInfo } from '@svelte-atproto/oauth/server';
 import { EVENT_COLLECTION, eventUri, singleEvent } from '../ids';
@@ -53,6 +55,7 @@ const { InviteHostError } = await import('./invite-host');
 const { PrivateEventRefused } = await import('./events');
 const {
 	answerInvite,
+	copyInviteLink,
 	createInviteLink,
 	grantLasts,
 	inviteLinksOf,
@@ -152,6 +155,7 @@ beforeEach(async () => {
 	limit.person.mockResolvedValue({ success: true });
 	Object.assign(env, {
 		INVITES_DB: made.db,
+		INVITE_COPY_KEYS: undefined,
 		COOKIE_SECRET: KEY,
 		INVITE_LINK_RATE_LIMITER: { limit: limit.link },
 		INVITE_PERSON_RATE_LIMITER: { limit: limit.person }
@@ -256,12 +260,16 @@ describe('a host making a link', () => {
 		);
 		mocks.readPrivateEventForEdit.mockResolvedValue({
 			...RECORD,
+			did: HOST,
+			rkey: RKEY,
 			startsAt: '2026-12-02T12:00:00.000Z',
 			endsAt: '2026-12-04T12:00:00.000Z'
 		});
 		expect((await createInviteLink(hostCaller, RKEY, 'https://a.example', NOW)).state).toBe('made');
 		mocks.readPrivateEventForEdit.mockResolvedValue({
 			...RECORD,
+			did: HOST,
+			rkey: RKEY,
 			startsAt: '2026-12-02T12:00:00.000Z',
 			endsAt: '2026-12-06T12:00:00.000Z'
 		});
@@ -279,7 +287,7 @@ describe('a host making a link', () => {
 
 	it('sees their working links, and revokes one of their own', async () => {
 		expect(await inviteLinksOf(hostCaller, RKEY)).toEqual([
-			{ id: link.id, createdAt: expect.any(Number) }
+			{ id: link.id, createdAt: expect.any(Number), recovery: 'unavailable' }
 		]);
 		// Someone else naming the same link changes nothing.
 		await revokeInviteLinks(guestCaller, { rkey: RKEY, id: link.id });
@@ -291,6 +299,166 @@ describe('a host making a link', () => {
 	it('is told when their links could not be read, not that there are none', async () => {
 		Object.assign(env, { INVITES_DB: undefined });
 		expect(await inviteLinksOf(hostCaller, RKEY)).toBeNull();
+	});
+});
+
+describe('host-only encrypted copies', () => {
+	const origin = 'https://atmo.example';
+	const key = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+	const original = key();
+	const rotated = key();
+	const keys = (...values: string[]) =>
+		Object.assign(env, { INVITE_COPY_KEYS: JSON.stringify(values) });
+	const copy = (id: string, caller = hostCaller, rkey = RKEY) =>
+		copyInviteLink(caller, { id, rkey }, origin);
+	async function create() {
+		const answer = await createInviteLink(hostCaller, RKEY, origin, NOW);
+		if (answer.state !== 'made') throw new Error(answer.state);
+		return {
+			id: answer.link.id,
+			recovery: answer.link.recovery,
+			url: answer.url,
+			secret: new URL(answer.url).hash.slice(1)
+		};
+	}
+	beforeEach(() => {
+		keys(original);
+		const sql = readFileSync(
+			new URL('../../../../migrations/invites/0003_invite_copies.sql', import.meta.url),
+			'utf8'
+		);
+		expect(
+			sql
+				.replace(/^--.*$/gm, '')
+				.replace(/\s+/g, ' ')
+				.trim()
+		).toBe((COPY_SCHEMA.join('; ') + ';').replace(/\s+/g, ' '));
+		made.sqlite.exec(sql);
+	});
+
+	it('recovers the exact URL for a fresh host session, never on a listing or a legacy link', async () => {
+		const fresh = await create();
+		expect(fresh.recovery).toBe('saved');
+		const listing = await inviteLinksOf(hostCaller, RKEY);
+		expect(listing).toEqual(
+			expect.arrayContaining([
+				{ id: fresh.id, createdAt: NOW, recovery: 'saved' },
+				{ id: link.id, createdAt: expect.any(Number), recovery: 'legacy' }
+			])
+		);
+		const stored = JSON.stringify(
+			made.sqlite
+				.prepare('SELECT * FROM invite_links LEFT JOIN invite_copies ON id = link_id')
+				.all()
+		);
+		expect(stored.includes(fresh.secret) || stored.includes(original)).toBe(false);
+		await expect(copy(link.id)).rejects.toThrow(PrivateEventRefused);
+		expect(await verifyInvite(made.db, link.id, link.secret)).toBeTruthy();
+		const session = { ...hostCaller, handle: vi.fn() };
+		expect((await copy(fresh.id, session)).url === fresh.url).toBe(true);
+		expect(mocks.readPrivateEventForEdit).toHaveBeenLastCalledWith(session, RKEY);
+		expect(mocks.ownPrivateSpace).toHaveBeenLastCalledWith(session, RKEY, 'no-event');
+	});
+
+	it('requires a current host grant, event, private policy and matching row', async () => {
+		const { id } = await create();
+		mocks.readPrivateEventForEdit.mockRejectedValueOnce(new PrivateEventRefused('no-grant'));
+		await expect(copy(id, ungranted)).rejects.toThrow(PrivateEventRefused);
+		mocks.readPrivateEventForEdit.mockResolvedValueOnce(null);
+		await expect(copy(id)).rejects.toThrow(PrivateEventRefused);
+		mocks.ownPrivateSpace.mockRejectedValueOnce(new PrivateEventRefused('not-private'));
+		await expect(copy(id)).rejects.toThrow(PrivateEventRefused);
+		mocks.readPrivateEventForEdit.mockResolvedValueOnce({ did: GUEST, rkey: RKEY });
+		await expect(copy(id, { ...hostCaller, did: GUEST })).rejects.toThrow(PrivateEventRefused);
+		mocks.readPrivateEventForEdit.mockResolvedValueOnce({ did: HOST, rkey: 'other' });
+		await expect(copy(id, hostCaller, 'other')).rejects.toThrow(PrivateEventRefused);
+	});
+
+	it('rotates without rewriting or invalidating links and fails closed on a missing version', async () => {
+		const first = await create();
+		keys(rotated, original);
+		const second = await create();
+		expect((await copy(first.id)).url === first.url).toBe(true);
+		keys(rotated);
+		expect((await copy(second.id)).url === second.url).toBe(true);
+		await expect(copy(first.id)).rejects.toThrow(PrivateEventRefused);
+		expect(
+			(await inviteLinksOf(hostCaller, RKEY))?.find((row) => row.id === first.id)?.recovery
+		).toBe('unavailable');
+		expect(await verifyInvite(made.db, first.id, first.secret)).toBeTruthy();
+		keys(original, rotated);
+		expect((await copy(first.id)).url === first.url).toBe(true);
+	});
+
+	it('still creates once-visible links without a usable key or migration, without logging failures', async () => {
+		const cookie = key();
+		Object.assign(env, { COOKIE_SECRET: cookie });
+		for (const raw of [undefined, '{invalid', '["short"]', JSON.stringify([cookie])]) {
+			Object.assign(env, { INVITE_COPY_KEYS: raw });
+			const fresh = await create();
+			expect(fresh.recovery).toBe('unavailable');
+			await expect(copy(fresh.id)).rejects.toThrow(PrivateEventRefused);
+			expect(await verifyInvite(made.db, fresh.id, fresh.secret)).toBeTruthy();
+			expect(
+				(await inviteLinksOf(hostCaller, RKEY))?.every((row) => row.recovery === 'unavailable')
+			).toBe(true);
+		}
+		keys(original);
+		made.sqlite.exec('DROP TRIGGER forget_invite_copy; DROP TABLE invite_copies');
+		const fresh = await create();
+		expect(fresh.recovery).toBe('unavailable');
+		await expect(copy(fresh.id)).rejects.toThrow(PrivateEventRefused);
+		expect(await verifyInvite(made.db, fresh.id, fresh.secret)).toBeTruthy();
+		expect(console.error).not.toHaveBeenCalled();
+	});
+
+	it('does not release a fragment when revoked during recovery', async () => {
+		const { id } = await create();
+		const prepare = made.db.prepare.bind(made.db);
+		let revoked = false;
+		vi.spyOn(made.db, 'prepare').mockImplementation((sql) => {
+			if (sql.startsWith('SELECT verifier')) {
+				made.sqlite.prepare('UPDATE invite_links SET revoked_at = 1 WHERE id = ?').run(id);
+				revoked = true;
+			}
+			return prepare(sql);
+		});
+		await expect(copy(id)).rejects.toThrow(PrivateEventRefused);
+		expect(revoked).toBe(true);
+	});
+
+	it('rejects tampering with ciphertext, host, event or verifier', async () => {
+		const { id } = await create();
+		for (const [sql, caller, rkey] of [
+			["UPDATE invite_links SET host_did = 'other'", { ...hostCaller, did: 'other' }, RKEY],
+			["UPDATE invite_links SET event_key = 'other'", hostCaller, 'other'],
+			["UPDATE invite_links SET verifier = 'invalid'", hostCaller, RKEY],
+			[
+				"UPDATE invite_copies SET ciphertext = replace(hex(zeroblob(40)), '0', 'A')",
+				hostCaller,
+				RKEY
+			]
+		] as const) {
+			made.sqlite.exec('SAVEPOINT original; ' + sql);
+			mocks.readPrivateEventForEdit.mockResolvedValueOnce({ did: caller.did, rkey });
+			await expect(copy(id, caller, rkey)).rejects.toThrow(PrivateEventRefused);
+			made.sqlite.exec('ROLLBACK TO original; RELEASE original');
+		}
+	});
+
+	it('revocation removes copies even with recovery disabled and stops pending proof', async () => {
+		const first = await create();
+		await create();
+		const req = request(null);
+		expect((await openInvite(req, { id: first.id, secret: first.secret })).state).toBe('event');
+		keys();
+		await revokeInviteLinks(hostCaller, { rkey: RKEY, id: first.id });
+		expect(made.sqlite.prepare('SELECT link_id FROM invite_copies').all()).toHaveLength(1);
+		keys(original);
+		await expect(copy(first.id)).rejects.toThrow(PrivateEventRefused);
+		expect((await openInvite(req, { id: first.id, secret: null })).state).toBe('invalid');
+		await revokeInviteLinks(hostCaller, { rkey: RKEY });
+		expect(made.sqlite.prepare('SELECT link_id FROM invite_copies').all()).toHaveLength(0);
 	});
 });
 

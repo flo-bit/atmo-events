@@ -32,6 +32,7 @@ declare global {
 			OAUTH_DB: D1Database;
 			/** Invite links to private events and nothing else; never a link's secret. */
 			INVITES_DB: D1Database;
+			INVITE_COPY_KEYS?: string;
 			OAUTH_STATES: KVNamespace;
 			/** The reply bot's own app-password session, under `bot:session:*`. */
 			BOT_SESSIONS: KVNamespace;

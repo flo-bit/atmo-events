@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { dev } from '$app/env';
 import { INVITE_SCHEMA } from './invite-store';
+import { COPY_SCHEMA } from './invite-copies';
 import { GUEST_SCHEMA } from './guest-store';
 import { guestResponsesEnabled } from '../guest-responses';
 
@@ -14,7 +15,11 @@ export async function invitesDb(): Promise<D1Database> {
 	const db = env.INVITES_DB;
 	if (!db) throw new Error('INVITES_DB is not bound');
 	if (dev) {
-		const schema = guestResponsesEnabled() ? [...INVITE_SCHEMA, ...GUEST_SCHEMA] : INVITE_SCHEMA;
+		const schema = [
+			...INVITE_SCHEMA,
+			...COPY_SCHEMA,
+			...(guestResponsesEnabled() ? GUEST_SCHEMA : [])
+		];
 		created ??= db.batch(schema.map((sql) => db.prepare(sql))).catch((e) => {
 			created = undefined;
 			throw e;
