@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { recordAtTags } from '@atmo-dev/kit/at-tags';
-import { error } from '@sveltejs/kit';
+import { error, type ServerLoadEvent } from '@sveltejs/kit';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import {
 	eventAttendeesFromRecord,
@@ -57,7 +57,11 @@ async function loadEventRecordResilient(
 	);
 }
 
-export async function load({ params, locals, url }) {
+export async function load({
+	params,
+	locals,
+	url
+}: Pick<ServerLoadEvent<{ actor: string; rkey: string }>, 'params' | 'locals' | 'url'>) {
 	const client = getServerClient(env.DB);
 	const { rkey } = params;
 
@@ -214,16 +218,18 @@ export async function load({ params, locals, url }) {
 		starterPacksEnabled: !!env.BOT_IDENTIFIER && !!env.BOT_APP_PASSWORD,
 		pageDescription:
 			(description && richTextToPlainText(description)) || `Event: ${eventData.name}`,
-		ogImage: `${url.origin}${url.pathname}/og.png`,
+		ogImage: `${url.origin}/p/${encodeURIComponent(params.actor)}/e/${encodeURIComponent(rkey)}/og.png`,
 		eventData,
 		...(pageRecord ? { pageRecord } : {}),
-		// Decide before SSR so the app shell and event details never flash during playback.
-		eventViewport:
+		eventViewport: false,
+		invitationPath:
 			!!pageRecord &&
 			!!eventData.cid &&
 			allowedPublicEvent(eventData) &&
 			viewerRsvpStatus !== 'notgoing' &&
-			!!viewerRsvpStatus === !!viewerRsvpRkey,
+			!!viewerRsvpStatus === !!viewerRsvpRkey
+				? `/p/${encodeURIComponent(params.actor)}/page/${encodeURIComponent(rkey)}`
+				: null,
 		description,
 		actorDid: did,
 		rkey,

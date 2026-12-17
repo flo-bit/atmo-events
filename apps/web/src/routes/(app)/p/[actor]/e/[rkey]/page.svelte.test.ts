@@ -30,7 +30,8 @@ function markup(
 	showComments = false,
 	description?: { description: string; facets?: Facet[] },
 	parsed = false,
-	custom = false
+	custom = false,
+	viewport = custom
 ) {
 	const did = custom ? 'did:plc:257wekqxg4hyapkq6k47igmp' : 'did:plc:host';
 	const record = {
@@ -64,7 +65,8 @@ function markup(
 					pageDescription: 'A meetup',
 					ogImage: 'https://atmo.rsvp/og.png',
 					starterPacksEnabled: packs.enabled,
-					eventViewport: custom,
+					eventViewport: viewport,
+					invitationPath: custom ? '/p/host/page/event' : null,
 					pageRecord: custom ? record : undefined,
 					eventData: {
 						...record,
@@ -145,6 +147,9 @@ it('does not server-render native content before custom playback', () => {
 	expect(html).not.toContain('Meetup');
 	expect(html).not.toContain('Standard view');
 	expect(html).not.toContain('Close preview');
+	const native = markup(undefined, undefined, false, undefined, false, true, false);
+	expect(native).toContain('Meetup');
+	expect(native).toContain('href="/p/host/page/event"');
 });
 
 describe('event description security', () => {

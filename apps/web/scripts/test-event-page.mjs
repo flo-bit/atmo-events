@@ -85,7 +85,7 @@ try {
 	cleanup.defer(() => server.close());
 	await server.listen();
 	const origin = server.resolvedUrls.local[0];
-	const eventPath = 'p/host.test/e/3lzzzzzzzzzzz?via=invite';
+	const eventPath = 'p/host.test/page/3lzzzzzzzzzzz?via=invite';
 	const built = await build({
 		...base,
 		build: {
@@ -144,10 +144,10 @@ try {
 						return `
 						<script>
 							import Layout from './src/routes/(app)/+layout.svelte';
-							import Event from './src/routes/(app)/p/[actor]/e/[rkey]/+page.svelte';
+							import Event from './src/routes/(app)/p/[actor]/page/[rkey]/+page.svelte';
 							const {event,did,value,totals} = window.fixture;
 							let data = $state.raw({actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
-								pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
+								eventViewport:true,pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
 							window.rerender = () => { data = {...data, starterPacksEnabled:true}; };
 							window.closeEvent = (cid) => {
 								data = {...data, eventData:{...data.eventData,cid}, pageRecord:{...value,rsvpExpected:false}};

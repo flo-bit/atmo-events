@@ -46,7 +46,7 @@
 	let adapter = $derived(createInAppAdapter({ viewer }));
 </script>
 
-{#if shell?.viewport && selection && data.pageRecord && data.eventData.cid && data.viewerRsvpStatus !== 'notgoing'}
+{#if data.eventViewport && shell?.viewport && selection && data.pageRecord && data.eventData.cid && data.viewerRsvpStatus !== 'notgoing'}
 	{#key identity}
 		<PublicPage
 			did={data.actorDid}
@@ -70,8 +70,18 @@
 			{adapter}
 			{viewer}
 			pageUrl={new URL(page.url.href)}
+			shareUrlOverride={data.invitationPath
+				? new URL(data.invitationPath, page.url.origin).href
+				: undefined}
 			loadAttendees={() => loadEventAttendees({ eventUri: data.eventData.uri })}
 		>
+			{#snippet extraActions()}
+				{#if data.invitationPath && !data.eventViewport}
+					<a class="text-center text-sm underline underline-offset-4" href={data.invitationPath}
+						>Open invitation</a
+					>
+				{/if}
+			{/snippet}
 			{#snippet attendeeActions({ goingCount, interestedCount })}
 				{#if data.starterPacksEnabled && goingCount + interestedCount > 5}
 					{#key data.eventData.uri}
