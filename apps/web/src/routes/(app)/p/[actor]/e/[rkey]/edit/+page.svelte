@@ -28,7 +28,7 @@
 		)
 	);
 	// Local drafts for an existing event of the signed-in account's own, keyed by its
-	// URI. None for someone else's event or one the index doesn't have.
+	// URI. The draft survives a new version, but Kit must reopen the form on the new base.
 	let draftKey = $derived(
 		user.did && data.eventData?.uri && data.actorDid === user.did
 			? `${user.did}:${data.eventData.uri}`
@@ -36,7 +36,7 @@
 	);
 </script>
 
-{#key draftKey}
+{#key `${draftKey}:${data.eventData?.cid}`}
 	<EventEditor
 		{draftKey}
 		eventData={data.eventData}
