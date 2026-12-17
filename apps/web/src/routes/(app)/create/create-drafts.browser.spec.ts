@@ -10,6 +10,15 @@ import {
 	storedDraft,
 	storedDraftKeys
 } from '#lib/components/editor/drafts.fixture.svelte.js';
+import {
+	importButton,
+	importDialog,
+	importFrom,
+	imported,
+	linkInput,
+	stubImportService,
+	submitImport
+} from '#lib/components/import.fixture.js';
 import '../../../app.css';
 import CreatePage from './+page.svelte';
 
@@ -20,6 +29,7 @@ const { mocks } = vi.hoisted(() => ({
 	}
 }));
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
+vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: vi.fn(), uploadPage: vi.fn() }));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	savePrivateEvent: mocks.savePrivateEvent,
 	cancelPrivateEvent: vi.fn()
@@ -153,31 +163,159 @@ describe('drafts of a new event on /create', () => {
 		await expect.element(page.getByText('Log in to create an event.')).toBeVisible();
 		expect(storedDraftKeys()).toEqual([]);
 	});
+});
 
-	it('takes an import over an older draft, and keeps that draft until the import is edited', async () => {
+describe('importing an event on /create', () => {
+	let service: ReturnType<typeof stubImportService>;
+	beforeEach(() => {
+		service = stubImportService();
+	});
+	afterEach(() => service.restore());
+
+	const warning = () => importDialog().getByText('This replaces what you’ve written so far.');
+
+	it('fills an untouched event in at once, without a warning, and keeps it as the draft once edited', async () => {
+		render(CreatePage, { data: data() } as never);
+		await importButton().click();
+		await expect.element(linkInput()).toHaveFocus();
+		expect(warning().elements()).toHaveLength(0);
+		await expect.element(submitImport()).toHaveTextContent('Import event');
+		service.answer(imported({ name: 'Imported' }));
+		await linkInput().fill('https://lu.ma/dinner');
+		await submitImport().click();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		await expect.element(eventName()).toHaveTextContent('Imported');
+
+		await typeName(' dinner');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Imported dinner');
+		expect(newDraft(ALICE)?.additionalData).toEqual({
+			externalSource: { url: 'https://lu.ma/dinner', rsvpMode: 'atmo_too' }
+		});
+	});
+
+	it('warns before replacing what was typed, and Cancel keeps it and its draft', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		const before = localStorage.getItem(draftStorageKey(`${ALICE}:new`));
+
+		await importButton().click();
+		await expect.element(warning()).toBeVisible();
+		await expect.element(submitImport()).toHaveTextContent('Replace event details');
+		await importDialog().getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		await expect.element(eventName()).toHaveTextContent('Mine');
+		expect(localStorage.getItem(draftStorageKey(`${ALICE}:new`))).toBe(before);
+		expect(service.requests).toEqual([]);
+	});
+
+	it('replaces what was typed once the host asks to', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		service.answer(imported({ name: 'Imported' }));
+		await importFrom();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		await expect.element(eventName()).toHaveTextContent('Imported');
+		expect(eventName().element().textContent).not.toContain('Mine');
+	});
+
+	it('warns over a restored draft too', async () => {
 		const first = await render(CreatePage, { data: data() } as never);
 		await typeName('Older draft');
 		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Older draft');
 		await first.unmount();
 
-		sessionStorage.setItem(
-			'atmo:event-import-prefill',
-			JSON.stringify({
-				name: 'Imported',
-				startsAt: '2099-01-01T18:00:00.000Z',
-				endsAt: '2099-01-01T20:00:00.000Z',
-				timezone: 'UTC',
-				additionalData: { source: 'import' }
-			})
-		);
 		render(CreatePage, { data: data() } as never);
-		await expect.element(eventName()).toHaveTextContent('Imported');
-		expect(restored().query()).toBeNull();
-		expect(newDraft(ALICE)?.patch.name).toBe('Older draft');
+		await expect.element(restored()).toBeVisible();
+		await importButton().click();
+		await expect.element(warning()).toBeVisible();
+	});
 
-		await typeName(' dinner');
-		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Imported dinner');
-		expect(newDraft(ALICE)?.additionalData).toEqual({ source: 'import' });
+	it('changes nothing when the import fails', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		const before = localStorage.getItem(draftStorageKey(`${ALICE}:new`));
+		service.answer({ error: 'That page has no event.' }, 422);
+		await importFrom();
+		await expect
+			.element(importDialog().getByRole('alert'))
+			.toHaveTextContent('That page has no event.');
+		await expect.element(eventName()).toHaveTextContent('Mine');
+		expect(localStorage.getItem(draftStorageKey(`${ALICE}:new`))).toBe(before);
+	});
+
+	it('keeps a newer draft from another tab, and says what to do, when it refuses to replace', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		await importButton().click();
+		await expect.element(warning()).toBeVisible();
+
+		// Another tab keeps a newer draft of the same new event meanwhile.
+		const theirs = { ...newDraft(ALICE), rev: 'another-tab' };
+		theirs.patch = { ...theirs.patch, name: 'From another tab' };
+		localStorage.setItem(draftStorageKey(`${ALICE}:new`), JSON.stringify(theirs));
+		const stored = localStorage.getItem(draftStorageKey(`${ALICE}:new`));
+
+		service.answer(imported({ name: 'Imported' }));
+		await linkInput().fill('https://lu.ma/dinner');
+		await submitImport().click();
+		const alert = importDialog().getByRole('alert');
+		await expect
+			.element(alert)
+			.toHaveTextContent(
+				'Your event can’t be replaced right now. What you wrote is kept. Close this, check your event, then try again.'
+			);
+		expect(alert.element().textContent).not.toMatch(/reload|refresh/i);
+		expect(eventName().element().textContent).toContain('Mine');
+		expect(localStorage.getItem(draftStorageKey(`${ALICE}:new`))).toBe(stored);
+	});
+
+	it('drops a cancelled import that answers late, and applies only the next one', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		const releaseFirst = service.defer(imported({ name: 'First' }));
+		await importFrom('https://lu.ma/first');
+		await importDialog().getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+
+		const releaseSecond = service.defer(imported({ name: 'Second' }));
+		await importFrom('https://lu.ma/second');
+		releaseFirst();
+		await new Promise((done) => setTimeout(done, 100));
+		await expect.element(eventName()).toHaveTextContent('Mine');
+		await expect.element(importDialog()).toBeVisible();
+
+		releaseSecond();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		await expect.element(eventName()).toHaveTextContent('Second');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Second');
+	});
+
+	it('drops an import under way when the account changes', async () => {
+		render(CreatePage, { data: data() } as never);
+		const release = service.defer(imported({ name: 'For Alice' }));
+		await importFrom();
+		signInAs(BOB, 'bob.example.com');
+		flushSync();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		release();
+		await new Promise((done) => setTimeout(done, 100));
+		expect(eventName().element().textContent).not.toContain('For Alice');
+		expect(newDraft(BOB)).toBeNull();
+		expect(newDraft(ALICE)).toBeNull();
+	});
+
+	it('leaves who can see it as it was', async () => {
+		render(CreatePage, { data: data() } as never);
+		await choice('Unlisted').click();
+		service.answer(imported({ name: 'Imported' }));
+		await importFrom();
+		await expect.element(eventName()).toHaveTextContent('Imported');
+		await expect.element(choice('Unlisted')).toBeChecked();
 	});
 });
 

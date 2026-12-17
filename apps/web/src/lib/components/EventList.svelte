@@ -6,7 +6,8 @@
 	// Soonest-ending first, the order the band itself is sorted in — by instant,
 	// not by text, since these records carry timestamps exactly as written.
 	import { bySoonestEnding } from '#lib/live-order.js';
-	import { EventCard, isEventOngoing } from '@atmo-dev/kit/events';
+	import HostedEventCard from './HostedEventCard.svelte';
+	import { isEventOngoing } from '@atmo-dev/kit/events';
 	import type { Snippet } from 'svelte';
 
 	let {
@@ -142,7 +143,7 @@
 
 <div class={gridClass}>
 	{#each upcomingEvents as event (event.uri)}
-		<EventCard {event} actor={actor ?? currentHandles[event.did]} />
+		<HostedEventCard {event} actor={actor ?? currentHandles[event.did]} />
 	{/each}
 </div>
 

@@ -7,7 +7,6 @@
 	import { Button, Icon } from '@atmo-dev/kit';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-	import { createEventModalState } from '#lib/components/CreateEventModal.svelte';
 	import { describeLinkBy, privateNoteId } from '#lib/private-events/describe-link.js';
 	import { pictureUrl } from '#lib/private-events/pictures.js';
 	import { withPrivateEvents, type PrivateLink } from '#lib/private-events/your-events.js';
@@ -90,7 +89,7 @@
 			</h1>
 			<div class="mt-7 flex flex-wrap items-center gap-x-6 gap-y-3">
 				{#if user.isLoggedIn}
-					<Button onclick={() => createEventModalState.show()}>Create Event</Button>
+					<Button href={resolve('/(app)/create')}>Create Event</Button>
 				{:else}
 					<Button onclick={() => atProtoLoginModalState.show()}>Create Event</Button>
 				{/if}

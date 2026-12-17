@@ -20,6 +20,8 @@ const oauth = vi.hoisted(() => ({ requestPermissions: vi.fn() }));
 vi.mock('#lib/groups/group.remote.js', () => mocks);
 vi.mock('#lib/groups/members.remote.js', () => member);
 vi.mock('@svelte-atproto/oauth/client', () => oauth);
+// The shared event card checks whether the viewer owns the event.
+vi.mock('#lib/atproto/auth.svelte.js', () => ({ user: { did: null } }));
 const loginModal = vi.hoisted(() => ({ show: vi.fn() }));
 vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: loginModal }));
 vi.mock('#lib/contrail/events.remote.js', () => ({ loadMoreEvents: vi.fn() }));

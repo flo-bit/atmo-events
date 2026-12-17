@@ -106,6 +106,23 @@ describe('a sign-in the server rejects for its scopes', () => {
 		expect(await resumeLogin(EVENTS, true)).toBeNull();
 		expect(mocks.login).toHaveBeenCalledOnce();
 	});
+	it('reports a rejected invitation sign-in once without restarting it', async () => {
+		await login('alice.test', { scopes: full });
+		expect(await resumeLogin(REJECTED, false, { invitation: true })).toEqual(failed);
+		expect(await resumeLogin(REJECTED, false, { invitation: true })).toBeNull();
+		expect(mocks.login).toHaveBeenCalledOnce();
+	});
+	it('only reports reduced permissions on the invitation that started sign-in', async () => {
+		for (const [url, notice] of [
+			[EVENTS, reduced],
+			[new URL('/other', EVENTS), null]
+		] as const) {
+			mocks.login.mockRejectedValueOnce(invalidScope());
+			await login('alice.test', { scopes: full });
+			expect(await resumeLogin(url, true, { invitation: true })).toEqual(notice);
+			expect(await resumeLogin(url, true, { invitation: true })).toBeNull();
+		}
+	});
 	it('is started once more from the page they come back to, when rejected at their server', async () => {
 		await login('alice.test', { meetings: true, scopes: full });
 		expect(await resumeLogin(REJECTED, false)).toBeNull();

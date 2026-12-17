@@ -78,6 +78,7 @@ vi.mock('#lib/groups/server/your-group-events.js', () => ({
 const {
 	addGuest,
 	cancelPrivateEvent,
+	answerPrivatePage,
 	deletePrivateRsvp,
 	myPrivateEvents,
 	PrivateEventRefused,
@@ -396,6 +397,93 @@ describe('cancelPrivateEvent', () => {
 		expect(host.nsids()).toEqual(['com.atproto.space.getSpace', 'com.atproto.space.deleteSpace']);
 		expect(host.sent[0].query.get('space')).toBe(SPACE);
 		expect(host.sent[1].body).toEqual({ space: SPACE });
+	});
+});
+
+describe('private custom pages', () => {
+	const page = { uri: `at://${HOST}/ing.dasl.masl/page`, cid: CID.replace('bafkre', 'bafyre') };
+	const event = { ...RECORD, atmoPage: page };
+	const change = {
+		account: GUEST,
+		uri: EVENT_URI,
+		cid: `cid-of-${HOST}`,
+		space: SPACE,
+		page,
+		rkey: RKEY,
+		status: 'going' as const,
+		existing: true
+	};
+	afterEach(() => vi.unstubAllEnvs());
+	it('preserves stored private pins but refuses private page authoring', async () => {
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		await expect(savePrivateEvent(host, { rkey: RKEY, record: event })).rejects.toMatchObject({
+			reason: 'not-an-event'
+		});
+		expect(host.nsids()).not.toContain('com.atproto.space.createSpace');
+		theSpaceHolds({}, event);
+		await savePrivateEvent(host, { rkey: RKEY, record: { ...event, name: 'Updated' } });
+		expect(host.sent.at(-1)?.body).toMatchObject({
+			space: SPACE,
+			record: { ...event, name: 'Updated' }
+		});
+		await savePrivateEvent(host, { rkey: RKEY, record: RECORD });
+		expect(host.sent.at(-1)?.body).toMatchObject({ space: SPACE, record: event });
+		expect(host.nsids()).not.toContain('com.atproto.repo.putRecord');
+		await expect(
+			savePrivateEvent(host, {
+				rkey: RKEY,
+				record: { ...event, atmoPage: { ...page, uri: page.uri + '2' } }
+			})
+		).rejects.toMatchObject({ reason: 'not-an-event' });
+		await expect(
+			savePrivateEvent(host, {
+				rkey: RKEY,
+				record: { ...event, atmoPage: { ...page, uri: page.uri.replace(HOST, GUEST) } }
+			})
+		).rejects.toMatchObject({ reason: 'not-an-event' });
+	});
+	it('keeps opaque private page metadata out of the editor and restores it on save', async () => {
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		const legacy = { ...RECORD, atmoPage: { version: 0 } };
+		theSpaceHolds({}, legacy);
+		const draft = await readPrivateEventForEdit(host, RKEY);
+		expect(draft).toMatchObject({ name: RECORD.name });
+		expect(draft).not.toHaveProperty('atmoPage');
+		await savePrivateEvent(host, { rkey: RKEY, record: { ...RECORD, name: 'Edited' } });
+		expect(host.sent.at(-1)?.body).toMatchObject({
+			space: SPACE,
+			record: { ...legacy, name: 'Edited' }
+		});
+	});
+	it('rechecks access, membership, exact event and existing slot even when cancelling', async () => {
+		const guest = caller(GUEST, GUEST_SCOPE, {
+			'com.atproto.space.putRecord': () => Response.json({ cid: 'new' })
+		});
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		theSpaceHolds({ [GUEST]: rsvp('going', 'other') }, event);
+		for (const status of [null, 'going'] as const)
+			await expect(answerPrivatePage(guest, HOST, { ...change, status })).rejects.toThrow();
+		theSpaceHolds({ [GUEST]: rsvp('going') }, event);
+		await expect(answerPrivatePage(guest, HOST, { ...change, rkey: 'other' })).rejects.toThrow();
+		await expect(answerPrivatePage(guest, HOST, { ...change, cid: 'older' })).rejects.toThrow();
+		await expect(answerPrivatePage(caller(GUEST, ''), HOST, change)).rejects.toThrow();
+		reader.get.mockResolvedValueOnce(null);
+		await expect(answerPrivatePage(guest, HOST, { ...change, status: null })).rejects.toThrow();
+		expect(guest.sent).toHaveLength(0);
+		await answerPrivatePage(guest, HOST, change);
+		await answerPrivatePage(guest, HOST, { ...change, status: null });
+		expect(guest.nsids()).toEqual([
+			'com.atproto.space.putRecord',
+			'com.atproto.space.deleteRecord'
+		]);
+		for (const sent of guest.sent)
+			expect(sent.body).toMatchObject({
+				space: SPACE,
+				repo: GUEST,
+				collection: RSVP_COLLECTION,
+				rkey: RKEY
+			});
 	});
 });
 

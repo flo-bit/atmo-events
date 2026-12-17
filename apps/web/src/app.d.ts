@@ -15,6 +15,7 @@ declare global {
 		interface PageData {
 			atTags?: import('@atmo-dev/kit/at-tags').AtTagMetadata;
 			pageTitle?: string;
+			eventViewport?: boolean;
 			pageDescription?: string;
 			ogImage?: string;
 			/** The link preview's title, when it is not the page's. */

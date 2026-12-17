@@ -32,6 +32,7 @@ vi.mock('$app/state', async (importOriginal) => ({
 // The legal footer's remote reporting transport is unrelated to navigation.
 vi.mock('#lib/components/AppFooter.svelte', () => ({ default: () => {} }));
 
+import { page as appPage } from '$app/state';
 import Layout from './+layout.svelte';
 import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 
@@ -45,9 +46,32 @@ beforeEach(() => {
 	atProtoLoginModalState.hide();
 });
 afterEach(async () => {
+	delete appPage.data.eventViewport;
 	atProtoLoginModalState.hide();
 	document.body.classList.remove('atmo', 'zinc', 'rose');
 	await page.viewport(1280, 1000);
+});
+
+describe('invitation sign-in returns', () => {
+	it.each([
+		{ alert: true, text: 'Could not sign in. Try again.' },
+		{ alert: false, text: 'Private events could not be requested.' }
+	])('shows dismissible host feedback: $text', async ({ alert, text }) => {
+		appPage.data.eventViewport = true;
+		mocks.user.isLoggedIn = !alert;
+		mocks.resumeLogin.mockResolvedValueOnce({ alert, text });
+		await render(Layout, { children });
+		const line = page.getByRole(alert ? 'alert' : 'status');
+		await expect.element(line).toHaveTextContent(text);
+		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), !alert, {
+			invitation: true
+		});
+		expect(document.querySelector('header, nav, footer, [role=dialog]')).toBeNull();
+		await page.getByRole('button', { name: 'Dismiss' }).click();
+		await expect.element(line).not.toBeInTheDocument();
+		await expect.element(page.getByRole('button')).not.toBeInTheDocument();
+		expect(mocks.login).not.toHaveBeenCalled();
+	});
 });
 
 describe('sidebar account menu', () => {
@@ -92,7 +116,9 @@ describe('sidebar account menu', () => {
 		await expect
 			.element(page.getByRole('status'))
 			.toHaveTextContent('Private events could not be requested.');
-		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), true);
+		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), true, {
+			invitation: false
+		});
 	});
 
 	it('says so when they arrive from a sign-in that failed', async () => {
@@ -102,7 +128,9 @@ describe('sidebar account menu', () => {
 		await expect
 			.element(page.getByRole('alert'))
 			.toHaveTextContent('Could not sign in. Try again.');
-		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), false);
+		expect(mocks.resumeLogin).toHaveBeenCalledExactlyOnceWith(expect.any(URL), false, {
+			invitation: false
+		});
 	});
 
 	it('keeps the line through the arrival itself, and drops it on the next page', async () => {
@@ -165,5 +193,26 @@ describe('sidebar account menu', () => {
 			.not.toBeInTheDocument();
 		await page.getByRole('button', { name: 'Log in', exact: true }).click();
 		expect(atProtoLoginModalState.open).toBe(true);
+	});
+});
+
+describe('Create event in the sidebar', () => {
+	it('goes straight to the editor when signed in, with no chooser', async () => {
+		await render(Layout, { children });
+		await expect
+			.element(page.getByRole('link', { name: 'Create event', exact: true }))
+			.toHaveAttribute('href', '/create');
+		expect(document.body.textContent).not.toContain('Start from scratch');
+	});
+
+	it('asks to sign in first when signed out, on the page they are on', async () => {
+		mocks.user.isLoggedIn = false;
+		mocks.user.profile = null;
+		await render(Layout, { children });
+		await page.getByRole('button', { name: 'Create event', exact: true }).click();
+		expect(atProtoLoginModalState.open).toBe(true);
+		expect(page.getByRole('link', { name: 'Create event', exact: true }).elements()).toHaveLength(
+			0
+		);
 	});
 });

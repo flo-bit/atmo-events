@@ -1,0 +1,93 @@
+import { PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from '../private-events/ids';
+
+// A deliberately small subset of Minis folders: never silently publish a project tree.
+const mime = {
+	html: 'text/html',
+	css: 'text/css',
+	js: 'text/javascript',
+	mjs: 'text/javascript',
+	json: 'application/json',
+	png: 'image/png',
+	jpg: 'image/jpeg',
+	jpeg: 'image/jpeg',
+	webp: 'image/webp',
+	svg: 'image/svg+xml',
+	gif: 'image/gif',
+	woff2: 'font/woff2',
+	ico: 'image/x-icon'
+};
+const actions = 'action=create&action=update&action=delete';
+export const publicRsvpScope = `repo:${RSVP_COLLECTION}?${actions}`;
+export const pageScopes = [
+	publicRsvpScope,
+	`space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${actions}`
+];
+export type Asset = { path: string; bytes: Uint8Array<ArrayBuffer> };
+export type Folder = { name: string; scopes: string[]; files: Asset[] };
+export const maxBytes = 10 * 1024 * 1024;
+export const maxFiles = 100;
+
+export function resource(path: string) {
+	const parts = path.split('/');
+	const extension = path.split('.').pop()?.toLowerCase() as keyof typeof mime;
+	if (
+		path.length > 512 ||
+		parts.some((p) => !/^[a-zA-Z0-9_-][a-zA-Z0-9_. -]*$/.test(p) || p === 'node_modules') ||
+		!Object.hasOwn(mime, extension) ||
+		!path.includes('.') ||
+		path === 'manifest.json'
+	)
+		throw new Error('Choose a built folder with only web files.');
+	return {
+		url: path === 'index.html' ? '/' : '/' + parts.map(encodeURIComponent).join('/'),
+		type: mime[extension]
+	};
+}
+
+export function checkFolder(folder: Folder) {
+	const { name, scopes, files } = folder;
+	if (typeof name !== 'string' || !name.trim() || name.length > 100)
+		throw new Error('Give the page a short name in manifest.json.');
+	if (
+		!Array.isArray(scopes) ||
+		scopes.length > 2 ||
+		!scopes.every((s) => pageScopes.includes(s)) ||
+		new Set(scopes).size !== scopes.length
+	)
+		throw new Error('This page asks for unsupported permissions.');
+	if (!files.some((f) => f.path === 'index.html' && f.bytes.length))
+		throw new Error('Choose a folder with index.html at the top.');
+	if (files.length > maxFiles || files.reduce((n, f) => n + f.bytes.length, 0) > maxBytes)
+		throw new Error('Choose up to 100 files and 10 MB.');
+	if (new Set(files.map((f) => resource(f.path).url)).size !== files.length)
+		throw new Error('Duplicate file.');
+	return folder;
+}
+
+// Finder and Explorer add these to otherwise publishable folders. Never read or upload them.
+export function isSystemFile(file: File) {
+	return /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(file.name);
+}
+
+export async function readFolder(list: FileList) {
+	const files = [...list].filter((file) => !isSystemFile(file));
+	if (files.length > maxFiles + 1 || files.reduce((n, f) => n + f.size, 0) > maxBytes)
+		throw new Error('Choose up to 100 files and 10 MB.');
+	const root = files[0]?.webkitRelativePath.split('/')[0];
+	const assets: Asset[] = [];
+	let name = root || 'Event page';
+	let scopes: string[] = [];
+	for (const file of files) {
+		const path = file.webkitRelativePath.slice(root.length + 1);
+		if (path === 'manifest.json') {
+			if (file.size > 65536) throw new Error('Manifest too large.');
+			const manifest = JSON.parse(await file.text());
+			name = manifest.name ?? name;
+			scopes = manifest.protocols?.atproto?.scopes ?? [];
+		} else {
+			resource(path);
+			assets.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });
+		}
+	}
+	return checkFolder({ name, scopes, files: assets });
+}

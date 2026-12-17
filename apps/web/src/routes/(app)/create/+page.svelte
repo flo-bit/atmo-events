@@ -1,18 +1,24 @@
 <script lang="ts">
-	import { Button, Modal, setLinkEmbeds } from '@atmo-dev/kit';
-	import { EventEditor, type EventEditorPrefill } from '@atmo-dev/kit/events';
+	import { Button, Icon, Modal, setLinkEmbeds } from '@atmo-dev/kit';
+	import { Link } from '@sketchyicons/svelte';
+	import { EventEditor } from '@atmo-dev/kit/events';
 	import type { EventVisibility } from '@atmo-dev/kit/events-data';
-	import { onMount } from 'svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter, withVisibilitySwitch } from '#lib/components/editor/adapter.js';
-	import { readPendingImportPrefill } from '#lib/components/CreateEventModal.svelte';
+	import ImportEventModal from '#lib/components/ImportEventModal.svelte';
+	import type { ImportTarget } from '#lib/import-event-prefill.js';
 	import { page } from '$app/state';
 	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 	import { createPrivateEventAdapter } from '#lib/private-events/editor-adapter.js';
 	import { PRIVATE_LINK_EMBEDS } from '#lib/private-events/embeds.js';
 	import { HOST_SCOPES } from '#lib/private-events/scopes.js';
 
+	import PagePicker from '#lib/event-pages/PagePicker.svelte';
+	import { creatorAllowed } from '#lib/event-pages/creators.js';
+	import { withPage, type PageRef } from '#lib/event-pages/page.js';
+
 	let { data } = $props();
+	let publicPage = $state<PageRef | null>(null);
 
 	const PRIVATE = 'private';
 	// The permission step comes back here with Private asked for.
@@ -37,7 +43,8 @@
 	// The editor stays as it is when the choice changes, so what the host typed stays; only where
 	// the event is saved changes. The switch stays too, so a host can go back to Public.
 	let adapter = $derived.by(() => {
-		if (!isPrivate) return createInAppAdapter({ viewer });
+		if (!isPrivate)
+			return withPage(createInAppAdapter({ viewer }), data.actorDid, () => publicPage);
 		return withVisibilitySwitch(createPrivateEventAdapter({ ...viewer, canPostToBluesky: false }));
 	});
 
@@ -75,59 +82,46 @@
 	// the page makes a new one each visit. Unset while signed out, so nothing is kept.
 	let draftKey = $derived(user.did ? `${user.did}:new` : undefined);
 
-	// Pulled out of sessionStorage on mount so the editor sees it on its first
-	// pass. EventEditor only reads `prefill` in its own onMount, so we gate
-	// rendering until after this runs.
-	let prefill: EventEditorPrefill | null = $state(null);
-	let ready = $state(false);
-	onMount(async () => {
-		const pending = readPendingImportPrefill();
-		if (!pending) {
-			ready = true;
-			return;
-		}
-		let thumbnailFile: File | undefined;
-		if (pending.imageDataUrl) {
-			try {
-				const blob = await (await fetch(pending.imageDataUrl)).blob();
-				const ext = (blob.type.split('/')[1] || 'jpg').split('+')[0];
-				thumbnailFile = new File([blob], `imported-cover.${ext}`, { type: blob.type });
-			} catch (err) {
-				console.error('Could not decode imported cover image:', err);
-			}
-		}
-		prefill = {
-			name: pending.name,
-			description: pending.description,
-			startsAt: pending.startsAt,
-			endsAt: pending.endsAt,
-			timezone: pending.timezone,
-			mode: pending.mode,
-			location: pending.location,
-			links: pending.links,
-			additionalData: pending.additionalData,
-			...(thumbnailFile ? { thumbnailFile } : {})
-		};
-		ready = true;
-	});
+	let editor: ImportTarget | undefined = $state();
+	let importing = $state(false);
 </script>
 
-{#if ready}
-	{#key draftKey}
-		<EventEditor
-			{draftKey}
-			eventData={null}
-			actorDid={data.actorDid}
-			rkey={data.rkey}
-			{adapter}
-			{viewer}
-			{prefill}
-			visibilityOptions={['public', 'unlisted', PRIVATE]}
-			{confirmVisibility}
-			bind:visibility
-		/>
-	{/key}
-{/if}
+{#snippet customPage()}
+	<PagePicker did={data.actorDid} bind:selection={publicPage} />
+{/snippet}
+
+{#key draftKey}
+	<EventEditor
+		bind:this={editor}
+		{draftKey}
+		{...!isPrivate && viewer.did === data.actorDid && creatorAllowed(data.actorDid)
+			? { eventPage: customPage }
+			: {}}
+		eventData={null}
+		actorDid={data.actorDid}
+		rkey={data.rkey}
+		{adapter}
+		{viewer}
+		visibilityOptions={['public', 'unlisted', PRIVATE]}
+		{confirmVisibility}
+		bind:visibility
+	>
+		{#snippet headerAction()}
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				class="-mr-3"
+				onclick={() => (importing = true)}
+			>
+				<Icon img={Link} size={16} />
+				Import event
+			</Button>
+		{/snippet}
+	</EventEditor>
+{/key}
+
+<ImportEventModal bind:open={importing} target={() => editor} account={user.did ?? undefined} />
 
 <Modal bind:open={asking} title="Make this event private?">
 	<ul class="text-base-700 dark:text-base-300 mt-2 list-disc space-y-1.5 pl-5 text-sm">

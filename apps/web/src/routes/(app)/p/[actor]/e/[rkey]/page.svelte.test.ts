@@ -29,10 +29,27 @@ function markup(
 	packs = { enabled: false, going: 0, interested: 0 },
 	showComments = false,
 	description?: { description: string; facets?: Facet[] },
-	parsed = false
+	parsed = false,
+	custom = false
 ) {
+	const did = custom ? 'did:plc:257wekqxg4hyapkq6k47igmp' : 'did:plc:host';
+	const record = {
+		$type: 'community.lexicon.calendar.event' as const,
+		name: 'Meetup',
+		startsAt: '2099-10-24T18:00:00Z',
+		createdAt: '2026-10-01T12:00:00Z',
+		...(custom
+			? {
+					atmoPage: {
+						uri: `at://${did}/ing.dasl.masl/page`,
+						cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+					}
+				}
+			: {})
+	};
 	return (
 		render(EventPage, {
+			context: new Map([['event-shell', { viewport: custom, fallback: vi.fn() }]]),
 			props: {
 				data: {
 					atTags: {
@@ -47,13 +64,13 @@ function markup(
 					pageDescription: 'A meetup',
 					ogImage: 'https://atmo.rsvp/og.png',
 					starterPacksEnabled: packs.enabled,
+					eventViewport: custom,
+					pageRecord: custom ? record : undefined,
 					eventData: {
-						name: 'Meetup',
-						startsAt: '2099-10-24T18:00:00Z',
-						createdAt: '2026-10-01T12:00:00Z',
-						did: 'did:plc:host',
+						...record,
+						did,
 						rkey: 'event',
-						uri: 'at://did:plc:host/community.lexicon.calendar.event/event',
+						uri: `at://${did}/community.lexicon.calendar.event/event`,
 						...(showComments
 							? {
 									bskyPostRef: {
@@ -67,7 +84,7 @@ function markup(
 						...description
 					},
 					description: parsed && description ? parseEventDescription(description) : null,
-					actorDid: 'did:plc:host',
+					actorDid: did,
 					reportSubject: cid
 						? {
 								$type: 'com.atproto.repo.strongRef',
@@ -115,9 +132,19 @@ function markup(
 }
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	user.isLoggedIn = true;
 	user.did = 'did:plc:viewer';
 	user.preferredSocialClient = null;
+});
+
+it('does not server-render native content before custom playback', () => {
+	vi.stubEnv('VITE_EVENT_TILES', '1');
+	vi.stubEnv('VITE_EVENT_TILE_CREATORS', 'did:plc:257wekqxg4hyapkq6k47igmp');
+	const html = markup(undefined, undefined, false, undefined, false, true);
+	expect(html).not.toContain('Meetup');
+	expect(html).not.toContain('Standard view');
+	expect(html).not.toContain('Close preview');
 });
 
 describe('event description security', () => {
