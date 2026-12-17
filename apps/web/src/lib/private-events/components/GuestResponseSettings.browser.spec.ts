@@ -35,10 +35,11 @@ it('separates host permissions from opt-in and discloses who sees declines', asy
 		.mockResolvedValueOnce({ granted: false, enabled: false, replies: [] })
 		.mockResolvedValue({ granted: true, enabled: false, replies: [] });
 	render(GuestResponseSettings, { rkey });
-	const disclosure = page.getByText(
-		/Names are unverified\. Space members can see names and replies,\s+including “Not going”/
-	);
+	const disclosure = page.getByText(/Names are unverified/);
 	await expect.element(disclosure).toBeVisible();
+	const text = disclosure.element().textContent?.replace(/\s+/g, ' ');
+	expect(text).toContain('Space members can see names and replies, including “Not going”');
+	expect(text).toContain('Re-enable after event or design edits.');
 	await expect.element(toggle()).toBeDisabled();
 	expect(mocks.ask).not.toHaveBeenCalled();
 	await button('Update private event permissions').click();
