@@ -37,6 +37,7 @@
 	const newKey = now();
 	const rkey = $derived(rsvp?.rkey ?? newKey);
 	let busy = false;
+	let closed = false;
 	const atproto = $derived.by(() => {
 		const context = { event, value, account, rsvp, counts, rsvpRkey: rkey };
 		const page = selection;
@@ -69,7 +70,8 @@
 				void notifyContrailOfUpdate(
 					`at://${context.account}/${RSVP_COLLECTION}/${context.rsvpRkey}`
 				);
-				if (signal.aborted) return;
+				// Hiding the tab disconnects the frame, not an already committed write.
+				if (closed) return;
 				if (counts) {
 					const next = { ...counts };
 					if (rsvp) next[rsvp.status] = Math.max(0, next[rsvp.status] - 1);
@@ -84,12 +86,15 @@
 			}
 		});
 	});
+	function finish(callback = onexit) {
+		if (closed) return;
+		closed = true;
+		callback();
+	}
 	function failed() {
-		if (onfailure) onfailure();
-		else onexit();
+		finish(onfailure);
 	}
 	onMount(() => {
-		let closed = false;
 		if (!pointer || !event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`))
 			failed();
 		else
@@ -107,11 +112,11 @@
 	});
 </script>
 
-<div class="flex justify-end p-2">
-	<Button variant="secondary" onclick={onexit}
-		>{onanswer ? 'Standard view' : 'Close preview'}</Button
-	>
-</div>
+{#if !onanswer}
+	<div class="flex justify-end p-2">
+		<Button variant="secondary" onclick={onexit}>Close preview</Button>
+	</div>
+{/if}
 {#if runtime && pointer}
 	<runtime.Player
 		{pointer}
@@ -119,7 +124,7 @@
 		pin
 		allowFullscreen={false}
 		title={String(value.name)}
-		onstop={onexit}
-		{...{ atproto, autoplay: true, onerror: failed }}
+		onstop={() => finish()}
+		{...{ atproto, viewport: !!onanswer, autoplay: !onanswer, onerror: failed }}
 	/>
 {/if}

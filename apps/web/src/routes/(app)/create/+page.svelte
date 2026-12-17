@@ -120,9 +120,9 @@
 
 {#if ready}
 	<EventEditor
-		{...!isPrivate &&
-			viewer.did === data.actorDid &&
-			creatorAllowed(data.actorDid) && { eventPage: customPage }}
+		{...!isPrivate && viewer.did === data.actorDid && creatorAllowed(data.actorDid)
+			? { eventPage: customPage }
+			: {}}
 		eventData={null}
 		actorDid={data.actorDid}
 		rkey={data.rkey}

@@ -56,12 +56,14 @@ describe('event visibility fails closed', () => {
 			mocks.getRecord.mockResolvedValueOnce({ uri, did, rkey: 'event', value });
 			vi.mocked(flattenEventRecord).mockReturnValueOnce({
 				...value,
+				cid: value.atmoPage.cid,
 				uri,
 				did,
 				rkey: 'event'
 			} as never);
 			const result = await load({ ...event, params: { actor: 'flo-bit.dev', rkey: 'event' } });
 			expect(result.pageRecord).toEqual(expected ? value : undefined);
+			expect(result.eventViewport).toBe(expected);
 			expect(result.pageTitle).toBe('Picnic');
 		}
 	});

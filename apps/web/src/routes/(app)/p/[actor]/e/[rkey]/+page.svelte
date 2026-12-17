@@ -6,21 +6,17 @@
 	import { openStarterPack } from '#lib/starter-packs/packs.remote.js';
 	import { loadEventAttendees } from '#lib/contrail/attendees.remote.js';
 
-	import { onMount } from 'svelte';
+	import { getContext } from 'svelte';
 	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 	import { eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
 	import PublicPage from '#lib/event-pages/PublicPage.svelte';
 
 	let { data } = $props();
-	let mounted = $state(false);
-	onMount(() => {
-		mounted = true;
-	});
+	const shell = getContext<{ viewport: boolean; fallback: () => void }>('event-shell');
 	const selection = $derived(
 		allowedPublicEvent(data.eventData) && eventPage(data.pageRecord, data.actorDid)
 	);
 	const identity = $derived(`${data.eventData.uri}/${data.eventData.cid}/${user.did}`);
-	let native = $state('');
 	let change = $state<{ identity: string; answer: AnswerState; counts?: Counts }>();
 	const current = $derived(change?.identity === identity ? change : null);
 	const nativeData = $derived(
@@ -50,7 +46,7 @@
 	let adapter = $derived(createInAppAdapter({ viewer }));
 </script>
 
-{#if mounted && selection && data.pageRecord && data.eventData.cid && native !== identity && !page.url.searchParams.has('created') && !page.url.searchParams.has('native') && data.viewerRsvpStatus !== 'notgoing' && !!data.viewerRsvpStatus === !!data.viewerRsvpRkey}
+{#if shell?.viewport && selection && data.pageRecord && data.eventData.cid && data.viewerRsvpStatus !== 'notgoing'}
 	{#key identity}
 		<PublicPage
 			did={data.actorDid}
@@ -62,7 +58,7 @@
 				? { rkey: data.viewerRsvpRkey, status: data.viewerRsvpStatus }
 				: null}
 			totals={{ going: data.attendees.goingCount, interested: data.attendees.interestedCount }}
-			onexit={() => (native = identity)}
+			onexit={shell.fallback}
 			onanswer={(answer, counts) => (change = { identity, answer, counts })}
 		/>
 	{/key}

@@ -27,7 +27,7 @@
 {/snippet}
 
 <EventEditor
-	{...canChoose && { eventPage: customPage }}
+	{...canChoose ? { eventPage: customPage } : {}}
 	eventData={data.eventData}
 	actorDid={data.actorDid}
 	rkey={data.rkey}

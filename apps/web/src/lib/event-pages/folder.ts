@@ -63,8 +63,13 @@ export function checkFolder(folder: Folder) {
 	return folder;
 }
 
+// Finder and Explorer add these to otherwise publishable folders. Never read or upload them.
+export function isSystemFile(file: File) {
+	return /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i.test(file.name);
+}
+
 export async function readFolder(list: FileList) {
-	const files = [...list];
+	const files = [...list].filter((file) => !isSystemFile(file));
 	if (files.length > maxFiles + 1 || files.reduce((n, f) => n + f.size, 0) > maxBytes)
 		throw new Error('Choose up to 100 files and 10 MB.');
 	const root = files[0]?.webkitRelativePath.split('/')[0];

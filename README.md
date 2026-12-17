@@ -39,7 +39,7 @@ VITE_EVENT_TILES=1
 VITE_EVENT_TILE_CREATORS=did:plc:257wekqxg4hyapkq6k47igmp
 ```
 
-The comma-separated list accepts exact supported DIDs only. Empty, missing or malformed lists disable the feature. Handles, viewer identity and record fields never confer creator access. Anyone can view an eligible public event; guests need only their usual sign-in to RSVP. Manually attaching a page from a different repository or to an ineligible event does not enable playback. Append `?native` to bypass playback.
+The comma-separated list accepts exact supported DIDs only. Empty, missing or malformed lists disable the feature. Handles, viewer identity and record fields never confer creator access. Anyone can view an eligible public event; guests need only their usual sign-in to RSVP. Manually attaching a page from a different repository or to an ineligible event does not enable playback. Custom pages occupy the viewport without app navigation or player controls. Append `?native` to bypass playback. Owners can edit from their profile or hosting list, or append `/edit` to the event path. A failed launch restores the standard event page.
 
 **Rollback:** set `VITE_EVENT_TILES=0` or clear the creator list, rebuild and redeploy both bundles together. No data migration, backfill or record deletion is needed. Editors outside the rollout retain existing pins from the stored record. For local checks use `kit:local` above, a synthetic creator DID and `VITE_EVENT_TILE_DOMAIN=load.plus.localhost:<port>` for the development server. Production ignores the local loader setting.
 

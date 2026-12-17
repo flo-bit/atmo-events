@@ -3,7 +3,7 @@
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { EVENT_COLLECTION } from '../private-events/ids';
 	import { publishScopes, type Choice, type PageRef } from './page';
-	import { readFolder, type Folder } from './folder';
+	import { isSystemFile, readFolder, type Folder } from './folder';
 	import { ownPages, uploadPage } from './pages.remote';
 	import PublicPage from './PublicPage.svelte';
 
@@ -17,6 +17,7 @@
 	let busy = $state(false);
 	let message = $state('');
 	let folder = $state.raw<Folder>();
+	let skipped = $state(0);
 	let picker: HTMLInputElement;
 	const selected = $derived(
 		choices.find((item) => item.uri === selection?.uri && item.cid === selection.cid)
@@ -48,6 +49,7 @@
 		folder = undefined;
 		message = '';
 		try {
+			skipped = [...picker.files].filter(isSystemFile).length;
 			folder = await readFolder(picker.files);
 		} catch (e) {
 			message = e instanceof Error ? e.message : 'Could not open this folder.';
@@ -99,6 +101,9 @@
 		<ul class="my-3 max-h-40 overflow-auto text-sm">
 			{#each folder.files as file (file.path)}<li>{file.path}</li>{/each}
 		</ul>
+		{#if skipped}<p class="mb-3 text-sm">
+				Skipped {skipped} system {skipped === 1 ? 'file' : 'files'}.
+			</p>{/if}
 		<Button onclick={publish}>Publish and use</Button>
 		<Button variant="ghost" onclick={() => (folder = undefined)}>Cancel</Button>
 	{:else}

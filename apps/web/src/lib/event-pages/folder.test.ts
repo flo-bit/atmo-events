@@ -13,9 +13,15 @@ const folder = { name: 'Party', scopes: pageScopes, files: [{ path: 'index.html'
 describe('public folder publication', () => {
 	it('extracts manifest declarations, strips the chosen directory and rejects accidental files', async () => {
 		function file(name: string, body: string) {
-			return Object.assign(new File([body], name), { webkitRelativePath: `demo/${name}` });
+			return Object.assign(new File([body], name.split('/').pop()!), {
+				webkitRelativePath: `demo/${name}`
+			});
 		}
 		const files = [
+			file('.DS_Store', 'metadata'),
+			file('subfolder/.DS_Store', 'metadata'),
+			file('Thumbs.db', 'metadata'),
+			file('desktop.ini', 'metadata'),
 			file('index.html', '<p>Party</p>'),
 			file(
 				'manifest.json',
@@ -23,7 +29,11 @@ describe('public folder publication', () => {
 			)
 		];
 		expect(await readFolder(files as unknown as FileList)).toEqual(folder);
+		await expect(
+			readFolder([...files, file('.env', 'secret')] as unknown as FileList)
+		).rejects.toThrow();
 		for (const path of [
+			'.DS_Store',
 			'.env',
 			'../x.js',
 			'node_modules/a.js',

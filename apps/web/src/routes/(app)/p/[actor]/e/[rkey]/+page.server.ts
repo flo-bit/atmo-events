@@ -191,6 +191,12 @@ export async function load({ params, locals, url }) {
 	}
 
 	const description = parseEventDescription(eventData);
+	const viewerRsvpStatus = getRsvpStatus(viewerRsvpRecord?.value?.status);
+	const viewerRsvpRkey = viewerRsvpRecord?.rkey ?? null;
+	const pageRecord =
+		allowedPublicEvent(fullEventRecord) && eventPage(fullEventRecord.value, did)
+			? fullEventRecord.value
+			: undefined;
 
 	return {
 		atTags: recordAtTags(fullEventRecord, [
@@ -210,16 +216,21 @@ export async function load({ params, locals, url }) {
 			(description && richTextToPlainText(description)) || `Event: ${eventData.name}`,
 		ogImage: `${url.origin}${url.pathname}/og.png`,
 		eventData,
-		...(allowedPublicEvent(fullEventRecord) && eventPage(fullEventRecord.value, fullEventRecord.did)
-			? { pageRecord: fullEventRecord.value }
-			: {}),
+		...(pageRecord ? { pageRecord } : {}),
+		// Decide before SSR so the app shell and event details never flash during playback.
+		eventViewport:
+			!!pageRecord &&
+			!!eventData.cid &&
+			allowedPublicEvent(eventData) &&
+			viewerRsvpStatus !== 'notgoing' &&
+			!!viewerRsvpStatus === !!viewerRsvpRkey,
 		description,
 		actorDid: did,
 		rkey,
 		hostProfile: withGroupName(getHostProfile(did, fullEventRecord.profiles), did, await groupName),
 		attendees,
-		viewerRsvpStatus: getRsvpStatus(viewerRsvpRecord?.value?.status),
-		viewerRsvpRkey: viewerRsvpRecord?.rkey ?? null,
+		viewerRsvpStatus,
+		viewerRsvpRkey,
 		parentEvent,
 		parentEventActor,
 		vod,
