@@ -22,6 +22,7 @@ vi.mock('#lib/contrail/attendees.remote.js', () => ({ loadEventAttendees: vi.fn(
 vi.mock('$app/state', () => ({ page: { url: new URL('https://atmo.rsvp/p/host/e/event') } }));
 
 import EventPage from './+page.svelte';
+import Invitation from '../../page/[rkey]/+page.svelte';
 import AppFooter from '#lib/components/AppFooter.svelte';
 
 function markup(
@@ -138,6 +139,15 @@ afterEach(() => {
 	user.isLoggedIn = true;
 	user.did = 'did:plc:viewer';
 	user.preferredSocialClient = null;
+});
+
+it('keeps the custom route out of indexes even when the native page is the fallback', () => {
+	const { head } = render(Invitation, {
+		props: {
+			data: { eventData: { uri: 'at://test' }, attendees: {}, actorDid: 'did:plc:test' }
+		} as never
+	});
+	expect(head).toContain('<meta name="robots" content="noindex"');
 });
 
 it('does not server-render native content before custom playback', () => {

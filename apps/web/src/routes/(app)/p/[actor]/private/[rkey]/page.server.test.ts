@@ -104,6 +104,20 @@ describe('the private member invitation', () => {
 		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
 	});
 	afterEach(() => vi.unstubAllEnvs());
+	it('offers custom links only for a valid pin and a compatible player', async () => {
+		const cid = 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const record = await spaceHolds({
+			...RECORD,
+			atmoPage: { uri: `at://${HOST}/ing.dasl.masl/page`, cid }
+		})({ collection: EVENT_COLLECTION });
+		const supported =
+			Reflect.get(await import('@atmo-dev/kit/tiles'), 'TILE_TRUSTED_EVENT_VERSION') === 1;
+		reader.get.mockResolvedValueOnce({ ...record, cid });
+		const native = await load(request(GUEST, GUEST_SCOPE));
+		expect(native.customInvitation).toBe(supported);
+		expect(page(native).includes('Open invitation')).toBe(supported);
+		expect((await load(request(GUEST, GUEST_SCOPE))).customInvitation).toBe(false);
+	});
 	it('does not disclose the event without current access', async () => {
 		expect(await custom.load(request(null, ''))).toEqual({
 			view: 'signed-out',

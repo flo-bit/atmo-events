@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Button, Input } from '@atmo-dev/kit';
+	import { Button, Checkbox, Input } from '@atmo-dev/kit';
 	import { invalidateAll } from '$app/navigation';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { inviteLinkDate, inviteLinkDateInFull } from '../invite-link-date';
@@ -16,6 +16,7 @@
 	let busy = $state(false);
 	/** The link just made. Its secret is kept nowhere else, so it can be shown only now. */
 	let made: string | null = $state(null);
+	let useCustom = $state(true);
 	let copied = $state(false);
 	let notice: string | null = $state(null);
 	let signInAgain = $state(false);
@@ -33,6 +34,10 @@
 		return typeof message === 'string' ? message : 'That did not work. Try again.';
 	}
 
+	function linkUrl(url: string) {
+		return custom && useCustom ? url.replace('#', '/page#') : url;
+	}
+
 	async function copy() {
 		busy = true;
 		notice = null;
@@ -47,11 +52,11 @@
 					signInAgain = answer.state === 'sign-in';
 					return;
 				}
-				made = custom ? answer.url.replace('#', '/page#') : answer.url;
+				made = answer.url;
 			}
 			// Before the page is read again: a browser lets a click copy only for a short while. It
 			// may refuse the clipboard anyway; the link is shown either way.
-			await navigator.clipboard.writeText(made).then(
+			await navigator.clipboard.writeText(linkUrl(made)).then(
 				() => (copied = true),
 				() => {}
 			);
@@ -68,7 +73,7 @@
 		notice = null;
 		try {
 			await revokeInviteLink({ rkey, id });
-			if (made?.includes(`/invite/${id}#`) || made?.includes(`/invite/${id}/page#`)) {
+			if (made?.includes(`/invite/${id}#`)) {
 				made = null;
 				copied = false;
 			}
@@ -82,6 +87,12 @@
 </script>
 
 <div data-testid="invite-links">
+	{#if custom}
+		<label class="mt-3 flex items-center gap-2 text-sm">
+			<Checkbox bind:checked={useCustom} disabled={busy} onchange={() => (copied = false)} />
+			Use custom invitation
+		</label>
+	{/if}
 	<Button class="mt-2 w-full" size="sm" variant="secondary" disabled={busy} onclick={copy}>
 		<!-- A link's secret is kept nowhere, so one made earlier can't be copied again: with links
 		     already there and none made on this visit, the button makes another, and says so. -->
@@ -96,7 +107,7 @@
 			class="mt-2"
 			readonly
 			aria-label="Invite link"
-			value={made}
+			value={linkUrl(made)}
 			onfocus={(event) => (event.currentTarget as HTMLInputElement).select()}
 		/>
 	{/if}

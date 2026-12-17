@@ -41,7 +41,6 @@
 					busy ||
 					!viewer ||
 					viewer.account !== user.did ||
-					viewer.account !== member?.account ||
 					viewer.rsvp?.status !== rsvp?.status ||
 					event !== presentation.event
 				)

@@ -5,7 +5,6 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
-	import { privatePresentation } from '#lib/event-pages/private.js';
 	import { privateEventPath, singleEvent } from '../ids';
 	import { pictureUrl } from '../pictures';
 	import { createPrivateRsvpAdapter } from '../rsvp-adapter';
@@ -36,7 +35,7 @@
 <svelte:head><meta name="robots" content="noindex" /></svelte:head>
 
 {#if data.view === 'event'}
-	{@const custom = !!privatePresentation(data.eventData, data.actorDid, data.rkey)}
+	{@const custom = data.customInvitation}
 	{#if custom && data.viewerRsvpStatus !== 'notgoing'}
 		<InvitationLink href={`${privateEventPath(data.actorDid, data.rkey)}/page`} />
 	{/if}

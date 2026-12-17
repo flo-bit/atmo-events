@@ -44,7 +44,16 @@ describe('a host’s invite links', () => {
 	it('copies a custom link with the secret only after the fragment delimiter', async () => {
 		render(InviteLinks, { rkey: '3kabc', links: [LINK], custom: true });
 		await copyButton().click();
-		await expect.poll(() => clipboard).toEqual([URL_MADE.replace('#', '/page#')]);
+		const custom = URL_MADE.replace('#', '/page#');
+		await expect.poll(() => clipboard).toEqual([custom]);
+		const toggle = page.getByRole('checkbox', { name: 'Use custom invitation' });
+		await toggle.click();
+		await expect.element(page.getByRole('textbox', { name: 'Invite link' })).toHaveValue(URL_MADE);
+		await page.getByRole('button', { name: 'Copy invite link' }).click();
+		await toggle.click();
+		await copyButton().click();
+		await expect.poll(() => clipboard).toEqual([custom, URL_MADE, custom]);
+		expect(mocks.create).toHaveBeenCalledOnce();
 		await page.getByRole('button', { name: 'Revoke' }).click();
 		await expect
 			.element(page.getByRole('textbox', { name: 'Invite link' }))
@@ -53,6 +62,7 @@ describe('a host’s invite links', () => {
 	it('makes a link, copies it, shows it, and reads the page again', async () => {
 		render(InviteLinks, { rkey: '3kabc', links: [] });
 		expect(page.getByRole('listitem').elements()).toHaveLength(0);
+		expect(page.getByRole('checkbox').elements()).toHaveLength(0);
 		await copyButton().click();
 		await expect.element(page.getByRole('button', { name: 'Link copied' })).toBeVisible();
 		expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ rkey: '3kabc' });

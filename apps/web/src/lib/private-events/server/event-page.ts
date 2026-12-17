@@ -1,4 +1,5 @@
 import { error } from '@sveltejs/kit';
+import { privatePresentation } from '#lib/event-pages/private.js';
 import { getActor } from '#lib/actor.js';
 import { getProfileBlobUrl } from '#lib/contrail.js';
 import { parseEventDescription } from '#lib/server/event-description.js';
@@ -72,6 +73,9 @@ export async function loadEventPage(
 	return {
 		view: 'event' as const,
 		pageTitle: event.name,
+		customInvitation:
+			!!privatePresentation(event, host, params.rkey) &&
+			Reflect.get(await import('@atmo-dev/kit/tiles'), 'TILE_TRUSTED_EVENT_VERSION') === 1,
 		eventData: event,
 		description: parseEventDescription(event),
 		actorDid: host,

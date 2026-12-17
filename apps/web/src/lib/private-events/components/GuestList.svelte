@@ -17,8 +17,8 @@
 		rkey: string;
 		guests: Guest[];
 		capped?: boolean;
-		/** The host's links that still work; null when they couldn't be read. */
 		custom?: boolean;
+		/** The host's links that still work; null when they couldn't be read. */
 		inviteLinks?: InviteLinkInfo[] | null;
 	} = $props();
 
