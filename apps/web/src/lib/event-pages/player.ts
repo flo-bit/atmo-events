@@ -5,6 +5,7 @@ import type { PrivatePresentation } from './private';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
+	pinned,
 	answerFor,
 	type Answer,
 	type AnswerState,
@@ -16,7 +17,7 @@ import {
 
 // Compatibility boundary for the upcoming Kit release. Older players ignore atproto props,
 // so they must never be mounted here, even on a host with the experiment enabled.
-export async function publicHost(did: string, privateEvent = false) {
+export async function publicHost(did: string, privateEvent = false, gallery = false) {
 	if (privateEvent ? !privateCreatorAllowed(did) : !creatorAllowed(did)) return null;
 	// Never take a loader from the event or visitor. Dev and the disposable fixture
 	// use loopback only; production always uses the trusted standard DASL service.
@@ -27,14 +28,19 @@ export async function publicHost(did: string, privateEvent = false) {
 		(typeof loadDomain !== 'string' || !/^load\.plus\.localhost:\d{1,5}$/.test(loadDomain))
 	)
 		return null;
-	const options = { loadDomain, network: 'standard' as const };
+	const options = {
+		loadDomain,
+		network: 'standard' as const,
+		...(gallery && !privateEvent && { maxRunning: 4 })
+	};
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
 	if (privateEvent && Reflect.get(tiles, 'TILE_TRUSTED_EVENT_VERSION') !== 1) return null;
 	return {
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
-		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1
+		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1,
+		trustedPublisher: Reflect.get(tiles, 'TILE_TRUSTED_PUBLISHER_VERSION') === 1
 	};
 }
 
@@ -54,11 +60,13 @@ export type EventContext = {
 // The only exception to strict isolation. Accept a projection, never a generic tile
 // context. A link opener can request the native join UI, never a write or a read.
 export function privateBridge(
-	{ did, event, value, space, key }: PrivatePresentation,
+	{ did, event, value, space, key, selection }: PrivatePresentation,
 	viewer: { account: string; profile: EventContext['profile']; rsvp: AnswerState } | null,
 	join: (signal: AbortSignal) => Promise<'deferred'>,
 	save: Parameters<typeof bridge>[1]
 ) {
+	const publisher = pinned(selection, did)?.did;
+	if (!publisher) throw new Error('Unsupported invitation publisher.');
 	const policy = bridge(
 		{
 			event,
@@ -76,6 +84,7 @@ export function privateBridge(
 		...policy,
 		network: 'standard' as const,
 		trustedEventAuthor: did,
+		...(publisher !== did && { trustedTilePublisher: publisher }),
 		...(!viewer && acceptsAnswers(value) && { signIn: { scope: pageScopes[1], prompt: join } })
 	};
 }

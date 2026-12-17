@@ -15,6 +15,7 @@ import { bridge, publicHost } from './player';
 vi.mock('@atmo-dev/kit/tiles', () => ({
 	TILE_ATPROTO_VERSION: 1,
 	TILE_WRITE_CONFIRMATION_VERSION: undefined,
+	TILE_TRUSTED_PUBLISHER_VERSION: undefined,
 	TilePlayer: {},
 	createTileHost: (options: unknown) => options
 }));

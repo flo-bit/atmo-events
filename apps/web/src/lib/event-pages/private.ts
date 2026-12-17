@@ -7,12 +7,17 @@ import { acceptsAnswers, eventPage } from './page';
 // Called only after a live member read or successful invitation verification. Rebuild
 // every nested object; never forward private blobs, extensions or the viewer's identity.
 export function privatePresentation(event: FlatEventRecord, host: string, key: string) {
+	const selection = eventPage(event, host);
+	const details = privateDetails(event, host, key);
+	return selection && details ? { ...details, selection } : null;
+}
+
+// A design preview may precede the first pin, but never bypass event validation.
+export function privateDetails(event: FlatEventRecord, host: string, key: string) {
 	if (!privateCreatorAllowed(host) || !isRecordKey(key)) return null;
 	const address = singleEvent(host, key);
-	const selection = eventPage(event, host);
 	const { uri, cid } = event;
 	if (
-		!selection ||
 		event.did !== host ||
 		event.rkey !== key ||
 		uri !== eventUri(address) ||
@@ -25,6 +30,18 @@ export function privatePresentation(event: FlatEventRecord, host: string, key: s
 		typeof event.startsAt !== 'string'
 	)
 		return null;
+	return {
+		did: host,
+		key,
+		event: { uri, cid },
+		space: eventSpace(address),
+		value: presentationText(event)
+	};
+}
+
+export function presentationText(
+	event: Pick<FlatEventRecord, 'name' | 'startsAt' | 'locations' | 'endsAt'>
+) {
 	const text = (value: object, fields: string[]) =>
 		Object.fromEntries(
 			fields.flatMap((field) => {
@@ -34,24 +51,17 @@ export function privatePresentation(event: FlatEventRecord, host: string, key: s
 		);
 	const place = event.locations?.[0];
 	return {
-		did: host,
-		key,
-		selection,
-		event: { uri, cid },
-		space: eventSpace(address),
-		value: {
-			$type: EVENT_COLLECTION,
-			name: event.name,
-			startsAt: event.startsAt,
-			...text(event, ['description', 'endsAt', 'timezone', 'mode', 'status']),
-			...(place &&
-				typeof place === 'object' && {
-					locations: [text(place, ['name', 'street', 'locality', 'region', 'country'])]
-				}),
-			...((!acceptsAnswers(event) || (event.endsAt && Date.parse(event.endsAt) < Date.now())) && {
-				rsvpExpected: false
-			})
-		}
+		$type: EVENT_COLLECTION,
+		name: event.name,
+		startsAt: event.startsAt,
+		...text(event, ['description', 'endsAt', 'timezone', 'mode', 'status']),
+		...(place &&
+			typeof place === 'object' && {
+				locations: [text(place, ['name', 'street', 'locality', 'region', 'country'])]
+			}),
+		...((!acceptsAnswers(event) || (event.endsAt && Date.parse(event.endsAt) < Date.now())) && {
+			rsvpExpected: false
+		})
 	};
 }
 

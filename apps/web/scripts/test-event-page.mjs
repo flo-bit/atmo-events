@@ -15,7 +15,8 @@ const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
 const host = 'did:plc:hosthosthosthosthosthost';
 const account = 'did:plc:guestguestguestguestgues';
-const uri = `at://${host}/ing.dasl.masl/page`;
+const publisher = process.env.TEST_PRESET === '1' ? 'did:plc:b63bmauox6z5rbibwrhxrdnw' : host;
+const uri = `at://${publisher}/ing.dasl.masl/page`;
 const eventUri = `at://${host}/community.lexicon.calendar.event/3lzzzzzzzzzzz`;
 const blobs = new Map();
 const hash = async (value) => toString(await create(CODEC_DCBOR, encode(value)));
@@ -83,6 +84,12 @@ try {
 	const server = await createServer({
 		...base,
 		appType: 'custom',
+		resolve: {
+			alias: {
+				'#lib': resolve(root, 'src/lib'),
+				'$app/env/public': resolve(root, 'src/lib/atproto/test-env-public.ts')
+			}
+		},
 		server: { host: '127.0.0.1', port: 0, hmr: false }
 	});
 	cleanup.defer(() => server.close());
@@ -220,7 +227,7 @@ try {
 			.filter((f) => f !== 'manifest.json')
 			.map(async (path) => ({ path, bytes: await readFile(resolve(example, path)) }))
 	);
-	const { cid } = await publishPage(client, host, {
+	const { cid } = await publishPage(client, publisher, {
 		name: manifest.name,
 		scopes: manifest.protocols.atproto.scopes,
 		files
@@ -334,11 +341,11 @@ try {
 		}
 		if (url.hostname.endsWith('.plus.localhost') && url.port === String(port))
 			return route.continue();
-		if (url.href === `https://plc.directory/${host}`)
+		if (url.href === `https://plc.directory/${publisher}`)
 			return route.fulfill({
 				headers,
 				json: {
-					id: host,
+					id: publisher,
 					service: [
 						{
 							id: '#atproto_pds',

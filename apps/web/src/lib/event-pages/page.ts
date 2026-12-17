@@ -21,9 +21,15 @@ export type TileWrite = {
 };
 export type Target = { uri: string; cid: string; rkey: string; space?: string };
 
+// Publisher trust never grants permission to create invitations or to act as the event host.
+export const presetPublisher = 'did:plc:b63bmauox6z5rbibwrhxrdnw';
+export function publisherAllowed(host: string, publisher: string) {
+	return publisher === host || publisher === presetPublisher;
+}
+
 export function pinned(value: unknown, did: string) {
 	const pointer = parseTilePointer(value);
-	if (pointer?.did !== did || !pointer.cid) return null;
+	if (!pointer?.cid || !publisherAllowed(did, pointer.did)) return null;
 	try {
 		const cid = fromString(pointer.cid);
 		return cid.codec === CODEC_DCBOR && toString(cid) === pointer.cid
@@ -53,7 +59,7 @@ export function withPage(
 			delete record.atmoPage;
 			const selected = page();
 			if (selected) {
-				if (!pinned(selected, did)) throw new Error('Choose a page from your own account.');
+				if (!pinned(selected, did)) throw new Error('Choose a supported invitation.');
 				record.atmoPage = { uri: selected.uri, cid: selected.cid };
 			}
 			return adapter.putRecord({ ...input, record });
