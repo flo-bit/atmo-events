@@ -24,7 +24,7 @@ it('explains a paused opt-in and restores host permissions only on request', asy
 	expect(mocks.ask).toHaveBeenCalledWith([HOST_SCOPE, GUEST_SCOPE, GUEST_RESPONSE_SCOPE], {
 		returnTo: location.pathname
 	});
-	await expect.element(page.getByText('Unverified replies (0)')).toBeVisible();
+	await expect.element(button('Update private event permissions')).not.toBeInTheDocument();
 	expect(mocks.manage.mock.calls.every(([input]) => input.action === 'list')).toBe(true);
 });
 
@@ -50,10 +50,7 @@ it('separates host permissions from opt-in and discloses who sees declines', asy
 	});
 	await button('Enable RSVPs by name').click();
 	expect(mocks.manage).toHaveBeenCalledWith({ action: 'enable', rkey });
-	await expect.element(page.getByText('Unverified replies (1)')).toBeVisible();
-	await expect.element(page.getByText('Alex · Not going')).toBeVisible();
-	await button('Remove').click();
-	expect(mocks.manage).toHaveBeenCalledWith({ action: 'remove', rkey, key: 'one' });
+	expect(page.getByText('Alex').elements()).toHaveLength(0);
 	await button('Disable RSVPs by name').click();
 	expect(mocks.manage).toHaveBeenCalledWith({ action: 'disable', rkey });
 });

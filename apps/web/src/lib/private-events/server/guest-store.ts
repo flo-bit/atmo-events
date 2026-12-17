@@ -45,6 +45,14 @@ export async function receiptHash(secret: string, { hostDid, eventKey }: Verifie
 	return btoa(String.fromCharCode(...digest));
 }
 
+export async function replyKeys(db: D1Database, { hostDid, eventKey }: VerifiedInvite) {
+	const rows = await db
+		.prepare('SELECT rkey FROM guest_slots WHERE host_did=? AND event_key=?')
+		.bind(hostDid, eventKey)
+		.all<{ rkey: string }>();
+	return new Set(rows.results.map((row) => row.rkey));
+}
+
 export async function slot(db: D1Database, { hostDid, eventKey }: VerifiedInvite, hash: string) {
 	return (
 		await db

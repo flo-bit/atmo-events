@@ -4,6 +4,7 @@ import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../i
 import {
 	GUEST_RESPONSE_COLLECTION as collection,
 	GUEST_RESPONSE_SCOPE,
+	GUEST_SCOPE,
 	HOST_SCOPE,
 	holdsResponseGrant
 } from '../scopes';
@@ -12,9 +13,27 @@ import { inviteTestDb } from './invite-test-db';
 import { GUEST_SCHEMA, MAX_RESPONSES, reserve, setEnabled, withSlot } from './guest-store';
 import { RECEIPT_COOKIE, PENDING_COOKIE } from './pending-cookie';
 import { manageReplies } from './guest-management';
-import { guestResponse, openInvite } from './invites';
+import { memberReplies } from './guest-records';
+import {
+	guestResponse,
+	openInvite,
+	createInviteLink,
+	copyInviteLink,
+	inviteLinksOf,
+	revokeInviteLinks
+} from './invites';
+import { COPY_SCHEMA } from './invite-copies';
 
-const mocks = vi.hoisted(() => ({ restoreSession: vi.fn(), readPrivateEventForEdit: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	getGrantInfo: vi.fn(),
+	restoreSession: vi.fn(),
+	readPrivateEventForEdit: vi.fn(),
+	reader: vi.fn()
+}));
+vi.mock('#lib/spaces/server/space-read.js', async (original) => ({
+	...(await original<typeof import('#lib/spaces/server/space-read.js')>()),
+	credentialSpaceReader: mocks.reader
+}));
 vi.mock('$app/env', () => ({ dev: false }));
 vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth: () => ({ api: mocks }) }));
 vi.mock('./events', async (original) => ({
@@ -112,6 +131,7 @@ beforeEach(async () => {
 	limit.mockResolvedValue({ success: true });
 	Object.assign(env, {
 		INVITES_DB: data.db,
+		INVITE_COPY_KEYS: undefined,
 		COOKIE_SECRET: 'k'.repeat(64),
 		INVITE_PERSON_RATE_LIMITER: { limit },
 		INVITE_LINK_RATE_LIMITER: { limit }
@@ -134,6 +154,72 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	vi.clearAllMocks();
+});
+
+it('opens a recovered link for a name-only RSVP and keeps the response after revocation', async () => {
+	for (const stmt of COPY_SCHEMA) data.sqlite.exec(stmt);
+	Object.assign(env, { INVITE_COPY_KEYS: JSON.stringify([btoa('x'.repeat(32))]) });
+	mocks.getGrantInfo.mockResolvedValue({
+		estimate: { usableUntilIfRefreshed: new Date('2101-01-01') }
+	});
+	mocks.readPrivateEventForEdit.mockResolvedValue({ ...value, cid, did: hostDid, rkey: eventKey });
+	const origin = 'https://atmo.example';
+	const made = await createInviteLink(host, eventKey, origin);
+	if (made.state !== 'made') throw new Error(made.state);
+	const id = made.link.id;
+	const links = await inviteLinksOf(host, eventKey);
+	expect(links).toContainEqual(expect.objectContaining({ id, recovery: 'saved' }));
+	expect(links).toContainEqual(expect.objectContaining({ id: link.id, recovery: 'legacy' }));
+	const { url } = await copyInviteLink(host, { rkey: eventKey, id }, origin);
+	expect(url).toBe(made.url);
+	const proof = { id, secret: new URL(url).hash.slice(1) };
+	const request = browser();
+	await openInvite(request, proof);
+	expect(await guestResponse(request, { ...proof, cid, reply })).toMatchObject({ state: 'ok' });
+	await revokeInviteLinks(host, { rkey: eventKey, id });
+	expect(await openInvite(browser(), proof)).toEqual({ state: 'invalid' });
+	expect(await openInvite(browser(), link)).toMatchObject({ state: 'event' });
+	expect((await manageReplies(host, { rkey: eventKey, action: 'list' })).replies).toMatchObject([
+		{ name: 'Alex', status: 'notgoing' }
+	]);
+});
+
+it('reads distinct managed replies as the member, excluding declines, duplicate keys and unowned rows', async () => {
+	for (const status of ['going', 'going', 'interested', 'notgoing'] as const) {
+		const request = browser();
+		await openInvite(request, link);
+		expect(
+			await guestResponse(request, { ...link, cid, reply: { ...reply, status } })
+		).toMatchObject({ state: 'ok' });
+	}
+	const member = { did: 'did:plc:guestguestguestguestgues', scope: GUEST_SCOPE, handle: vi.fn() };
+	const rows = Array.from(records, ([rkey, value]) => ({
+		rkey,
+		value,
+		collection,
+		uri: `${space}/${hostDid}/${collection}/${rkey}`
+	}));
+	const list = vi.fn().mockResolvedValue({
+		records: [
+			...rows,
+			rows[0],
+			{ ...rows[0], rkey: 'other', uri: `${space}/${hostDid}/${collection}/other` }
+		],
+		cutOff: false
+	});
+	mocks.reader.mockReturnValue({ list });
+	expect(await memberReplies(member, hostDid, eventKey)).toEqual([
+		{ name: 'Alex', status: 'going' },
+		{ name: 'Alex', status: 'going' },
+		{ name: 'Alex', status: 'interested' }
+	]);
+	expect(mocks.reader).toHaveBeenLastCalledWith(member);
+	expect(list).toHaveBeenCalledWith({ space, repo: hostDid, collection, max: MAX_RESPONSES });
+	expect(JSON.stringify(await openInvite(browser(), link))).not.toContain('Alex');
+	const managed = await manageReplies(host, { action: 'list', rkey: eventKey });
+	expect(managed.replies).toHaveLength(4);
+	await manageReplies(host, { action: 'remove', rkey: eventKey, key: rows[0].rkey });
+	expect(await memberReplies(member, hostDid, eventKey)).toHaveLength(2);
 });
 
 it('defers guest offers and receipts to the verified native handoff and fails closed on rollback', async () => {

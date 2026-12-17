@@ -457,11 +457,12 @@ async function memberPages(
 /** Null when the caller may not see it. From the projection when it is on, else live. */
 export async function readPrivateEventPage(
 	caller: CallerSession,
-	address: EventAddress
+	address: EventAddress,
+	includeGuests = true
 ): Promise<PrivateEventPage | null> {
 	return projectionOn()
-		? readPrivateEventPageFromProjection(caller, address)
-		: readLivePage(caller, address);
+		? readPrivateEventPageFromProjection(caller, address, includeGuests)
+		: readLivePage(caller, address, includeGuests);
 }
 
 /** Live from each PDS. An answer counts only from someone the PDS tracks as a writer: a person
@@ -469,7 +470,8 @@ export async function readPrivateEventPage(
  *  so they see no answer of theirs until they do. */
 async function readLivePage(
 	caller: CallerSession,
-	address: EventAddress
+	address: EventAddress,
+	includeGuests: boolean
 ): Promise<PrivateEventPage | null> {
 	const { host, rkey } = address;
 	const reader = credentialSpaceReader(caller);
@@ -478,7 +480,7 @@ async function readLivePage(
 
 	const space = eventSpace(address);
 	const writers = await reader.writers(space).then(
-		(listed) => listed.map(({ did }) => did),
+		(listed) => [...new Set(listed.map(({ did }) => did))],
 		(e) => {
 			console.error(`[private-events] writers unread: ${errorKind(e)}`);
 			return null;
@@ -505,7 +507,7 @@ async function readLivePage(
 		})
 	);
 	// The host's guests are named in the same lookup, including those who haven't answered.
-	const members = caller.did === host ? await memberPages(caller, space) : null;
+	const members = includeGuests && caller.did === host ? await memberPages(caller, space) : null;
 	const people = await namePeople([host, ...shown.map(({ did }) => did), ...(members?.dids ?? [])]);
 	const going: AttendeeInfo[] = [];
 	const interested: AttendeeInfo[] = [];
@@ -518,7 +520,7 @@ async function readLivePage(
 	let guestsCapped = false;
 	if (members) {
 		guestsCapped = members.capped;
-		guests = members.dids.map((did) => {
+		guests = [...new Set(members.dids)].map((did) => {
 			const person = people.get(did) ?? { did };
 			const avatar = getProfileBlobUrl(did, person.value?.avatar);
 			return {

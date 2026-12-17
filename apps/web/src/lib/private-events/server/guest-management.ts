@@ -3,7 +3,7 @@ import { holdsResponseGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { ownPrivateSpace, PrivateEventRefused, readPrivateEventForEdit } from './events';
 import { acceptingReplies } from './invite-host';
-import { enabledFor, setEnabled, withSlot } from './guest-store';
+import { enabledFor, replyKeys, setEnabled, withSlot } from './guest-store';
 import { listReplies, oneReply } from './guest-records';
 import { invitesDb } from './invites-db';
 
@@ -11,8 +11,7 @@ type Management = { rkey: string } & (
 	{ action: 'list' | 'enable' | 'disable' } | { action: 'remove'; key: string }
 );
 
-// Only the signed-in host, with their own current grant. No guest names in page data,
-// projections, invitation previews, or settings. Disabling never deletes previous replies.
+// Only the signed-in host, with their own current grant. Disabling never deletes previous replies.
 export async function manageReplies(
 	caller: CallerSession,
 	input: Management
@@ -38,15 +37,7 @@ export async function manageReplies(
 				oneReply(caller.handle, event, cid, input.key, { action: 'cancel' }, async () => {})
 			);
 		}
-		const rows = await db
-			.prepare('SELECT rkey FROM guest_slots WHERE host_did=? AND event_key=?')
-			.bind(caller.did, input.rkey)
-			.all<{ rkey: string }>();
-		const replies = await listReplies(
-			caller.handle,
-			event,
-			new Set(rows.results.map((row) => row.rkey))
-		);
+		const replies = await listReplies(caller.handle, event, await replyKeys(db, event));
 		if (input.action === 'enable') {
 			if (!acceptingReplies(current) || externalRsvpOnly(current))
 				throw new PrivateEventRefused('refused');

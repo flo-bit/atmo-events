@@ -16,11 +16,13 @@ const RECORD = {
 };
 
 const setHeaders = vi.fn();
-const reader = { get: vi.fn(), writers: vi.fn() };
+const reader = { get: vi.fn(), writers: vi.fn(), list: vi.fn() };
+const denied = new Error('access revoked');
 const credentialSpaceReader = vi.fn(() => reader);
 vi.mock('#lib/spaces/server/space-read.js', async (actual) => ({
 	...(await actual<typeof import('#lib/spaces/server/space-read.js')>()),
-	credentialSpaceReader: () => credentialSpaceReader()
+	credentialSpaceReader: () => credentialSpaceReader(),
+	isSpaceAccessDenied: (e: unknown) => e === denied
 }));
 vi.mock('#lib/actor.js', () => ({ getActor: async (actor: string) => actor, actorToDid: vi.fn() }));
 const publicProfile = vi.fn<(did: string) => Promise<Record<string, unknown> | null>>(
@@ -47,6 +49,7 @@ vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: { 
 vi.mock('$app/state', () => ({ page: { url: new URL(`https://atmo.example.com${PATH}`) } }));
 
 const route = await import('./+page.server');
+const management = await import('./guests/+page.server');
 const custom = await import('./page/+page.server');
 const { default: EventPage } = await import('./+page.svelte');
 
@@ -91,10 +94,67 @@ beforeEach(() => {
 	publicProfile.mockResolvedValue(null);
 	credentialSpaceReader.mockClear();
 	reader.get.mockReset();
+	reader.list.mockReset();
 	reader.writers.mockReset();
 	reader.writers.mockResolvedValue([]);
 	reader.get.mockImplementation(spaceHolds(RECORD));
 	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('host management', () => {
+	it.each([
+		[null, ''],
+		[GUEST, GUEST_SCOPE],
+		[HOST, GUEST_SCOPE]
+	] as const)('conceals the guest list from %s without host access', async (did, scope) => {
+		await expect(management.load(request(did, scope))).rejects.toMatchObject({ status: 404 });
+		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'no-store' });
+		expect(reader.get).not.toHaveBeenCalled();
+	});
+	it('only reads pending members and active links on the dedicated page', async () => {
+		const event = request(HOST, HOST_SCOPE, undefined, {
+			members: [{ did: GUEST }, { did: GUEST }]
+		});
+		const native = await load(event);
+		expect(native).not.toHaveProperty('inviteLinks');
+		expect(native).not.toHaveProperty('guests');
+		const guests = await management.load(event);
+		expect(guests.guests).toMatchObject([{ did: GUEST, answer: null }]);
+		expect(guests).toHaveProperty('inviteLinks');
+	});
+});
+
+describe('native member reply access', () => {
+	beforeEach(() => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', HOST);
+	});
+	afterEach(() => vi.unstubAllEnvs());
+	it('marks a partial list without reading past a missing host grant', async () => {
+		expect(await load(request(HOST, HOST_SCOPE))).toMatchObject({ named: [], answersUnread: true });
+		expect(reader.list).not.toHaveBeenCalled();
+	});
+	it('distinguishes removal from a transient failure and suppresses partial reply lists', async () => {
+		reader.list
+			.mockRejectedValueOnce(denied)
+			.mockRejectedValueOnce(new Error('offline'))
+			.mockResolvedValueOnce({ records: [], cutOff: true });
+		await expect(load(request(GUEST, GUEST_SCOPE))).rejects.toMatchObject({ status: 404 });
+		for (let i = 0; i < 2; i++)
+			expect(await load(request(GUEST, GUEST_SCOPE))).toMatchObject({
+				named: [],
+				answersUnread: true
+			});
+	});
+	it('does not read names for denied visitors or a host outside the pilot', async () => {
+		await load(request(null, ''));
+		await load(request(GUEST, 'atproto'));
+		reader.get.mockResolvedValueOnce(null);
+		await expect(load(request(GUEST, GUEST_SCOPE))).rejects.toMatchObject({ status: 404 });
+		vi.stubEnv('VITE_GUEST_RESPONSES', '0');
+		await load(request(GUEST, GUEST_SCOPE));
+		expect(reader.list).not.toHaveBeenCalled();
+	});
 });
 
 describe('the private member invitation', () => {

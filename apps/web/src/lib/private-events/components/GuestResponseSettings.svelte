@@ -4,12 +4,16 @@
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { manageGuestReplies } from '../guest-responses.remote';
 	import { HOST_SCOPES } from '../scopes';
-	import { ANSWER_WORDS } from '../ids';
 	import type { HostReplies } from '../guest-responses';
 
-	let { rkey }: { rkey: string } = $props();
-	let data = $state<HostReplies>();
-	let busy = $state(false);
+	let {
+		rkey,
+		data = $bindable(),
+		busy = $bindable(false)
+	}: { rkey: string; data?: HostReplies; busy?: boolean } = $props();
+	export function remove(key: string) {
+		return run('remove', key);
+	}
 	let failure = $state(false);
 	async function run(action: 'list' | 'enable' | 'disable' | 'grant' | 'remove', key?: string) {
 		busy = true;
@@ -23,6 +27,7 @@
 				action === 'remove' ? { action, rkey, key: key! } : { action, rkey }
 			);
 		} catch {
+			data = undefined;
 			failure = true;
 		} finally {
 			busy = false;
@@ -35,9 +40,10 @@
 
 <div class="mt-3 space-y-2 text-sm">
 	{#if data}
-		<p>
-			Anyone with a link can RSVP by name without joining. Space members can read names and
-			responses, including “Not going”. Editing the event turns this off.
+		<p class="text-base-600 dark:text-base-400">
+			Allow anyone with a link to RSVP without an account. Space members can read names and
+			responses, including “Not going”. After editing the event or invitation design, enable this
+			again.
 		</p>
 		{#if !data.granted}
 			{#if data.enabled}
@@ -58,24 +64,8 @@
 				>Disable RSVPs by name</Button
 			>
 		{/if}
-		{#if data.granted && (data.enabled || data.replies.length)}
-			<p class="font-medium">Unverified replies ({data.replies.length})</p>
-			<ul>
-				{#each data.replies as reply (reply.key)}
-					<li class="flex items-center justify-between gap-2">
-						<span class="min-w-0 break-words"
-							><bdi>{reply.name}</bdi> · {ANSWER_WORDS[reply.status]}</span
-						>
-						<Button
-							size="sm"
-							variant="ghost"
-							disabled={busy}
-							onclick={() => run('remove', reply.key)}>Remove</Button
-						>
-					</li>
-				{/each}
-			</ul>
-		{/if}
+	{:else if busy}
+		<p role="status">Loading RSVPs by name…</p>
 	{/if}
 	{#if failure}
 		<p role="alert">Couldn’t update guest replies.</p>

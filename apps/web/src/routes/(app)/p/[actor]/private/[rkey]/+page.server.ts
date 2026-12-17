@@ -11,6 +11,6 @@ const EVENT_NOT_AVAILABLE =
 // choose that first; it cost every guest a click on every event, so the read is direct.
 export function load(event) {
 	return loadEventPage(event, EVENT_NOT_AVAILABLE, (caller, host) =>
-		readPrivateEventPage(caller, singleEvent(host, event.params.rkey))
+		readPrivateEventPage(caller, singleEvent(host, event.params.rkey), false)
 	);
 }

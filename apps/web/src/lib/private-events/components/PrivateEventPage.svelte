@@ -2,6 +2,7 @@
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
 	import { page } from '$app/state';
+	import { resolve } from '$app/paths';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
@@ -11,10 +12,11 @@
 	import { GUEST_SCOPES, HOST_SCOPES } from '../scopes';
 	import type { loadEventPage } from '../server/event-page';
 	import { holdPrivateEmbeds } from '../embeds';
-	import GuestList from './GuestList.svelte';
+	import PrivateAttendees from './PrivateAttendees.svelte';
+	import { privateCreatorAllowed } from '#lib/event-pages/creators.js';
 	import SpacesAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
-	// A private event's page: the event, and its guest list for its host.
+	const empty = { going: [], interested: [], goingCount: 0, interestedCount: 0 };
 	let { data }: { data: Awaited<ReturnType<typeof loadEventPage>> } = $props();
 	holdPrivateEmbeds();
 
@@ -47,42 +49,75 @@
 	)}
 	<!-- A private event has no public page to share, so the page offers no Bluesky post. Its
 	     pictures load from atmo's own route, never a public CDN. -->
-	<EventView
-		{data}
-		{adapter}
-		{viewer}
-		pageUrl={new URL(page.url.href)}
-		share={false}
-		mediaUrl={pictureUrl(data.rkey)}
-	>
-		{#snippet extraActions()}
-			{#if data.answersUnread}
-				<p
-					class="text-base-600 dark:text-base-400 text-sm"
-					role="status"
-					data-testid="answers-unread"
-				>
-					Some answers couldn't be read just now, so this may not show everyone's. Try again
-					shortly.
-				</p>
-			{/if}
-			{#if data.guests}
-				<GuestList
-					hostDid={viewer.did === data.actorDid ? data.actorDid : null}
-					{custom}
-					rkey={data.rkey}
-					guests={data.guests}
-					capped={data.guestsCapped}
-					inviteLinks={data.inviteLinks}
-				/>
-			{:else}
-				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
-					Private event. Only invited people can see it.
-					{#if !answered && !data.answersUnread}Answer to let the host know you saw it.{/if}
-				</p>
-			{/if}
-		{/snippet}
-	</EventView>
+	{@const combined = !!data.named?.length}
+	<!-- Kit's built-in attendee UI requires a DID and URL for every person. For a mixed list,
+	     render both kinds together and reset Kit's local account-only list after a write. -->
+	{#key combined ? answered : undefined}
+		<EventView
+			data={combined
+				? {
+						...data,
+						attendees: empty,
+						viewerRsvpStatus: answered,
+						viewerRsvpRkey: answered ? data.rkey : null
+					}
+				: data}
+			{adapter}
+			{viewer}
+			pageUrl={new URL(page.url.href)}
+			share={false}
+			mediaUrl={pictureUrl(data.rkey)}
+		>
+			{#snippet extraActions()}
+				{#if data.answersUnread}
+					<p
+						class="text-base-600 dark:text-base-400 text-sm"
+						role="status"
+						data-testid="answers-unread"
+					>
+						{#if data.needsReplyGrant}
+							Update private event permissions in Guests to see RSVPs by name.
+						{:else}
+							Some answers couldn't be read just now. Try again shortly.
+						{/if}
+					</p>
+				{/if}
+				{#if data.isHost && viewer.did === data.actorDid}
+					{@const params = { actor: data.actorDid, rkey: data.rkey }}
+					<div class="flex flex-col items-start gap-3 text-sm font-medium">
+						<a
+							class="hover:underline"
+							href={resolve('/(app)/p/[actor]/private/[rkey]/guests', params)}>Invite guests</a
+						>
+						{#if privateCreatorAllowed(data.actorDid)}
+							<!-- The event path is resolved before appending the design subroute. -->
+							<!-- eslint-disable svelte/no-navigation-without-resolve -->
+							<a
+								class="hover:underline"
+								href={`${resolve('/(app)/p/[actor]/private/[rkey]', params)}/design`}
+								>Design invitation</a
+							>
+							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+						{/if}
+					</div>
+				{:else}
+					<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
+						Private event. Only invited people can see it.
+						{#if !answered && !data.answersUnread}Answer to let the host know you saw it.{/if}
+					</p>
+				{/if}
+				{#if combined && viewer.did === data.viewerDid}
+					<PrivateAttendees
+						attendees={data.attendees}
+						named={data.named}
+						{viewer}
+						{answered}
+						previous={data.viewerRsvpStatus}
+					/>
+				{/if}
+			{/snippet}
+		</EventView>
+	{/key}
 {:else}
 	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
 		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Private event</h1>

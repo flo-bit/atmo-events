@@ -5,6 +5,7 @@ import { eventUri, singleEvent } from '#lib/private-events/ids.js';
 import { GIF, gifHostRequests } from '#lib/private-events/held-embeds.fixture.js';
 import '../../../../../../app.css';
 import EventPage from './+page.svelte';
+import GuestsPage from './guests/+page.svelte';
 
 // Hoisted with the mocks, which run before the rest of the file.
 const { HOST, GUEST, mocks } = vi.hoisted(() => {
@@ -13,7 +14,13 @@ const { HOST, GUEST, mocks } = vi.hoisted(() => {
 		HOST: 'did:plc:hosthosthosthosthosthost',
 		GUEST,
 		mocks: {
-			manage: vi.fn(async () => ({ granted: true, enabled: false, replies: [] })),
+			manage: vi.fn(async () => ({
+				granted: true,
+				enabled: false,
+				replies: [] as { key: string; name: string; status: string }[]
+			})),
+			remove: vi.fn(),
+			add: vi.fn(),
 			rsvp: vi.fn(async () => ({})),
 			// Signed in as the guest unless a test signs in as the host.
 			user: { isLoggedIn: true, did: GUEST, profile: { handle: 'guest.example.com' } }
@@ -24,13 +31,14 @@ const { HOST, GUEST, mocks } = vi.hoisted(() => {
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	rsvpToPrivateEvent: mocks.rsvp,
 	cancelPrivateRsvp: vi.fn(),
-	addGuest: vi.fn(),
-	removeGuest: vi.fn()
+	addGuest: mocks.add,
+	removeGuest: mocks.remove
 }));
 vi.mock('#lib/private-events/guest-responses.remote', () => ({ manageGuestReplies: mocks.manage }));
 // The host's invite links are made and revoked by command too.
 vi.mock('#lib/private-events/invites.remote', () => ({
 	createInviteLink: vi.fn(),
+	copyInviteLink: vi.fn(),
 	revokeInviteLink: vi.fn()
 }));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
@@ -120,23 +128,34 @@ function hostView() {
 	return {
 		...guestView(),
 		isHost: true,
-		guests: [{ did: GUEST, handle: 'guest.example.com', answer: 'going', answerUnread: false }],
+		eventName: 'Dinner',
+		inviteLinks: [],
+		guests: [
+			{
+				did: GUEST,
+				name: 'Guest',
+				handle: 'guest.example.com',
+				answer: 'going',
+				answerUnread: false
+			}
+		],
 		guestsCapped: false
 	};
 }
 
 describe('a private event’s page', () => {
-	it('keeps native management but hides replies for an unlisted event or changed viewer', async () => {
+	it('hides replies for an unlisted event and hides management for a changed viewer', async () => {
 		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
 		watchRequests();
 		mocks.user.did = HOST;
 		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', GUEST);
 		const data = { ...hostView(), inviteLinks: [] };
-		const view = await render(EventPage, { data } as never);
+		const view = await render(GuestsPage, { data } as never);
 		await expect.element(page.getByTestId('guest-list')).toBeVisible();
 		expect(mocks.manage).not.toHaveBeenCalled();
 		mocks.user.did = GUEST;
 		await view.rerender({ data: { ...data } } as never);
+		expect(page.getByTestId('guest-list').elements()).toHaveLength(0);
 		expect(mocks.manage).not.toHaveBeenCalled();
 	});
 	it.each([
@@ -150,7 +169,7 @@ describe('a private event’s page', () => {
 			vi.stubEnv('VITE_GUEST_RESPONSES', guest ? '1' : '0');
 			watchRequests();
 			mocks.user.did = HOST;
-			await render(EventPage, {
+			await render(GuestsPage, {
 				data: { ...hostView(), customInvitation, inviteLinks: [] }
 			} as never);
 			const option = page.getByRole('checkbox', { name: 'Use custom invitation' });
@@ -187,6 +206,32 @@ describe('a private event’s page', () => {
 		await expect
 			.poll(() => requests().filter((url) => url.includes('/api/geocoding')))
 			.toHaveLength(1);
+	});
+
+	it('combines accounts and same-name guests without extra links or duplicate local RSVP counts', async () => {
+		watchRequests();
+		const data = {
+			...guestView(),
+			viewerDid: GUEST,
+			named: [
+				{ name: 'Alex', status: 'going' },
+				{ name: 'Alex', status: 'going' }
+			],
+			attendees: {
+				going: [{ did: HOST, name: 'Alex', status: 'going', url: '/p/host' }],
+				goingCount: 1,
+				interested: [],
+				interestedCount: 0
+			}
+		};
+		render(EventPage, { data } as never);
+		await page.getByRole('button', { name: 'Going', exact: true }).click();
+		await page.getByRole('button', { name: /4 Going/i }).click();
+		const dialog = page.getByRole('dialog');
+		await expect.element(dialog).toBeVisible();
+		expect(dialog.getByRole('listitem').elements()).toHaveLength(4);
+		expect(dialog.getByRole('link').elements()).toHaveLength(2);
+		expect(dialog.getByText(/Name only/).elements()).toHaveLength(2);
 	});
 
 	it('asks a guest who answers Going to share nothing', async () => {
@@ -238,21 +283,69 @@ describe('a private event’s page', () => {
 });
 
 describe('a private event’s page, for its host', () => {
-	it('shows the guest list', async () => {
+	it('links to dedicated management without inline guest controls', async () => {
 		watchRequests();
 		mocks.user.did = HOST;
 		render(EventPage, { data: hostView() } as never);
-		await expect.element(page.getByTestId('guest-list')).toBeVisible();
+		await expect
+			.element(page.getByRole('link', { name: 'Invite guests' }))
+			.toHaveAttribute('href', `/p/${encodeURIComponent(HOST)}/private/3kabc/guests`);
+		expect(page.getByTestId('guest-list').elements()).toHaveLength(0);
 	});
 
 	it('offers the host an invite link, and lists the ones that exist', async () => {
 		watchRequests();
 		mocks.user.did = HOST;
-		render(EventPage, {
+		render(GuestsPage, {
 			data: { ...hostView(), inviteLinks: [{ id: 'aaaaaaaaaaaaaaaaaaaaaa', createdAt: 1 }] }
 		} as never);
-		await expect.element(page.getByRole('button', { name: 'New invite link' })).toBeVisible();
+		await expect
+			.element(page.getByRole('button', { name: 'Copy new invitation link' }))
+			.toBeVisible();
+		await page.getByText(/^Manage links/).click();
 		await expect.element(page.getByRole('button', { name: 'Revoke' })).toBeVisible();
+	});
+
+	it('invites an account explicitly and removes access by DID', async () => {
+		watchRequests();
+		mocks.user.did = HOST;
+		await render(GuestsPage, { data: hostView() } as never);
+		const did = 'did:plc:otherotherotherotherothe';
+		await page.getByRole('combobox', { name: "Guest's handle" }).fill(did);
+		expect(mocks.add).not.toHaveBeenCalled();
+		await page.getByRole('button', { name: 'Invite', exact: true }).click();
+		expect(mocks.add).toHaveBeenCalledWith({ rkey: '3kabc', handleOrDid: did });
+		await page.getByRole('button', { name: 'Remove access' }).click();
+		expect(mocks.remove).toHaveBeenCalledWith({ rkey: '3kabc', did: GUEST });
+		mocks.remove.mockClear();
+	});
+
+	it('searches and filters the combined list and removes by reply key, not by name', async () => {
+		watchRequests();
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', HOST);
+		mocks.user.did = HOST;
+		mocks.manage.mockResolvedValueOnce({
+			granted: true,
+			enabled: true,
+			replies: [
+				{ key: 'one', name: 'Guest', status: 'notgoing' },
+				{ key: 'two', name: 'Guest', status: 'going' }
+			]
+		});
+		render(GuestsPage, { data: hostView() } as never);
+		const row = page.getByRole('listitem');
+		await expect.poll(() => row.elements()).toHaveLength(3);
+		await page.getByRole('searchbox').fill('@guest.example');
+		await expect.poll(() => row.elements()).toHaveLength(1);
+		await expect.element(row.getByRole('link')).toBeVisible();
+		await page.getByRole('searchbox').fill('guest');
+		await page.getByRole('combobox', { name: 'Filter by status' }).selectOptions('notgoing');
+		expect(row.elements()).toHaveLength(1);
+		expect(row.getByRole('link').elements()).toHaveLength(0);
+		await page.getByRole('button', { name: 'Remove reply' }).click();
+		expect(mocks.manage).toHaveBeenCalledWith({ action: 'remove', rkey: '3kabc', key: 'one' });
+		expect(mocks.remove).not.toHaveBeenCalled();
 	});
 
 	it('offers a guest no invite link', async () => {
@@ -267,7 +360,7 @@ describe('a private event’s page, for its host', () => {
 		mocks.user.did = HOST;
 		const OTHER = 'did:plc:otherotherotherotherother';
 		const avatar = 'https://cdn.test/img/avatar/plain/other/bafkreiavatar@jpeg';
-		render(EventPage, {
+		render(GuestsPage, {
 			data: {
 				...hostView(),
 				guests: [

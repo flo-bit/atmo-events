@@ -1378,7 +1378,9 @@ describe('with the projection on', () => {
 	it('reads a page and a picture from it, and the edit page’s copy from the PDS', async () => {
 		const guest = caller(GUEST, GUEST_SCOPE);
 		await readPrivateEventPage(guest, EVENT);
-		expect(projected.page).toHaveBeenCalledWith(guest, EVENT);
+		expect(projected.page).toHaveBeenCalledWith(guest, EVENT, true);
+		await readPrivateEventPage(guest, EVENT, false);
+		expect(projected.page).toHaveBeenLastCalledWith(guest, EVENT, false);
 		await readPrivateEventPicture(guest, EVENT, CID);
 		expect(projected.picture).toHaveBeenCalledWith(guest, EVENT, CID);
 		expect(credentialSpaceReader).not.toHaveBeenCalled();
