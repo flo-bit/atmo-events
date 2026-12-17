@@ -43,6 +43,15 @@
 	let folder = $state.raw<Folder>();
 	let picker: HTMLInputElement;
 	let preview = $state(false);
+	let previewRef = $state<PageRef>();
+	const gallery = $derived(choices.filter((item) => item.artwork));
+	const rows = $derived(choices.filter((item) => !item.artwork));
+	const showSelectedPreview = $derived(selected && !rows.some((item) => same(item, selected)));
+	function showPreview(ref: PageRef) {
+		previewRef = { uri: ref.uri, cid: ref.cid };
+		unavailable = false;
+		preview = true;
+	}
 	let unavailable = $state(false);
 	const proof = $derived(folder && staticPreview(folder));
 	const changed = $derived(!same(current, selected));
@@ -124,13 +133,13 @@
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -->
-<div class="mx-auto w-full max-w-2xl px-5 pt-6 pb-16 sm:px-8 sm:pt-10">
+<div class="mx-auto w-full max-w-2xl px-5 pt-5 pb-12 sm:px-8 sm:pt-6">
 	<a
 		href={back}
 		class="text-base-600 dark:text-base-400 inline-flex items-center gap-2 text-sm hover:underline"
 		><Icon img={ArrowLeft} size={16} />Back to event</a
 	>
-	<h1 class="mt-6 text-3xl font-semibold tracking-tight">Design invitation</h1>
+	<h1 class="mt-4 text-3xl font-semibold tracking-tight">Design invitation</h1>
 	<p class="text-base-500 mt-1 truncate">{name}</p>
 
 	{#if folder}
@@ -147,7 +156,7 @@
 				<p class="text-base-500 text-sm">Static preview. Scripts and network access are off.</p>
 			{:else}
 				<p class="text-sm">
-					No static content. Review index.html below or include a preview.png for scripted designs.
+					No static content. Review index.html below or include preview.webp for scripted designs.
 				</p>
 				<pre
 					class="bg-base-100 dark:bg-base-800 max-h-52 overflow-auto rounded-xl p-4 text-xs">{new TextDecoder().decode(
@@ -191,7 +200,7 @@
 		</div>
 	{:else}
 		<div
-			class="border-base-200 dark:border-base-800 mt-7 flex flex-wrap items-center gap-3 border-b pb-6"
+			class="border-base-200 dark:border-base-800 mt-5 flex flex-wrap items-center gap-3 border-b pb-4"
 		>
 			<div
 				class="bg-accent-50 text-accent-700 dark:bg-accent-950 dark:text-accent-300 flex size-14 items-center justify-center rounded-xl"
@@ -209,51 +218,62 @@
 					onclick={() => choose(null)}>Remove</Button
 				>{/if}
 		</div>
-		<h2 class="mt-6 mb-3 font-semibold">Your templates</h2>
-		{#if choices.length}
-			<div class="grid max-h-80 grid-cols-2 gap-3 overflow-y-auto p-1 sm:grid-cols-3">
-				{#each choices as item (item)}
+		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
+		{#if gallery.length}
+			<div class="grid grid-cols-2 gap-3 sm:gap-4">
+				{#each gallery as item (item)}
 					<button
 						type="button"
-						class="template border-base-200 hover:border-base-400 dark:border-base-700 relative min-w-0 rounded-xl border p-3 text-left"
+						class="template border-base-200 hover:border-base-400 dark:border-base-700 relative min-w-0 overflow-hidden rounded-xl border text-left"
 						disabled={!!busy}
 						aria-pressed={same(item, selected)}
 						onclick={() => choose(item)}
 					>
-						<span
-							aria-hidden="true"
-							class="bg-base-100 dark:bg-base-800 relative mb-3 flex h-20 items-center justify-center overflow-hidden rounded-lg font-serif text-3xl italic"
-						>
-							{item.name
-								.split(/\s+/)
-								.slice(0, 2)
-								.map((word) => Array.from(word)[0])
-								.join('')
-								.toUpperCase()}
-							{#if item.artwork}<img
-									src={item.artwork}
-									loading="lazy"
-									alt=""
-									referrerpolicy="no-referrer"
-									class="absolute inset-0 size-full object-cover"
-									onerror={(e) => e.currentTarget.setAttribute('hidden', '')}
-								/>{/if}
-						</span>
-						<span class="block truncate text-sm font-medium">{item.name}</span>
+						<img
+							src={item.artwork}
+							loading="lazy"
+							alt=""
+							referrerpolicy="no-referrer"
+							class="aspect-2/1 w-full object-cover"
+							onerror={() => (item.artwork = undefined)}
+						/>
+						<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
 						{#if same(item, selected)}<span
-								class="bg-accent-600 absolute top-2 right-2 rounded-full p-1 text-white"
+								class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
 								><Icon img={Check} size={14} /></span
 							>{/if}
 					</button>
 				{/each}
 			</div>
-		{:else if !busy && !loadFailed}
-			<p class="text-base-500 mb-3 text-sm">No templates yet. Start with a built website folder.</p>
+		{/if}
+		{#if rows.length}
+			<div class="mt-3 space-y-1">
+				{#each rows as item (item)}
+					<div class="flex items-center gap-2">
+						<button
+							type="button"
+							class="template hover:bg-base-100 dark:hover:bg-base-800 flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent px-3 py-2 text-sm font-medium"
+							disabled={!!busy}
+							aria-pressed={same(item, selected)}
+							onclick={() => choose(item)}
+						>
+							<Icon img={same(item, selected) ? Check : Mail} size={16} />
+							<span class="truncate">{item.name}</span>
+						</button>
+						<Button variant="ghost" size="sm" disabled={!!busy} onclick={() => showPreview(item)}
+							><Icon img={Eye} size={16} /> Preview</Button
+						>
+					</div>
+				{/each}
+			</div>
+		{:else if !choices.length && !busy && !loadFailed}
+			<p class="text-base-500 mb-3 text-sm">No templates yet.</p>
 		{/if}
 		{#if loadFailed}<p role="alert" class="text-sm">Could not load templates.</p>{/if}
 		{#if cursor || loadFailed}<Button variant="ghost" disabled={!!busy} onclick={load}
 				>{loadFailed ? 'Retry' : 'Load more'}</Button
 			>{/if}
+		{@render selectionActions()}
 		<button
 			type="button"
 			disabled={!!busy}
@@ -281,37 +301,37 @@
 			>
 			<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
 		</button>
-		{#if selected || changed}
-			<div class="mt-6 space-y-3">
-				{#if changed}<p class="font-medium wrap-anywhere">
-						{selected ? `Use ${title(selected)}?` : 'Switch to the standard invitation?'}
-					</p>{/if}
-				{#if privateEvent && selected}<p class="text-sm">
-						Use only trusted templates. They can share private event details and each viewer’s own
-						RSVP.
-					</p>{/if}
-				{#if changed && guestWarning}<p class="text-sm">
-						If you accept RSVPs by name, turn them back on in Guests after saving.
-					</p>{/if}
-				<div class="flex flex-wrap gap-2">
-					{#if selected}<Button
-							variant="secondary"
-							disabled={!!busy}
-							onclick={() => {
-								unavailable = false;
-								preview = true;
-							}}><Icon img={Eye} size={16} /> Preview</Button
-						>{/if}
-					{#if changed}
-						<Button disabled={!!busy} onclick={save}
-							>{!selected ? 'Save removal' : current ? 'Replace design' : 'Save design'}</Button
-						>
-						<Button variant="ghost" disabled={!!busy} onclick={() => choose(current)}>Cancel</Button
-						>
-					{/if}
+		{#snippet selectionActions()}
+			{#if changed || showSelectedPreview || (selected && privateEvent)}
+				<div class="mt-4 space-y-3">
+					{#if changed && !selected}<p class="font-medium">
+							Switch to the standard invitation?
+						</p>{/if}
+					{#if privateEvent && selected}<p class="text-sm">
+							Use trusted templates only. They can share private details and each viewer’s RSVP.
+						</p>{/if}
+					{#if changed && guestWarning}<p class="text-sm">
+							If you accept RSVPs by name, turn them back on in Guests after saving.
+						</p>{/if}
+					<div class="flex flex-wrap gap-2">
+						{#if showSelectedPreview}<Button
+								variant="secondary"
+								disabled={!!busy}
+								onclick={() => selected && showPreview(selected)}
+								><Icon img={Eye} size={16} /> Preview</Button
+							>{/if}
+						{#if changed}
+							<Button disabled={!!busy} onclick={save}
+								>{!selected ? 'Save removal' : current ? 'Replace design' : 'Save design'}</Button
+							>
+							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current)}
+								>Cancel</Button
+							>
+						{/if}
+					</div>
 				</div>
-			</div>
-		{/if}
+			{/if}
+		{/snippet}
 	{/if}
 	<input
 		type="file"
@@ -337,11 +357,11 @@
 	{#if unavailable}<p role="status">
 			Preview unavailable. Check that the template is still published.
 		</p>
-	{:else if preview && selected}
+	{:else if preview && previewRef}
 		<PublicPage
 			{did}
-			selection={selected}
-			event={{ uri: `at://${did}/${EVENT_COLLECTION}/preview`, cid: selected.cid }}
+			selection={previewRef}
+			event={{ uri: `at://${did}/${EVENT_COLLECTION}/preview`, cid: previewRef.cid }}
 			value={{
 				$type: EVENT_COLLECTION,
 				name: 'Garden party',
@@ -362,7 +382,7 @@
 		border-color: var(--color-accent-500);
 		box-shadow: 0 0 0 1px var(--color-accent-500);
 	}
-	.template[aria-pressed='true'] > span:first-child {
+	.template[aria-pressed='true'] {
 		background: color-mix(in srgb, var(--color-accent-500) 12%, transparent);
 	}
 	.drop > :global(*) {
