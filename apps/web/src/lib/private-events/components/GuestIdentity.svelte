@@ -35,13 +35,11 @@
 	{#if !compact}
 		<span class="min-w-0 text-sm">
 			<bdi class="block truncate font-medium">{name}</bdi>
-			{#if !account}
-				<span class="text-base-600 dark:text-base-400 block text-xs">Name only · Unverified</span>
-			{:else if account.handle && name !== account.handle}
+			{#if account?.handle && name !== account.handle}
 				<span class="text-base-600 dark:text-base-400 block truncate text-xs"
 					>@{account.handle}</span
 				>
-			{:else if !account.handle && name !== account.did}
+			{:else if account && !account.handle && name !== account.did}
 				<span class="text-base-600 dark:text-base-400 block truncate text-xs">{account.did}</span>
 			{/if}
 		</span>

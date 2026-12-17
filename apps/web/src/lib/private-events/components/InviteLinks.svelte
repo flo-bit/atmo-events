@@ -136,9 +136,7 @@
 				>{needsNew ? 'Share new link' : 'Share'}</Button
 			>
 		</div>
-		<p class="text-base-600 dark:text-base-400">
-			Anyone with a link can see this event. Answering with an account adds them to the guest list.
-		</p>
+		<p class="text-base-600 dark:text-base-400">Anyone with a link can see this event.</p>
 		{#if custom}
 			<label class="flex items-center gap-2">
 				<Checkbox bind:checked={useCustom} disabled={busy} onchange={() => (copied = false)} />Use
@@ -168,12 +166,11 @@
 							<span class="min-w-0 truncate" title={inviteLinkDateInFull(link.createdAt)}>
 								<span class="sr-only">Invite link from</span>
 								{inviteLinkDate(link.createdAt)}
-								{#if link.recovery !== 'saved'}<span
-										class="text-base-600 dark:text-base-400 block text-xs"
-										>{link.recovery === 'legacy'
-											? 'Older link · Revoke only'
-											: 'Copy unavailable'}</span
-									>{/if}
+								{#if link.recovery !== 'saved' && link.recovery !== 'legacy'}
+									<span class="text-base-600 dark:text-base-400 block text-xs"
+										>Copy unavailable</span
+									>
+								{/if}
 							</span>
 							<div class="flex">
 								{#if link.recovery === 'saved'}

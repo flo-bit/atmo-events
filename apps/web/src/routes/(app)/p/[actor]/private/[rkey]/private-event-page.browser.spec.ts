@@ -174,7 +174,7 @@ describe('a private event’s page', () => {
 			} as never);
 			const option = page.getByRole('checkbox', { name: 'Use custom invitation' });
 			expect(option.elements().length).toBe(Number(customInvitation));
-			const enable = page.getByRole('button', { name: 'Enable RSVPs by name' });
+			const enable = page.getByRole('checkbox', { name: 'Allow RSVPs by name' });
 			if (guest) await expect.element(enable).toBeVisible();
 			else expect(enable.elements()).toHaveLength(0);
 			expect(mocks.manage).toHaveBeenCalledTimes(Number(guest));
@@ -231,7 +231,8 @@ describe('a private event’s page', () => {
 		await expect.element(dialog).toBeVisible();
 		expect(dialog.getByRole('listitem').elements()).toHaveLength(4);
 		expect(dialog.getByRole('link').elements()).toHaveLength(2);
-		expect(dialog.getByText(/Name only/).elements()).toHaveLength(2);
+		expect(dialog.getByText(/Name only/).elements()).toHaveLength(0);
+		expect(dialog.getByText('Alex', { exact: true }).elements()).toHaveLength(3);
 	});
 
 	it('asks a guest who answers Going to share nothing', async () => {
@@ -291,6 +292,23 @@ describe('a private event’s page, for its host', () => {
 			.element(page.getByRole('link', { name: 'Invite guests' }))
 			.toHaveAttribute('href', `/p/${encodeURIComponent(HOST)}/private/3kabc/guests`);
 		expect(page.getByTestId('guest-list').elements()).toHaveLength(0);
+	});
+
+	it('links only eligible hosts to the private design page', async () => {
+		watchRequests();
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', HOST);
+		mocks.user.did = HOST;
+		const view = await render(EventPage, { data: hostView() } as never);
+		const design = page.getByRole('link', { name: 'Design invitation' });
+		await expect
+			.element(design)
+			.toHaveAttribute('href', `/p/${encodeURIComponent(HOST)}/private/3kabc/design`);
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', GUEST);
+		await view.rerender({ data: hostView() } as never);
+		expect(design.elements()).toHaveLength(0);
 	});
 
 	it('offers the host an invite link, and lists the ones that exist', async () => {

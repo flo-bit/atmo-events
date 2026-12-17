@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { Button } from '@atmo-dev/kit';
+	import { Button, Icon } from '@atmo-dev/kit';
+	import { Users } from '@sketchyicons/svelte';
+	import InvitationDesignLink from '#lib/event-pages/InvitationDesignLink.svelte';
 	import { EventView } from '@atmo-dev/kit/events';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
@@ -84,20 +86,16 @@
 				{/if}
 				{#if data.isHost && viewer.did === data.actorDid}
 					{@const params = { actor: data.actorDid, rkey: data.rkey }}
-					<div class="flex flex-col items-start gap-3 text-sm font-medium">
+					<div class="flex flex-col gap-2">
 						<a
-							class="hover:underline"
-							href={resolve('/(app)/p/[actor]/private/[rkey]/guests', params)}>Invite guests</a
+							class="border-base-200 hover:bg-base-100 dark:border-base-700 dark:hover:bg-base-800 flex items-center justify-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium"
+							href={resolve('/(app)/p/[actor]/private/[rkey]/guests', params)}
+							><Icon img={Users} size={18} /> Invite guests</a
 						>
 						{#if privateCreatorAllowed(data.actorDid)}
-							<!-- The event path is resolved before appending the design subroute. -->
-							<!-- eslint-disable svelte/no-navigation-without-resolve -->
-							<a
-								class="hover:underline"
-								href={`${resolve('/(app)/p/[actor]/private/[rkey]', params)}/design`}
-								>Design invitation</a
-							>
-							<!-- eslint-enable svelte/no-navigation-without-resolve -->
+							<InvitationDesignLink
+								href={resolve('/(app)/p/[actor]/private/[rkey]/design', params)}
+							/>
 						{/if}
 					</div>
 				{:else}

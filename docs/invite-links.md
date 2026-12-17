@@ -4,6 +4,11 @@ A private event's host can copy an invite link. Whoever opens it sees the event,
 list, and is added to the event by answering with an account. Spaces have nothing for invitations: only the host's
 own session can add a member. So atmo acts with the host's stored session when someone uses a link.
 
+Choose **Invite guests** on the private event to open `/p/{actor}/private/{rkey}/guests`.
+Only the host can open it. Copy or share a link, manage existing links, or invite an account by
+handle or DID. Search and filter the guest list locally. **Remove access** removes a member;
+**Remove reply** deletes a name-only response without changing membership.
+
 ## Optional custom invitations
 
 With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template requests a trusted host prompt. Signed-in nonmembers and invitations without a guest offer still use the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native account answer joins the event. A missing or unsupported presentation falls back to native.
@@ -72,7 +77,7 @@ Unlike the native preview, **opening the custom route allows network access** by
   own repo. Any answer makes them a member. After that the event's own page is theirs, as for any
   guest. If they were added and the RSVP then failed, the page says so and points them at the
   event's page to answer there.
-- **Revoking** stops a link for new people. People already added stay; "Remove" on the guest list
+- **Revoking** stops a link for new people. People already added stay; **Remove access** on the guest list
   removes them. Someone removed can come back through a link that still works. Cancelling an event
   revokes its links.
 - **When the host's session is gone** the page says the host needs to sign in again, and only on
@@ -143,12 +148,20 @@ public indexing or backfill is required. The draft Lexicon is in
    for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
    requests the current host permissions. This resumes previously enabled replies if the grant
    was missing. It never opts in a new event.
-2. **Enable RSVPs by name** opts in for that event's current CID across all its invite links.
-   After editing the event, opt in again. Disabling stops guest reads, changes and cancellations
+2. **Allow RSVPs by name** opts in for that event's current CID across all its invite links.
+   After changing the event or its invitation design, opt in again. Disabling stops guest reads, changes and cancellations
    through links, not signed-in RSVPs. The host can still read and remove replies. A response
    does not add a member or create a standard RSVP. Anyone who can read the Space can read
-   the names and responses, **including declines**. The host's list shows unverified replies
-   separately. They do not affect account counts. Signing in later does not merge them.
+   the names and responses, **including declines**. Only the host's Guests page lists declines.
+   The native event combines Going and Interested counts and lists for members. Names are
+   unverified, have no profile link and stay separate even if an account has the same name.
+   Signing in later does not merge responses.
+
+   The native event reads name-only responses from the host's Space repo using a fresh credential
+   for the viewer, even when account RSVPs come from the projection. It checks record CIDs,
+   the event URI and the event's reserved `guest_slots` keys, counting each key once. Missing
+   permissions or a failed read mark the list incomplete. No names or combined counts are added
+   to public indexes, the projection, link previews, guest offers or templates.
 3. **RSVP with name only** is an alternative to signing in. The host's own Space repo holds a
    `rsvp.atmo.guestResponse` with the exact event URI and CID, a name, `going`, `interested`
    or `notgoing`, and the timestamp of the last change. The guest sees only their own reply,

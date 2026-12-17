@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Button } from '@atmo-dev/kit';
+	import { Button, Checkbox } from '@atmo-dev/kit';
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { manageGuestReplies } from '../guest-responses.remote';
 	import { HOST_SCOPES } from '../scopes';
@@ -40,10 +40,18 @@
 
 <div class="mt-3 space-y-2 text-sm">
 	{#if data}
-		<p class="text-base-600 dark:text-base-400">
-			Allow anyone with a link to RSVP without an account. Space members can read names and
-			responses, including “Not going”. After editing the event or invitation design, enable this
-			again.
+		<label class="flex items-center gap-2 font-medium">
+			<Checkbox
+				checked={data.enabled}
+				disabled={busy || (!data.granted && !data.enabled)}
+				aria-describedby="name-rsvp-privacy"
+				onchange={(event) => run(event.currentTarget.checked ? 'enable' : 'disable')}
+			/>
+			Allow RSVPs by name
+		</label>
+		<p id="name-rsvp-privacy" class="text-base-600 dark:text-base-400">
+			No account needed. Names are unverified. Space members can see names and replies, including
+			“Not going”. Re-enable after event or design edits.
 		</p>
 		{#if !data.granted}
 			{#if data.enabled}
@@ -53,15 +61,6 @@
 			{/if}
 			<Button size="sm" variant="secondary" disabled={busy} onclick={() => run('grant')}
 				>Update private event permissions</Button
-			>
-		{:else if !data.enabled}
-			<Button size="sm" variant="secondary" disabled={busy} onclick={() => run('enable')}
-				>Enable RSVPs by name</Button
-			>
-		{/if}
-		{#if data.enabled}
-			<Button size="sm" variant="secondary" disabled={busy} onclick={() => run('disable')}
-				>Disable RSVPs by name</Button
 			>
 		{/if}
 	{:else if busy}

@@ -86,9 +86,8 @@ it.each(['legacy', 'unavailable', undefined] as const)(
 		expect(row.getByRole('button').elements()).toHaveLength(1);
 		await expect.element(row.getByRole('button', { name: 'Revoke' })).toBeVisible();
 		expect(row.element().textContent).not.toContain(id);
-		expect(row.element().textContent).toContain(
-			recovery === 'legacy' ? 'Older link · Revoke only' : 'Copy unavailable'
-		);
+		expect(row.element().textContent).not.toContain('Older link');
+		expect(row.element().textContent?.includes('Copy unavailable')).toBe(recovery !== 'legacy');
 		await button('Copy new invitation link').click();
 		expect(mocks.create).toHaveBeenCalledOnce();
 		expect(mocks.recover).not.toHaveBeenCalled();
