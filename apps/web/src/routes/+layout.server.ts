@@ -33,10 +33,7 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 			const snapshot = await getAuth().api.getPermissions();
 			if (snapshot.did === locals.did) {
 				canPostToBluesky = hasCapability(snapshot.grantedScope, blueskyPostCapability);
-				granted =
-					reports.mode === 'direct'
-						? holdsDirectReportGrant(snapshot.grantedScope, reports.group)
-						: hasCapability(snapshot.grantedScope, reports.capability);
+				granted = holdsDirectReportGrant(snapshot.grantedScope, reports.group);
 			}
 		} else canPostToBluesky = await getAuth().api.can(blueskyPostCapability);
 	} catch {
@@ -53,22 +50,13 @@ export const load: LayoutServerLoad = async ({ locals }) => {
 					reporting:
 						reports === 'invalid' || granted === undefined
 							? null
-							: reports.mode === 'direct'
-								? {
-										mode: 'direct' as const,
-										recipient: reports.recipient,
-										scope: reports.scope,
-										version: reports.version,
-										granted
-									}
-								: {
-										mode: 'service' as const,
-										recipient: reports.recipient,
-										scope: reports.scope,
-										capability: reports.capability,
-										version: reports.version,
-										granted
-									}
+							: {
+									mode: 'direct' as const,
+									recipient: reports.recipient,
+									scope: reports.scope,
+									version: reports.version,
+									granted
+								}
 				}
 			: {}),
 		...groups()

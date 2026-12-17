@@ -69,8 +69,7 @@ describe('report remote commands', () => {
 
 	it('never dispatches to live intake from a local preview inheriting production settings', async () => {
 		Object.assign(env, {
-			REPORT_ORIGIN: 'https://mod.atmo.works',
-			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_GROUP: 'did:plc:yk5bfk7xzezvcoyfr36wv2r3',
 			REPORT_HANDLE: '@mods.example'
 		});
 		try {
@@ -82,19 +81,8 @@ describe('report remote commands', () => {
 					reasonType: 'com.atproto.moderation.defs#reasonSpam'
 				})
 			).toBe('unavailable');
-			delete env.REPORT_ORIGIN;
-			env.REPORT_GROUP = 'did:plc:yk5bfk7xzezvcoyfr36wv2r3';
-			expect(
-				await sendGroupReport({
-					viewer: mocks.locals.did,
-					version: 'test',
-					subject: { $type: 'com.atproto.admin.defs#repoRef', did: mocks.locals.did },
-					reasonType: 'com.atproto.moderation.defs#reasonSpam'
-				})
-			).toBe('unavailable');
 			expect(mocks.submit).not.toHaveBeenCalled();
 		} finally {
-			delete env.REPORT_ORIGIN;
 			delete env.REPORT_GROUP;
 			delete env.REPORT_HANDLE;
 		}

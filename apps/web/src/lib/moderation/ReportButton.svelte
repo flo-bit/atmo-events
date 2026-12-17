@@ -29,12 +29,15 @@
 	}: { subject: ReportSubject; label?: string; class?: string } = $props();
 	let open = $state(false);
 	const reports = $derived(user.reporting);
-	const isDirect = $derived(!!reports && reports.mode === 'direct');
 	let missing = $state(false);
 	let uncertain = false;
+	let openedFor: string | null | undefined;
+	const destination = $derived(reports === null ? null : reports?.version);
+	function show() {
+		openedFor = destination;
+		open = true;
+	}
 
-	// Direct-mode dialog state (retains the same report UI with truthful submitted vs delivered
-	// and reconsent copy for reporter-PDS Spaces intake).
 	let reasonType = $state<ReportReasonType>('com.atproto.moderation.defs#reasonSpam');
 	let reason = $state('');
 	let pending = $state(false);
@@ -66,7 +69,10 @@
 
 	$effect(() => {
 		void subjectUrl;
-		void recipient;
+		void destination;
+		void user.did;
+		open = false;
+		missing = false;
 		generation += 1;
 		reasonType = 'com.atproto.moderation.defs#reasonSpam';
 		reason = '';
@@ -96,15 +102,15 @@
 
 	onMount(() => {
 		if (!user.did || !reports) return;
+		const { version } = reports;
+		const viewer = user.did;
 		let active = true;
-		void resumeReport(user.did, subject, reports.version).then((matches) => {
-			if (!active || !matches || !reports) return;
-			if (reports.granted) {
-				open = true;
-			} else if (reports.mode === 'direct') {
-				open = true;
+		void resumeReport(viewer, subject, version).then((matches) => {
+			if (!active || !matches || reports?.version !== version || user.did !== viewer) return;
+			show();
+			if (!reports.granted) {
 				requestError =
-					'Your account provider did not grant reporting permission. It may not support private Spaces yet, or permission was declined. Try again or report by email.';
+					'Your account provider did not grant full reporting permission. If access was limited, sign in again before requesting it or report by email.';
 			}
 		});
 		return () => {
@@ -117,12 +123,19 @@
 		atProtoLoginModalState.show();
 	}
 
-	async function request() {
+	async function request(current: number) {
 		if (!reports || !user.did) return;
-		const attempt = await beginReport(user.did, subject, reports.version);
+		const target = reports;
+		const viewer = user.did;
+		const attempt = await beginReport(viewer, subject, target.version);
 		try {
-			await requestPermissions(reports.scope, {
-				...(reports.mode === 'service' ? { requirements: [reports.capability] } : {}),
+			if (
+				current !== requestGeneration ||
+				viewer !== user.did ||
+				target.version !== reports?.version
+			)
+				return;
+			await requestPermissions(target.scope, {
 				returnTo: attempt.returnTo
 			});
 			// No navigation: the grant may already have changed in another tab.
@@ -141,7 +154,7 @@
 		requestError = '';
 		requestNeedsSignIn = false;
 		try {
-			await request();
+			await request(current);
 		} catch (cause) {
 			if (current !== requestGeneration) return;
 			const err = cause as { message?: string; code?: string } | null;
@@ -153,7 +166,7 @@
 				requestError =
 					'Your account provider did not accept private Spaces reporting permission. Report by email instead.';
 			} else {
-				requestError = 'Could not request permission. Try again or report by email.';
+				requestError = 'Could not request permission. Sign in again or report by email.';
 			}
 		} finally {
 			requesting = false;
@@ -161,6 +174,7 @@
 	}
 
 	const submit: ReportSubmit = async (input) => {
+		if (openedFor !== destination) return { message: 'Reporting has changed. Reload this page.' };
 		if (reports === null)
 			return { message: 'Reporting is unavailable right now. Reload this page.' };
 		if (!reports) {
@@ -174,11 +188,9 @@
 		const viewer = user.did;
 		if (!viewer) return { message: 'Sign in again to report.', needsSignIn: true };
 		if (!reports.granted || missing) return { message: 'Permission needed.' };
-		const direct = reports.mode === 'direct';
 		const unconfirmed = {
-			message: direct
-				? 'Submission is uncertain. Your account provider may have saved the report. Check before sending another report, or report by email.'
-				: 'Delivery is uncertain. Check with the moderators before sending another report.'
+			message:
+				'Submission is uncertain. Your account provider may have saved the report. Check before sending another report, or report by email.'
 		};
 		if (uncertain) return unconfirmed;
 		uncertain = true;
@@ -188,9 +200,8 @@
 			subject,
 			...input
 		}).catch(() => 'uncertain');
-		uncertain = result === 'uncertain';
+		uncertain = false;
 		switch (result) {
-			case 'sent':
 			case 'submitted':
 				return;
 			case 'permission':
@@ -199,9 +210,7 @@
 			case 'revoked':
 			case 'session':
 				return {
-					message: direct
-						? 'Sign in again to submit your report.'
-						: 'Sign in again to send your report.',
+					message: 'Sign in again to submit your report.',
 					needsSignIn: true
 				};
 			case 'unsupported':
@@ -211,9 +220,7 @@
 				};
 			case 'limited':
 				return {
-					message: direct
-						? 'Too many reports. Try again later or report by email.'
-						: 'Too many reports. Try again in an hour.'
+					message: 'Too many reports. Try again later or report by email.'
 				};
 			case 'changed':
 				return { message: 'Reporting has changed. Reload this page.' };
@@ -222,6 +229,7 @@
 			case 'unavailable':
 				return { message: 'Reporting is unavailable right now. Try again later.' };
 			default:
+				uncertain = true;
 				return unconfirmed;
 		}
 	};
@@ -261,11 +269,11 @@
 	>
 {/snippet}
 
-<Button variant="ghost" class={className} onclick={() => (open = true)}>{label}</Button>
-{#if isDirect}
+<Button variant="ghost" class={className} onclick={show}>{label}</Button>
+{#if reports}
 	<Modal
 		bind:open
-		title="Report"
+		title={needsPermission ? 'We need additional permissions' : 'Report'}
 		description={directDescription}
 		dismissible={!pending && !requesting}
 		class="max-w-md wrap-anywhere"
@@ -296,6 +304,10 @@
 						<Button variant="ghost" onclick={signIn}>Sign in again</Button>
 					{/if}
 				</div>
+			{:else}
+				<p class="mb-4 text-sm">
+					If permission was limited, sign in again or {@render email('report by email')}.
+				</p>
 			{/if}
 			<div class="flex flex-wrap justify-end gap-2">
 				<Button variant="ghost" onclick={() => (open = false)}>Cancel</Button>
@@ -344,9 +356,6 @@
 		email={REPORT_EMAIL}
 		{subjectUrl}
 		onsignin={() => atProtoLoginModalState.show()}
-		permission={reports
-			? { granted: reports.granted && !missing, request, recipient: reports.recipient }
-			: undefined}
 		{submit}
 	/>
 {/if}

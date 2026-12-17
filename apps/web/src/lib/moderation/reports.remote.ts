@@ -50,12 +50,11 @@ export const sendGroupReport = command(
 		const event = getRequestEvent();
 		const target = destination();
 		// Wrangler's production vars can also be present in local previews. Never send a
-		// development or preview submission to the live team or service, even with a valid grant.
+		// development or preview submission to the live team, even with a valid grant.
 		if (
 			target &&
 			target !== 'invalid' &&
-			(target.group === PRODUCTION_REPORT_GROUP ||
-				(target.mode === 'service' && target.origin === 'https://mod.atmo.works')) &&
+			target.group === PRODUCTION_REPORT_GROUP &&
 			(dev || event.url.origin !== 'https://atmo.rsvp')
 		)
 			return 'unavailable' as const;
