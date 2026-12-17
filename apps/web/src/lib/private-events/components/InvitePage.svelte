@@ -12,6 +12,7 @@
 	import { invitePictureUrl } from '../pictures';
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
+	import GuestResponse from './GuestResponse.svelte';
 	import type { InviteProblem, InviteView } from '../server/invites';
 	import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
@@ -28,7 +29,7 @@
 	 *  in the tab, never in the address, where it would sit beside the link's id. */
 	let access: PrivateEventAccess = $state('ask');
 	/** The address's fragment. It never goes into an address again: only into a POST's body. */
-	let secret: string | null = null;
+	let secret: string | null = $state(null);
 
 	/** To the event's own page, at the address the server made for it (`privateEventPath`). */
 	function toEvent(href: string) {
@@ -131,6 +132,7 @@
 
 {#if view.state === 'event'}
 	{@const granted = view.granted}
+	{@const offer = view.guestOffer}
 	<EventView
 		data={{
 			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,
@@ -166,8 +168,13 @@
 				/>
 			{:else}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="invite-note">
-					Private event. Answering adds you to its guest list.
+					{offer
+						? 'An RSVP with your account adds you to the guest list.'
+						: 'Private event. Answering adds you to its guest list.'}
 				</p>
+			{/if}
+			{#if offer}
+				{#key id}<GuestResponse {id} {secret} {offer} />{/key}
 			{/if}
 		{/snippet}
 	</EventView>
