@@ -108,9 +108,6 @@
 			<div class="grid gap-3">
 				<Button onclick={login}>Sign in to RSVP</Button>
 				<Button variant="secondary" onclick={() => (step = 'name')}>RSVP with name only</Button>
-				<p class="text-base-600 dark:text-base-400 text-sm">
-					Only an RSVP with your account adds you to the guest list.
-				</p>
 			</div>
 		{:else}
 			<GuestResponse
