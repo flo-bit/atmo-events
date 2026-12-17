@@ -23,7 +23,17 @@ export const pageScopes = [
 	`space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${actions}`
 ];
 export type Asset = { path: string; bytes: Uint8Array<ArrayBuffer> };
-export type Folder = { name: string; scopes: string[]; files: Asset[] };
+export const invitationCategory = 'event-invitation';
+export type Screenshot = { src: string; sizes?: string };
+export type Folder = {
+	name: string;
+	scopes: string[];
+	files: Asset[];
+	categories?: string[];
+	screenshots?: Screenshot[];
+};
+export const maxCategories = 32;
+export const maxScreenshots = 8;
 export const maxBytes = 10 * 1024 * 1024;
 export const maxFiles = 100;
 
@@ -44,6 +54,19 @@ export function resource(path: string) {
 	};
 }
 
+// Match local MASL resource keys, never resolve a URL against the app or a tile.
+export function screenshotPath(src: unknown) {
+	if (typeof src !== 'string' || src.length > 512) return null;
+	const path = src.replace(/^\.?\//, '');
+	try {
+		const file = resource(decodeURIComponent(path));
+		if (file.url !== '/' + path || !/^image\/(png|jpeg|webp)$/.test(file.type)) return null;
+		return file;
+	} catch {
+		return null;
+	}
+}
+
 export function checkFolder(folder: Folder) {
 	const { name, scopes, files } = folder;
 	if (typeof name !== 'string' || !name.trim() || name.length > 100)
@@ -61,7 +84,37 @@ export function checkFolder(folder: Folder) {
 		throw new Error('Choose up to 100 files and 10 MB.');
 	if (new Set(files.map((f) => resource(f.path).url)).size !== files.length)
 		throw new Error('Duplicate file.');
-	return folder;
+	const tags = folder.categories ?? [];
+	if (
+		!Array.isArray(tags) ||
+		tags.length > maxCategories ||
+		tags.some(
+			(tag) => typeof tag !== 'string' || !tag.trim() || tag.length > 64 || /\p{Cc}/u.test(tag)
+		)
+	)
+		throw new Error('Invalid template categories.');
+	const categories = [...new Set([...tags, invitationCategory])];
+	if (categories.length > maxCategories) throw new Error('Too many template categories.');
+	const shots = folder.screenshots ?? [];
+	if (!Array.isArray(shots) || shots.length > maxScreenshots)
+		throw new Error('Include at most eight screenshots.');
+	const screenshots = shots.map((shot) => {
+		const file = screenshotPath(shot?.src);
+		const sizes = shot?.sizes;
+		if (
+			!file ||
+			!files.some((asset) => resource(asset.path).url === file.url && asset.bytes.length > 0) ||
+			(sizes !== undefined &&
+				(typeof sizes !== 'string' ||
+					sizes.length > 100 ||
+					!/^(?:any|[1-9]\d{0,4}x[1-9]\d{0,4})(?: (?:any|[1-9]\d{0,4}x[1-9]\d{0,4}))*$/i.test(
+						sizes
+					)))
+		)
+			throw new Error('Choose a local PNG, JPEG or WebP screenshot with valid dimensions.');
+		return { src: file.url, ...(sizes && { sizes }) };
+	});
+	return { name, scopes, files, categories, ...(screenshots.length && { screenshots }) };
 }
 
 // Finder and Explorer add these to otherwise publishable folders. Never read or upload them.
@@ -108,17 +161,21 @@ export async function readFolder(
 	const assets: Asset[] = [];
 	let name = root || 'Event page';
 	let scopes: string[] = [];
+	let categories: string[] | undefined;
+	let screenshots: Screenshot[] | undefined;
 	for (const file of files) {
 		const path = pathOf(file).slice(root.length + 1);
 		if (path === 'manifest.json') {
 			if (file.size > 65536) throw new Error('Manifest too large.');
 			const manifest = JSON.parse(await file.text());
 			name = manifest.name ?? name;
+			categories = manifest.categories;
+			screenshots = manifest.screenshots;
 			scopes = manifest.protocols?.atproto?.scopes ?? [];
 		} else {
 			resource(path);
 			assets.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });
 		}
 	}
-	return checkFolder({ name, scopes, files: assets });
+	return checkFolder({ name, scopes, files: assets, categories, screenshots });
 }

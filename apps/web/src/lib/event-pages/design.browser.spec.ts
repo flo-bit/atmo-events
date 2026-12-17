@@ -22,11 +22,20 @@ const pin = {
 	uri: `at://${did}/ing.dasl.masl/page`,
 	cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 };
+const space = `at:space/${did}/community.lexicon.calendar.collection/event`;
 const data = {
 	did,
 	rkey: 'event',
 	cid: 'old',
-	name: 'Private dinner',
+	details: {
+		uri: `${space}/${did}/community.lexicon.calendar.event/event`,
+		space,
+		value: {
+			$type: 'community.lexicon.calendar.event',
+			name: 'Private dinner',
+			startsAt: '2030-07-12T18:00:00Z'
+		}
+	},
 	privateEvent: true,
 	pin: null
 };
@@ -37,21 +46,28 @@ beforeEach(() => {
 	mocks.saveDesign.mockResolvedValue('new');
 	mocks.runtime.mockResolvedValue({
 		Player: (_anchor: unknown, props: { atproto: unknown }) => {
-			void props.atproto;
+			mocks.bridge(props.atproto);
 		},
 		host: { stopAll: vi.fn() }
 	});
 });
 
-it('previews only on demand with sample data, then saves and removes explicitly', async () => {
+it('previews only after consent with real private details, then saves and removes explicitly', async () => {
 	await render(InvitationDesign, data);
 	await expect.element(button('Orchard')).toBeVisible();
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 	expect(mocks.runtime).not.toHaveBeenCalled();
 	await button('Preview').click();
+	await expect.element(button('Preview with private details')).toBeVisible();
+	expect(mocks.runtime).not.toHaveBeenCalled();
+	await button('Preview with private details').click();
 	await expect.poll(() => mocks.bridge).toHaveBeenCalled();
-	expect(mocks.bridge.mock.calls[0][0].value.name).toBe('Garden party');
-	expect(JSON.stringify(mocks.bridge.mock.calls)).not.toContain(data.name);
+	expect(mocks.bridge.mock.calls[0][0]).toEqual({
+		network: 'standard',
+		access: 'context',
+		trustedEventAuthor: did,
+		params: { record: data.details.uri, value: data.details.value, space, cid: 'old' }
+	});
 	await button('Close preview').click();
 	expect(button('Save design').query()).toBeNull();
 	await button('Orchard').click();
@@ -104,6 +120,7 @@ it('shows a static proof and public warning without sending event data or publis
 	expect(mocks.uploadPage).not.toHaveBeenCalled();
 	await button('Publish template').click();
 	expect(Object.keys(mocks.uploadPage.mock.calls[0][0]).sort()).toEqual([
+		'categories',
 		'did',
 		'files',
 		'name',

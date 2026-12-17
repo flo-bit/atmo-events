@@ -5,8 +5,8 @@ import * as v from 'valibot';
 import { getAuth } from '../atproto/server/oauth';
 import { pinned } from './page';
 import { creatorAllowed } from './creators';
-import { maxFiles } from './folder';
-import { artwork, publishPage } from './publish.server';
+import { maxFiles, maxScreenshots, maxCategories } from './folder';
+import { invitationChoice, publishPage } from './publish.server';
 import { savePublicDesign } from './design.server';
 import { savePrivateDesign } from '../private-events/server/events';
 import { asCaller } from '../private-events/server/command';
@@ -39,6 +39,20 @@ export const saveDesign = command(
 	}),
 	async ({ did, rkey, cid, privateEvent, pin }) => {
 		const { client, repo } = account(did);
+		if (pin) {
+			const pointer = pinned(pin, repo);
+			if (!pointer) error(400, 'Choose your own invitation.');
+			const found = await client.get('com.atproto.repo.getRecord', {
+				params: { repo, collection: TILE_COLLECTION, rkey: pointer.rkey }
+			});
+			if (
+				!found.ok ||
+				found.data.uri !== pin.uri ||
+				found.data.cid !== pin.cid ||
+				!invitationChoice(repo, { ...pin, value: found.data.value })
+			)
+				error(409, 'This invitation has changed.');
+		}
 		if (privateEvent)
 			return asCaller((caller) => {
 				if (caller.did !== repo) error(403, 'Account changed.');
@@ -52,24 +66,23 @@ export const ownPages = command(
 	v.object({ did: v.string(), cursor: v.optional(v.string()) }),
 	async ({ did, cursor }) => {
 		const { client, repo } = account(did);
-		const response = await client.get('com.atproto.repo.listRecords', {
-			params: { repo, collection: TILE_COLLECTION, limit: 50, cursor }
-		});
-		if (!response.ok) error(502, 'Pages unavailable.');
-		const choices = response.data.records.flatMap(({ uri, cid, value }) => {
-			const pointer = pinned({ uri, cid }, repo);
-			if (!pointer || value.$type !== TILE_COLLECTION) return [];
-			const name = (value.tile as { name?: unknown })?.name;
-			return [
-				{
-					uri,
-					cid,
-					artwork: artwork(repo, value.tile),
-					name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : pointer.rkey
-				}
-			];
-		});
-		return { choices, cursor: response.data.cursor, allowed: await canPublish() };
+		const seen = new Set<string>();
+		const choices = [];
+		for (let i = 0; i < 4; i++) {
+			if (cursor) seen.add(cursor);
+			const response = await client.get('com.atproto.repo.listRecords', {
+				params: { repo, collection: TILE_COLLECTION, limit: 50, cursor }
+			});
+			if (!response.ok) error(502, 'Pages unavailable.');
+			for (const record of response.data.records) {
+				const choice = invitationChoice(repo, record);
+				if (choice) choices.push(choice);
+			}
+			cursor = response.data.cursor;
+			if (cursor && seen.has(cursor)) error(502, 'Could not load more templates.');
+			if (choices.length || !cursor) break;
+		}
+		return { choices, cursor, allowed: await canPublish() };
 	}
 );
 
@@ -78,6 +91,13 @@ export const uploadPage = command(
 		did: v.string(),
 		name: v.string(),
 		scopes: v.array(v.string()),
+		categories: v.optional(v.pipe(v.array(v.string()), v.maxLength(maxCategories))),
+		screenshots: v.optional(
+			v.pipe(
+				v.array(v.strictObject({ src: v.string(), sizes: v.optional(v.string()) })),
+				v.maxLength(maxScreenshots)
+			)
+		),
 		files: v.pipe(
 			v.array(v.strictObject({ path: v.string(), bytes: v.instance(Uint8Array) })),
 			v.maxLength(maxFiles)

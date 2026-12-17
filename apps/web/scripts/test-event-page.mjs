@@ -83,6 +83,12 @@ try {
 	const server = await createServer({
 		...base,
 		appType: 'custom',
+		resolve: {
+			alias: {
+				'#lib': resolve(root, 'src/lib'),
+				'$app/env/public': resolve(root, 'src/lib/atproto/test-env-public.ts')
+			}
+		},
 		server: { host: '127.0.0.1', port: 0, hmr: false }
 	});
 	cleanup.defer(() => server.close());

@@ -1,0 +1,282 @@
+// Disposable TLS + intercepted public reads, no OAuth or external PDS requests.
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { build, createServer } from 'vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { chromium } from 'playwright';
+import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
+import { encode } from '@atcute/cbor';
+
+const [runtime, dist, proof] = process.argv.slice(2);
+const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
+const cleanup = new AsyncDisposableStack();
+const host = 'did:plc:hosthosthosthosthosthost';
+const hash = async (value) => toString(await create(CODEC_DCBOR, encode(value)));
+const tiles = new Map(),
+	blobs = new Map(),
+	choices = [];
+try {
+	const { port, pin } = await servers(cleanup, false);
+	const domain = `load.plus.localhost:${port}`;
+	const root = process.cwd();
+	const config = {
+		root,
+		mode: 'event-page-fixture',
+		configFile: false,
+		envDir: false,
+		publicDir: false,
+		cacheDir: '.svelte-kit/test-design',
+		define: {
+			'import.meta.env.VITE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_PRIVATE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_GUEST_RESPONSES': '"1"',
+			'import.meta.env.VITE_PRIVATE_INVITATION_HOST': JSON.stringify(host),
+			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
+			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(domain)
+		}
+	};
+	const server = await createServer({
+		...config,
+		appType: 'custom',
+		server: { host: '127.0.0.1', port: 0, hmr: false },
+		resolve: {
+			alias: {
+				'#lib': resolve('src/lib'),
+				'$app/env/public': resolve('src/lib/atproto/test-env-public.ts')
+			}
+		}
+	});
+	cleanup.defer(() => server.close());
+	await server.listen();
+	const origin = server.resolvedUrls.local[0];
+	const { publishPage, invitationChoice } = await server.ssrLoadModule(
+		'/src/lib/event-pages/publish.server.ts'
+	);
+	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
+	for (const key of ['orchard', 'phase', 'wish', 'cipher']) {
+		const path = resolve(dist, key);
+		const files = await Promise.all(
+			(await readdir(path)).map(
+				async (name) => new File([await readFile(resolve(path, name))], name)
+			)
+		);
+		const folder = await readFolder(files, (file) => key + '/' + file.name);
+		const saved = await publishPage(
+			{
+				async post(method, { input }) {
+					if (method === 'com.atproto.repo.uploadBlob') {
+						const cid = toString(await create(CODEC_RAW, input));
+						blobs.set(cid, input);
+						return {
+							ok: true,
+							data: {
+								blob: {
+									ref: { $link: cid },
+									mimeType: 'application/octet-stream',
+									size: input.length
+								}
+							}
+						};
+					}
+					assert.equal(method, 'com.atproto.repo.createRecord');
+					const record = {
+						uri: `at://${host}/ing.dasl.masl/${key}`,
+						cid: await hash(input.record),
+						value: input.record
+					};
+					tiles.set(key, record);
+					return { ok: true, data: record };
+				}
+			},
+			host,
+			folder
+		);
+		const choice = invitationChoice(host, tiles.get(key));
+		assert.equal(choice.cid, saved.cid);
+		assert(choice.artwork);
+		choices.push({ ...choice, artwork: `/${key}.webp` });
+	}
+	const built = await build({
+		...config,
+		build: {
+			write: false,
+			minify: false,
+			rollupOptions: { input: '/entry.js', output: { entryFileNames: 'entry.js' } }
+		},
+		resolve: { dedupe: ['svelte', 'bits-ui'] },
+		plugins: [
+			svelte(),
+			tailwindcss(),
+			{
+				name: 'mock-services',
+				enforce: 'pre',
+				resolveId(id) {
+					if (['../contrail', './pages.remote', '@svelte-atproto/oauth/client'].includes(id))
+						return '\0services';
+					if (id === '/entry.js') return resolve('entry.js');
+				},
+				load(id) {
+					if (id === '\0services')
+						return `export const ownPages=async()=>({choices:${JSON.stringify(choices)},allowed:true});export const saveDesign=()=>{throw Error('Unexpected save')}; export {saveDesign as uploadPage,saveDesign as requestPermissions,saveDesign as notifyContrailOfUpdate};`;
+					if (id === resolve('entry.js'))
+						return `import {mount} from 'svelte';import './src/app.css';import Design from './src/lib/event-pages/InvitationDesign.svelte';mount(Design,{target:document.body,props:window.fixture});`;
+				}
+			}
+		]
+	});
+	const assets = new Map(built.output.map((item) => ['/' + item.fileName, item]));
+	const css = [...assets.keys()]
+		.filter((name) => name.endsWith('.css'))
+		.map((name) => `<link rel="stylesheet" href="${name}">`)
+		.join('');
+	const browser = await chromium.launch({
+		chromiumSandbox: true,
+		args: [
+			'--no-proxy-server',
+			`--ignore-certificate-errors-spki-list=${pin}`,
+			'--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.localhost, EXCLUDE 127.0.0.1'
+		]
+	});
+	cleanup.defer(() => browser.close());
+	let body = '';
+	server.middlewares.use((request, response) => {
+		response.setHeader('content-type', 'text/html');
+		response.end(body);
+	});
+	for (const privateEvent of [false, true]) {
+		const page = await browser.newPage({ viewport: { width: 1152, height: 1024 } });
+		const rkey = 'dinner',
+			collection = 'community.lexicon.calendar.event';
+		const space = `at:space/${host}/community.lexicon.calendar.collection/${rkey}`;
+		const uri = privateEvent
+			? `${space}/${host}/${collection}/${rkey}`
+			: `at://${host}/${collection}/${rkey}`;
+		const value = {
+			$type: collection,
+			name: 'Autumn Social',
+			startsAt: '2030-10-12T18:00:00Z',
+			description: 'Join us for dinner and live music.',
+			locations: [{ name: 'The Loft', locality: 'Berlin' }]
+		};
+		const fixture = {
+			did: host,
+			rkey,
+			cid: await hash(value),
+			privateEvent,
+			pin: null,
+			details: { uri, value, ...(privateEvent && { space }) }
+		};
+		let loads = 0;
+		const errors = [];
+		page.on('pageerror', (e) => {
+			errors.push(e.message);
+			console.error(e.message);
+		});
+		body = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${css}<body class="atmo zinc pink light"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`;
+		await page.route('**/*', async (route) => {
+			const url = new URL(route.request().url());
+			const headers = { 'access-control-allow-origin': '*' };
+			if (url.href === origin) return route.continue();
+			if (url.origin + '/' === origin) {
+				const asset = assets.get(url.pathname);
+				if (asset)
+					return route.fulfill({
+						contentType: asset.type === 'chunk' ? 'text/javascript' : 'text/css',
+						body: asset.code ?? asset.source
+					});
+				const name = url.pathname.slice(1, -5);
+				if (tiles.has(name))
+					return route.fulfill({
+						contentType: 'image/webp',
+						body: await readFile(resolve(dist, name, 'preview.webp'))
+					});
+			}
+			if (url.hostname.endsWith('.plus.localhost') && url.port === String(port))
+				return route.continue();
+			if (url.href === `https://plc.directory/${host}`)
+				return route.fulfill({
+					headers,
+					json: {
+						id: host,
+						service: [
+							{
+								id: '#atproto_pds',
+								type: 'AtprotoPersonalDataServer',
+								serviceEndpoint: 'https://pds.example.com'
+							}
+						]
+					}
+				});
+			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getRecord')) {
+				loads++;
+				return route.fulfill({ headers, json: tiles.get(url.searchParams.get('rkey')) });
+			}
+			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getBlob'))
+				return route.fulfill({
+					headers,
+					contentType: 'application/octet-stream',
+					body: Buffer.from(blobs.get(url.searchParams.get('cid')))
+				});
+			return route.abort();
+		});
+		await page.goto(origin);
+		await page.getByRole('button', { name: 'Orchard' }).click();
+		if (privateEvent) {
+			await page.getByRole('button', { name: 'Preview', exact: true }).click();
+			await page.getByText('This template can send', { exact: false }).waitFor();
+			assert.equal(loads, 0);
+			await page.getByRole('button', { name: 'Preview with private details' }).click();
+		}
+		const target = privateEvent ? 1 : 4;
+		const deadline = Date.now() + 30000;
+		let rendered = [];
+		while (Date.now() < deadline) {
+			rendered = [];
+			for (const f of page.frames())
+				if (
+					f.url().startsWith('https://') &&
+					new URL(f.url()).host !== domain &&
+					(await f
+						.getByText(value.name, { exact: false })
+						.first()
+						.isVisible()
+						.catch(() => false))
+				)
+					rendered.push(f);
+			if (rendered.length >= target) break;
+			await page.waitForTimeout(100);
+		}
+		await page.waitForTimeout(450);
+		console.log(
+			'Preview viewports:',
+			await Promise.all(
+				rendered.map((frame) =>
+					frame.evaluate(() => [innerWidth, innerHeight, document.documentElement.scrollHeight])
+				)
+			)
+		);
+		const label = privateEvent ? 'private' : 'public';
+		for (const [width, height] of [
+			[1152, 1024],
+			[390, 844]
+		]) {
+			await page.setViewportSize({ width, height });
+			await page.waitForTimeout(300);
+			if (proof) await page.screenshot({ path: resolve(proof, `${label}-${width}.png`) });
+		}
+		assert.equal(
+			rendered.length,
+			target,
+			`${label} live frames, ${loads} loads; ${await page.locator('body').innerText()}`
+		);
+		assert.equal(loads, target);
+		assert.deepEqual(errors, []);
+		assert.equal(await page.locator('[inert] iframe').count(), target);
+		await page.close();
+		console.log(`${label}: ${target} pinned live previews, no writes`);
+	}
+} finally {
+	await cleanup.disposeAsync();
+}

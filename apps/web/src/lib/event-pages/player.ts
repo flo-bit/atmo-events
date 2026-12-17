@@ -16,7 +16,7 @@ import {
 
 // Compatibility boundary for the upcoming Kit release. Older players ignore atproto props,
 // so they must never be mounted here, even on a host with the experiment enabled.
-export async function publicHost(did: string, privateEvent = false) {
+export async function publicHost(did: string, privateEvent = false, gallery = false) {
 	if (privateEvent ? !privateCreatorAllowed(did) : !creatorAllowed(did)) return null;
 	// Never take a loader from the event or visitor. Dev and the disposable fixture
 	// use loopback only; production always uses the trusted standard DASL service.
@@ -27,7 +27,11 @@ export async function publicHost(did: string, privateEvent = false) {
 		(typeof loadDomain !== 'string' || !/^load\.plus\.localhost:\d{1,5}$/.test(loadDomain))
 	)
 		return null;
-	const options = { loadDomain, network: 'standard' as const };
+	const options = {
+		loadDomain,
+		network: 'standard' as const,
+		...(gallery && !privateEvent && { maxRunning: 4 })
+	};
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
 	if (privateEvent && Reflect.get(tiles, 'TILE_TRUSTED_EVENT_VERSION') !== 1) return null;
