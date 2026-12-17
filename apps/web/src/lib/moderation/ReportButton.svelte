@@ -60,11 +60,11 @@
 	);
 	const needsPermission = $derived(user.isLoggedIn && !!reports && (!reports.granted || missing));
 	const directDescription = $derived.by(() => {
-		if (!user.isLoggedIn) return undefined;
+		if (!user.isLoggedIn || submitted || requesting || requestError) return undefined;
 		if (needsPermission) {
-			return `This app needs permission on your account provider to save private reports for ${recipient} in your account. Continuing requests access without sending a report.`;
+			return `Allow atmo.rsvp to send private reports to ${recipient}. You’ll review your report before sending it.`;
 		}
-		return `Your report is saved privately on your account provider for ${recipient} to review.`;
+		return `Your report is private. ${recipient} can see who sent it.`;
 	});
 
 	$effect(() => {
@@ -109,8 +109,7 @@
 			if (!active || !matches || reports?.version !== version || user.did !== viewer) return;
 			show();
 			if (!reports.granted) {
-				requestError =
-					'Your account provider did not grant full reporting permission. If access was limited, sign in again before requesting it or report by email.';
+				requestError = 'Reporting permission wasn’t granted. Try signing in again.';
 			}
 		});
 		return () => {
@@ -159,12 +158,10 @@
 			if (current !== requestGeneration) return;
 			const err = cause as { message?: string; code?: string } | null;
 			if (err?.message?.includes('permission_history_unavailable')) {
-				requestError =
-					'Your current sign-in cannot be updated for reporting. Sign in again to continue, or report by email.';
+				requestError = 'Sign in again to enable reporting.';
 				requestNeedsSignIn = true;
 			} else if (err?.code === 'invalid_scope' || err?.message?.includes('invalid_scope')) {
-				requestError =
-					'Your account provider did not accept private Spaces reporting permission. Report by email instead.';
+				requestError = 'Your provider didn’t accept the permission request.';
 			} else {
 				requestError = 'Could not request permission. Sign in again or report by email.';
 			}
@@ -189,8 +186,7 @@
 		if (!viewer) return { message: 'Sign in again to report.', needsSignIn: true };
 		if (!reports.granted || missing) return { message: 'Permission needed.' };
 		const unconfirmed = {
-			message:
-				'Submission is uncertain. Your account provider may have saved the report. Check before sending another report, or report by email.'
+			message: 'Something went wrong. Your report may already have been sent.'
 		};
 		if (uncertain) return unconfirmed;
 		uncertain = true;
@@ -215,8 +211,7 @@
 				};
 			case 'unsupported':
 				return {
-					message:
-						'Your account provider does not support private Spaces reporting yet. Report by email instead.'
+					message: 'Your provider doesn’t support private reports yet.'
 				};
 			case 'limited':
 				return {
@@ -283,17 +278,12 @@
 		{:else if !user.isLoggedIn}
 			<div class="space-y-4">
 				<p>
-					Sign in to report directly, or email
-					{@render email(REPORT_EMAIL)}. Please include a link to the event or account and your
-					reason for reporting.
+					Sign in to report, or email {@render email(REPORT_EMAIL)}.
 				</p>
 				<Button onclick={signIn}>Sign in</Button>
 			</div>
 		{:else if submitted}
-			<p role="status" class="mb-4">
-				Report submitted. Your account provider saved it for {recipient}. Delivery to the moderators
-				happens in the background and is not confirmed here.
-			</p>
+			<p role="status" class="mb-4">Report submitted. Thank you!</p>
 			<Button onclick={() => (open = false)}>Done</Button>
 		{:else if needsPermission}
 			{#if requestError}
@@ -306,7 +296,7 @@
 				</div>
 			{:else}
 				<p class="mb-4 text-sm">
-					If permission was limited, sign in again or {@render email('report by email')}.
+					{@render email('Report by email instead')}
 				</p>
 			{/if}
 			<div class="flex flex-wrap justify-end gap-2">

@@ -139,18 +139,15 @@ describe('Direct Space reporting mode', () => {
 		render(ReportButton, { subject: event });
 		await button('Report').click();
 		await expect
-			.element(
-				page.getByText(
-					'Your report is saved privately on your account provider for @mods.example to review.'
-				)
-			)
+			.element(page.getByText('Your report is private. @mods.example can see who sent it.'))
 			.toBeVisible();
 		await button('Send report').click();
 		await expect
 			.element(page.getByRole('status'))
-			.toHaveTextContent(
-				'Report submitted. Your account provider saved it for @mods.example. Delivery to the moderators happens in the background and is not confirmed here.'
-			);
+			.toHaveTextContent('Report submitted. Thank you!');
+		await expect
+			.element(page.getByText('Your report is private.', { exact: false }))
+			.not.toBeInTheDocument();
 		expect(mocks.local).not.toHaveBeenCalled();
 		expect(mocks.send).toHaveBeenCalledOnce();
 		expect(mocks.request).not.toHaveBeenCalled();
@@ -176,9 +173,7 @@ describe('Direct Space reporting mode', () => {
 		await button('Send report').click();
 		await expect
 			.element(page.getByRole('alert'))
-			.toHaveTextContent(
-				'Submission is uncertain. Your account provider may have saved the report. Check before sending another report, or report by email.'
-			);
+			.toHaveTextContent('Something went wrong. Your report may already have been sent.');
 		await button('Send report').click();
 		expect(mocks.send).toHaveBeenCalledOnce();
 		expect(mocks.local).not.toHaveBeenCalled();
@@ -193,16 +188,14 @@ describe('Direct Space reporting mode', () => {
 		await expect
 			.element(
 				page.getByText(
-					'This app needs permission on your account provider to save private reports for @mods.example in your account. Continuing requests access without sending a report.'
+					'Allow atmo.rsvp to send private reports to @mods.example. You’ll review your report before sending it.'
 				)
 			)
 			.toBeVisible();
 		await button('Continue').click();
 		await expect
 			.element(page.getByRole('alert'))
-			.toHaveTextContent(
-				'Your current sign-in cannot be updated for reporting. Sign in again to continue, or report by email.'
-			);
+			.toHaveTextContent('Sign in again to enable reporting.');
 		expect(mocks.request).toHaveBeenCalledExactlyOnceWith(directReporting.scope, {
 			returnTo: expect.stringMatching(/#report-[\da-f-]+$/)
 		});
@@ -217,9 +210,7 @@ describe('Direct Space reporting mode', () => {
 		render(ReportButton, { subject: event });
 		await expect
 			.element(page.getByRole('alert'))
-			.toHaveTextContent(
-				'Your account provider did not grant full reporting permission. If access was limited, sign in again before requesting it or report by email.'
-			);
+			.toHaveTextContent('Reporting permission wasn’t granted. Try signing in again.');
 		expect(mocks.send).not.toHaveBeenCalled();
 	});
 });
