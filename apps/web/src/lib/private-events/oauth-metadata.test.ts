@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
-import { scopes } from '#lib/atproto/settings.js';
-import { HOST_SCOPES, LEGACY_BETA_SCOPE } from './scopes';
+import { getLoginScopes, scopes } from '#lib/atproto/settings.js';
+import { GUEST_RESPONSE_SCOPE, HOST_SCOPES, LEGACY_BETA_SCOPE } from './scopes';
 
 const mocks = vi.hoisted(() => ({
 	create: vi.fn<(config: AtprotoAuthConfig) => unknown>(() => ({ api: {}, handlers: {} }))
@@ -28,6 +28,17 @@ beforeEach(() => {
 describe('the sign-in permissions the app declares', () => {
 	it('always include private events, and the old beta permission for those who asked for it', async () => {
 		expect(await declared()).toEqual([...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE]);
+	});
+	it('only declares the guest response grant when enabled and never adds it to login presets', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		try {
+			expect(await declared()).toContain(GUEST_RESPONSE_SCOPE);
+			expect(getLoginScopes([...HOST_SCOPES, GUEST_RESPONSE_SCOPE])).not.toContain(
+				GUEST_RESPONSE_SCOPE
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
 	});
 	it('keep the old beta permission exactly as it was asked for', () => {
 		expect(LEGACY_BETA_SCOPE).toBe(

@@ -25,6 +25,8 @@ import {
 	withoutSelfLoading
 } from './events';
 import {
+	acceptingReplies,
+	invitedReply,
 	admitGuest,
 	InviteHostError,
 	isOnGuestList,
@@ -46,7 +48,9 @@ import {
 	type VerifiedInvite
 } from './invite-store';
 import { invitesDb } from './invites-db';
-import { PENDING_COOKIE, PENDING_COOKIE_FLAGS } from './pending-cookie';
+import { PENDING_COOKIE, PENDING_COOKIE_FLAGS, RECEIPT_COOKIE } from './pending-cookie';
+import { guestResponsesEnabled, type GuestAction, type GuestOffer } from '../guest-responses';
+import { enabledFor, receiptHash, slot } from './guest-store';
 import { verifiedHandle } from './people';
 
 /** What a request brings: its own session, its cookies and where it comes from. */
@@ -179,6 +183,7 @@ export interface InvitedEvent {
 	hostProfile: { did: string; handle?: string; displayName?: string; avatar?: string };
 	/** Whether the signed-in person's sign-in covers private events; null when signed out. */
 	granted: boolean | null;
+	guestOffer?: GuestOffer;
 }
 
 export type InviteView =
@@ -367,8 +372,59 @@ export async function openInvite(
 			...(host?.value?.displayName ? { displayName: host.value.displayName } : {}),
 			...(avatar ? { avatar } : {})
 		},
-		granted: caller ? holdsGuestGrant(caller.scope) : null
+		granted: caller ? holdsGuestGrant(caller.scope) : null,
+		...(guestResponsesEnabled() && acceptingReplies(event)
+			? await offerReply(request, invite, record.cid).catch(() => ({}))
+			: {})
 	};
+}
+
+function receipt(request: InviteRequest) {
+	const value = request.cookies.get(RECEIPT_COOKIE);
+	return value && /^[a-f0-9-]{72}$/.test(value) ? value : null;
+}
+
+// Establish the cookie before any save, not in its possibly lost response. Opening an offer
+// never sends the host a browser-specific lookup. Only an explicit action does that.
+async function offerReply(request: InviteRequest, invite: VerifiedInvite, cid: string) {
+	const db = await invitesDb();
+	if (!(await enabledFor(db, invite, cid))) return {};
+	const secret = receipt(request);
+	if (!secret)
+		request.cookies.set(RECEIPT_COOKIE, crypto.randomUUID() + crypto.randomUUID(), {
+			...PENDING_COOKIE_FLAGS,
+			maxAge: 365 * 86400
+		});
+	const hasReceipt = !!secret && !!(await slot(db, invite, await receiptHash(secret, invite)));
+	return { guestOffer: { cid, hasReceipt } };
+}
+
+export async function guestResponse(
+	request: InviteRequest,
+	input: { id: string; secret: string | null; cid: string; reply: GuestAction }
+) {
+	if (!guestResponsesEnabled()) return { state: 'invalid' } as const;
+	const proof = await check(request, input);
+	if ('state' in proof) return proof;
+	const secret = receipt(request);
+	if (!secret) return { state: 'invalid' } as const;
+	try {
+		const { invite } = proof;
+		const reply = await invitedReply(
+			invite,
+			await invitesDb(),
+			await receiptHash(secret, invite),
+			input.cid,
+			input.reply,
+			async () => {
+				const again = await prove(request, input.id, input.secret);
+				return again?.hostDid === invite.hostDid && again.eventKey === invite.eventKey;
+			}
+		);
+		return { state: 'ok', reply } as const;
+	} catch (e) {
+		return { state: e instanceof InviteHostError ? e.reason : 'unavailable' } as const;
+	}
 }
 
 /** An answer through a link, in two steps that can each be tried again: the host's session puts

@@ -1,0 +1,251 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
+import {
+	GUEST_RESPONSE_COLLECTION as collection,
+	GUEST_RESPONSE_SCOPE,
+	HOST_SCOPE,
+	holdsResponseGrant
+} from '../scopes';
+import { createInvite, revokeInvites } from './invite-store';
+import { inviteTestDb } from './invite-test-db';
+import { GUEST_SCHEMA, MAX_RESPONSES, reserve, setEnabled, withSlot } from './guest-store';
+import { RECEIPT_COOKIE, PENDING_COOKIE } from './pending-cookie';
+import { manageReplies } from './guest-management';
+import { guestResponse, openInvite } from './invites';
+
+const mocks = vi.hoisted(() => ({ restoreSession: vi.fn(), readPrivateEventForEdit: vi.fn() }));
+vi.mock('$app/env', () => ({ dev: false }));
+vi.mock('#lib/atproto/server/oauth.js', () => ({ getAuth: () => ({ api: mocks }) }));
+vi.mock('./events', async (original) => ({
+	...(await original<typeof import('./events')>()),
+	readPrivateEventForEdit: mocks.readPrivateEventForEdit,
+	namePeople: async () => new Map()
+}));
+const hostDid = 'did:plc:hosthosthosthosthosthost';
+const eventKey = '3lzzzzzzzzzzz';
+const event = { hostDid, eventKey };
+const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+const uri = eventUri(singleEvent(hostDid, eventKey));
+const space = privateEventSpace(hostDid, eventKey);
+const scope = `atproto ${HOST_SCOPE} ${GUEST_RESPONSE_SCOPE}`;
+const reply = { action: 'save', name: 'Alex', status: 'notgoing' } as const;
+const value = {
+	$type: EVENT_COLLECTION,
+	name: 'Dinner',
+	createdAt: '2026-01-01T00:00:00Z',
+	startsAt: '2100-01-01T00:00:00Z'
+};
+let data: ReturnType<typeof inviteTestDb>;
+let link: { id: string; secret: string };
+let records: Map<string, unknown>;
+let granted: string;
+let policy: Record<string, unknown>;
+let eventCid: string;
+let beforeWrite: () => Promise<void>;
+let loseReply: boolean;
+const limit = vi.fn();
+const handle = vi.fn(async (path: string, init: RequestInit) => {
+	const url = new URL(path, 'https://pds.example');
+	const params = init.body ? JSON.parse(String(init.body)) : Object.fromEntries(url.searchParams);
+	expect(params.space).toBe(space);
+	if (url.pathname.endsWith('.listMembers')) return Response.json({ members: [] });
+	if (url.pathname.endsWith('.getSpace')) return Response.json({ space, policy });
+	expect(params.repo).toBe(hostDid);
+	if (params.collection === EVENT_COLLECTION) {
+		expect(params.rkey).toBe(eventKey);
+		return Response.json({ uri, cid: eventCid, value });
+	}
+	expect(params.collection).toBe(collection);
+	const key = params.rkey;
+	if (url.pathname.endsWith('.listRecords'))
+		return Response.json({
+			records: Array.from(records, ([rkey, value]) => ({ rkey, value, collection }))
+		});
+	if (url.pathname.endsWith('.getRecord')) {
+		await beforeWrite();
+		return records.has(key)
+			? Response.json({
+					uri: `${space}/${hostDid}/${collection}/${key}`,
+					cid,
+					value: records.get(key)
+				})
+			: Response.json({ error: 'RecordNotFound' }, { status: 400 });
+	}
+	if (url.pathname.endsWith('.putRecord')) {
+		records.set(key, params.record);
+		if (loseReply) throw new Error('lost');
+	} else if (url.pathname.endsWith('.deleteRecord')) records.delete(key);
+	else throw new Error('Unexpected request');
+	return Response.json({});
+});
+const host = { did: hostDid, scope, handle };
+function browser() {
+	const jar = new Map<string, string>();
+	return {
+		jar,
+		locals: { session: null },
+		cookies: {
+			get: (key: string) => jar.get(key),
+			set: vi.fn((key: string, v: string) => {
+				jar.set(key, v);
+			}),
+			delete: (key: string) => {
+				jar.delete(key);
+			}
+		},
+		getClientAddress: () => '192.0.2.1'
+	};
+}
+const save = (request: ReturnType<typeof browser>) =>
+	guestResponse(request, { ...link, cid, reply });
+beforeEach(async () => {
+	vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+	vi.spyOn(console, 'error').mockImplementation(() => {});
+	data = inviteTestDb();
+	for (const stmt of GUEST_SCHEMA) data.sqlite.exec(stmt);
+	link = await createInvite(data.db, event);
+	limit.mockResolvedValue({ success: true });
+	Object.assign(env, {
+		INVITES_DB: data.db,
+		COOKIE_SECRET: 'k'.repeat(64),
+		INVITE_PERSON_RATE_LIMITER: { limit },
+		INVITE_LINK_RATE_LIMITER: { limit }
+	});
+	records = new Map();
+	granted = scope;
+	eventCid = cid;
+	loseReply = false;
+	policy = { $type: 'com.atproto.memberspace.policy' };
+	beforeWrite = async () => {};
+	mocks.restoreSession.mockResolvedValue({
+		session: { did: hostDid, handle, getTokenInfo: async () => ({ scope: granted }) }
+	});
+	mocks.readPrivateEventForEdit.mockResolvedValue({ ...value, cid });
+	await manageReplies(host, { action: 'enable', rkey: eventKey });
+});
+afterEach(() => {
+	data.sqlite.close();
+	vi.unstubAllEnvs();
+	vi.restoreAllMocks();
+	vi.clearAllMocks();
+});
+
+it('requires a separate host grant and accepts the normalized issued scope', () => {
+	expect(holdsResponseGrant(HOST_SCOPE, hostDid)).toBe(false);
+	expect(holdsResponseGrant(GUEST_RESPONSE_SCOPE.replace('self', '*'), hostDid)).toBe(false);
+	expect(holdsResponseGrant(GUEST_RESPONSE_SCOPE.replace('&action=delete', ''), hostDid)).toBe(
+		false
+	);
+	expect(
+		holdsResponseGrant(GUEST_RESPONSE_SCOPE.split('&action')[0].replace('self', hostDid), hostDid)
+	).toBe(true);
+});
+
+it('keeps duplicate names separate, retries lost writes, and never returns another guest or a secret', async () => {
+	const a = browser(),
+		b = browser();
+	expect(await openInvite(a, link)).toMatchObject({ guestOffer: { cid, hasReceipt: false } });
+	expect(a.cookies.set).toHaveBeenCalledWith(
+		RECEIPT_COOKIE,
+		expect.any(String),
+		expect.objectContaining({ httpOnly: true, secure: true })
+	);
+	loseReply = true;
+	expect(await save(a)).toEqual({ state: 'unavailable' });
+	loseReply = false;
+	expect(await save(a)).toEqual({ state: 'ok', reply: { name: 'Alex', status: 'notgoing' } });
+	const [key] = records.keys();
+	expect(records.get(key)).toEqual({
+		$type: collection,
+		subject: { uri, cid },
+		name: 'Alex',
+		status: 'notgoing',
+		createdAt: expect.any(String)
+	});
+	const preview = await openInvite(b, link);
+	expect(JSON.stringify(preview)).not.toContain('Alex');
+	expect(await guestResponse(b, { ...link, cid, reply: { action: 'read' } })).toEqual({
+		state: 'ok',
+		reply: null
+	});
+	await guestResponse(b, { ...link, cid, reply: { action: 'cancel' } });
+	expect(records.size).toBe(1);
+	await save(b);
+	expect(records.size).toBe(2);
+	expect(
+		await guestResponse(a, {
+			...link,
+			secret: null,
+			cid,
+			reply: { ...reply, status: 'interested' }
+		})
+	).toMatchObject({ state: 'ok' });
+	expect(records.get(key)).toMatchObject({ status: 'interested' });
+	expect((await manageReplies(host, { action: 'list', rkey: eventKey })).replies).toHaveLength(2);
+	await guestResponse(b, { ...link, cid, reply: { action: 'cancel' } });
+	expect([...records.keys()]).toEqual([key]);
+	await manageReplies(host, { action: 'disable', rkey: eventKey });
+	expect(await save(a)).toEqual({ state: 'gone' });
+	await manageReplies(host, { action: 'remove', rkey: eventKey, key });
+	expect(records.size).toBe(0);
+	for (const secret of [link.secret, a.jar.get(RECEIPT_COOKIE)!, b.jar.get(RECEIPT_COOKIE)!]) {
+		expect(JSON.stringify(handle.mock.calls)).not.toContain(secret);
+		expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(secret);
+	}
+	expect(
+		handle.mock.calls.every(
+			([path]) =>
+				path.startsWith('/xrpc/com.atproto.space.') ||
+				path.startsWith('/xrpc/com.atproto.memberspace.listMembers?')
+		)
+	).toBe(true);
+});
+
+it('fails closed on flag, rate limits, absent receipt, wrong link, stale proof, policy, event or grant', async () => {
+	const a = browser();
+	expect(await save(a)).toEqual({ state: 'invalid' });
+	await openInvite(a, link);
+	vi.stubEnv('VITE_GUEST_RESPONSES', '0');
+	expect(await save(a)).toEqual({ state: 'invalid' });
+	vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+	limit.mockResolvedValueOnce({ success: false });
+	expect(await save(a)).toEqual({ state: 'busy' });
+	expect(await guestResponse(a, { ...link, cid, secret: 'x'.repeat(43), reply })).toEqual({
+		state: 'invalid'
+	});
+	a.jar.delete(PENDING_COOKIE);
+	expect(await guestResponse(a, { ...link, cid, secret: null, reply })).toEqual({
+		state: 'invalid'
+	});
+	granted = HOST_SCOPE;
+	expect(await save(a)).toEqual({ state: 'host-away' });
+	granted = scope;
+	policy.publicRead = true;
+	expect(await save(a)).toEqual({ state: 'gone' });
+	policy.publicRead = false;
+	eventCid = 'changed';
+	expect(await save(a)).toEqual({ state: 'gone' });
+	eventCid = cid;
+	beforeWrite = () => setEnabled(data.db, event, null);
+	expect(await save(a)).toEqual({ state: 'gone' });
+	await setEnabled(data.db, event, cid);
+	beforeWrite = async () => {
+		await revokeInvites(data.db, event);
+	};
+	expect(await save(a)).toEqual({ state: 'gone' });
+	expect(await save(a)).toEqual({ state: 'invalid' });
+	expect(records.size).toBe(0);
+});
+
+it('reserves atomically per event, excludes overlapping removals, and frees cancelled slots', async () => {
+	const db = data.db;
+	const first = await reserve(db, event, '0', cid);
+	for (let i = 1; i < MAX_RESPONSES; i++) await reserve(db, event, String(i), cid);
+	expect(await reserve(db, event, 'extra', cid)).toBeUndefined();
+	expect(await reserve(db, event, '0', cid)).toBe(first);
+	await withSlot(db, event, first!, true, async () => {
+		await expect(withSlot(db, event, first!, true, vi.fn())).rejects.toThrow();
+	});
+	expect(await reserve(db, event, 'extra', cid)).toBeTruthy();
+});

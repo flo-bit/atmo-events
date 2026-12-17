@@ -4,7 +4,11 @@ import type { RequestEvent } from '@sveltejs/kit';
 import type { Handle } from '@sveltejs/kit/hooks';
 import { getAuth } from '#lib/atproto/server/oauth.js';
 import { LOGOUT_PATH } from '#lib/atproto/settings.js';
-import { clearedPendingCookie } from '#lib/private-events/server/pending-cookie.js';
+import {
+	clearedPendingCookie,
+	RECEIPT_COOKIE,
+	PENDING_COOKIE_FLAGS
+} from '#lib/private-events/server/pending-cookie.js';
 import { signedInDid } from '#lib/atproto/server/session-cookie.js';
 import { forgetPersonTokens } from '#lib/groups/server/groups.js';
 
@@ -57,6 +61,11 @@ async function signOut(event: RequestEvent): Promise<Response> {
 		headers.append('set-cookie', event.cookies.serialize(name, '', { path: '/', maxAge: 0 }));
 	}
 	headers.append('set-cookie', clearedPendingCookie(event.cookies));
+	if (event.cookies.get(RECEIPT_COOKIE))
+		headers.append(
+			'set-cookie',
+			event.cookies.serialize(RECEIPT_COOKIE, '', { ...PENDING_COOKIE_FLAGS, maxAge: 0 })
+		);
 	return Response.json({ ok: true }, { headers });
 }
 

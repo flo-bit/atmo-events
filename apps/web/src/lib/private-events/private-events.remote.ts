@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { RSVP_STATUSES, singleEvent } from './ids';
 import { asCaller } from './server/command';
 import { revokeInviteLinks } from './server/invites';
+import { forgetReplies } from './server/guest-management';
 import {
 	addGuest as addGuestToEvent,
 	cancelPrivateEvent as cancelEvent,
@@ -26,6 +27,7 @@ export const cancelPrivateEvent = command(v.object({ rkey: rkeySchema }), ({ rke
 	asCaller(async (caller) => {
 		await cancelEvent(caller, rkey);
 		await revokeInviteLinks(caller, { rkey }).catch(() => {});
+		await forgetReplies(caller, rkey).catch(() => {});
 	})
 );
 
