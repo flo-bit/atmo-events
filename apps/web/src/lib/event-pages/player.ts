@@ -1,3 +1,4 @@
+import { isHandle } from '@atcute/lexicons/syntax';
 import { creatorAllowed } from './creators';
 import { publicRsvpScope } from './folder';
 import { RSVP_COLLECTION } from '../private-events/ids';
@@ -28,7 +29,11 @@ export async function publicHost(did: string) {
 	const options = { loadDomain, network: 'standard' as const };
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
-	return { host: tiles.createTileHost(options), Player: tiles.TilePlayer };
+	return {
+		host: tiles.createTileHost(options),
+		Player: tiles.TilePlayer,
+		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1
+	};
 }
 
 export type EventContext = {
@@ -38,6 +43,8 @@ export type EventContext = {
 	rsvp: AnswerState;
 	rsvpRkey: string;
 	account?: string;
+	profile?: { did: string; handle: string } | null;
+	structuredConfirmation?: boolean;
 	space?: string;
 	prompt?: (signal: AbortSignal) => Promise<'declined' | 'deferred'>;
 };
@@ -79,6 +86,10 @@ export function bridge(
 				})
 		};
 	}
+	// Only the signed-in profile can label the account. Never include it in tile params.
+	const handle = context.profile?.did === account ? context.profile.handle : undefined;
+	const accountHandle =
+		handle && handle !== 'handle.invalid' && isHandle(handle) ? handle : undefined;
 	const validate = (request: TileWrite) => answerFor(target, request, !!rsvp);
 	return {
 		network,
@@ -92,11 +103,23 @@ export function bridge(
 			describe(request: TileWrite) {
 				const answer = validate(request);
 				if (answer === undefined) return null;
-				const action =
+				const subject = typeof value.name === 'string' ? value.name : 'This event';
+				const title =
 					answer === null
-						? 'Cancel your RSVP'
-						: `RSVP ${answer === 'going' ? 'Going' : 'Interested'}`;
-				return `${action} for ${value.name} (${space ? 'private' : 'public'})?`;
+						? 'Cancel your RSVP?'
+						: answer === 'going'
+							? 'Are you going?'
+							: 'Interested in this event?';
+				if (!context.structuredConfirmation) return `${title}\n${subject}`;
+				return {
+					title,
+					subject,
+					message: '',
+					confirmLabel:
+						answer === null ? 'Cancel RSVP' : answer === 'going' ? 'I’m going' : 'Interested',
+					cancelLabel: answer === null ? 'Keep RSVP' : 'Not now',
+					...(accountHandle && { accountHandle })
+				};
 			},
 			async commit(request: TileWrite, signal: AbortSignal) {
 				signal.throwIfAborted();

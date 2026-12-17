@@ -14,6 +14,7 @@ import { bridge, publicHost } from './player';
 
 vi.mock('@atmo-dev/kit/tiles', () => ({
 	TILE_ATPROTO_VERSION: 1,
+	TILE_WRITE_CONFIRMATION_VERSION: undefined,
 	TilePlayer: {},
 	createTileHost: (options: unknown) => options
 }));
@@ -47,6 +48,7 @@ describe('public runtime', () => {
 			loadDomain: 'load.atmotiles.party',
 			network: 'standard'
 		});
+		expect((await publicHost(did))?.structuredConfirmation).toBe(false);
 		expect(await publicHost(account)).toBeNull();
 		vi.stubEnv('DEV', true);
 		expect((await publicHost(did))?.host).toEqual({
@@ -95,6 +97,59 @@ describe('calendar event extension', () => {
 });
 
 describe('per-event write policy', () => {
+	const signedIn = {
+		event,
+		value,
+		account,
+		profile: { did: account, handle: 'guest.test' },
+		rsvp: null,
+		rsvpRkey: target.rkey,
+		structuredConfirmation: true
+	};
+	const interested = { ...put, record: { ...record, status: `${RSVP_COLLECTION}#interested` } };
+	it.each([
+		[put, 'Are you going?', 'I’m going', 'Not now'],
+		[interested, 'Interested in this event?', 'Interested', 'Not now'],
+		[del, 'Cancel your RSVP?', 'Cancel RSVP', 'Keep RSVP']
+	] as const)(
+		'describes the host-validated action: %s',
+		(request, title, confirmLabel, cancelLabel) => {
+			for (const status of [null, 'going', 'interested'] as const) {
+				const rsvp = status && { status, rkey: target.rkey };
+				const policy = bridge({ ...signedIn, rsvp }, vi.fn());
+				expect(JSON.stringify(policy.params)).not.toContain('guest.test');
+				expect(policy.write!.describe(request)).toEqual(
+					request === del && !rsvp
+						? null
+						: {
+								title,
+								subject: 'Dinner',
+								message: '',
+								confirmLabel,
+								cancelLabel,
+								accountHandle: 'guest.test'
+							}
+				);
+			}
+		}
+	);
+	it('omits missing, unrelated and placeholder handles and rejects tile-supplied identity', () => {
+		for (const profile of [
+			null,
+			{ did, handle: 'host.test' },
+			...[account, 'handle.invalid', '@guest.test'].map((handle) => ({ did: account, handle }))
+		]) {
+			const { write } = bridge({ ...signedIn, profile }, vi.fn());
+			expect(write!.describe(put)).not.toHaveProperty('accountHandle');
+			expect(
+				write!.describe({ ...put, record: { ...record, accountHandle: 'fake.test' } })
+			).toBeNull();
+		}
+	});
+	it('uses only plain text without Kit structured confirmation support', () => {
+		const { write } = bridge({ ...signedIn, structuredConfirmation: false }, vi.fn());
+		expect(write!.describe(put)).toBe('Are you going?\nDinner');
+	});
 	it('admits only a calendar answer to this exact record, cid, scope and key', () => {
 		expect(answerFor(target, put, false)).toBe('going');
 		expect(answerFor(target, del, true)).toBeNull();
@@ -184,7 +239,7 @@ describe('per-event write policy', () => {
 			).toEqual({ network: 'none', access: 'context', params: {} });
 		}
 		const request = { ...put, space, rkey: 'dinner', record: { ...record, subject } };
-		expect(host.write!.describe(request)).toContain('Going');
+		expect(host.write!.describe(request)).toBe('Are you going?\nDinner');
 		expect(host.write!.describe({ ...request, space: undefined })).toBeNull();
 		const controller = new AbortController();
 		await expect(
