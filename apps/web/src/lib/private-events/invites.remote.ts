@@ -29,8 +29,9 @@ export const revokeInviteLink = command(v.object({ rkey: rkeySchema, id: idSchem
 
 /** For anyone holding a link, signed in or not: the event it leads to. `secret` is the address's
  *  fragment, or null on the way back from a sign-in. */
-export const openInvite = command(v.object({ id: idSchema, secret: secretSchema }), (input) =>
-	open(getRequestEvent(), input)
+export const openInvite = command(
+	v.object({ id: idSchema, secret: secretSchema, presentation: v.optional(v.boolean()) }),
+	(input) => open(getRequestEvent(), input)
 );
 
 /** The signed-in person's answer through a link, which also puts them on the event's list. The

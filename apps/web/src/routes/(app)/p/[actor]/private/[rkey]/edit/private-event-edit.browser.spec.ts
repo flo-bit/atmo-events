@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { eventUri, singleEvent } from '#lib/private-events/ids.js';
@@ -26,6 +26,10 @@ const { HOST, mocks } = vi.hoisted(() => {
 	};
 });
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
+vi.mock('#lib/event-pages/pages.remote', () => ({
+	ownPages: vi.fn(async () => ({ choices: [], allowed: true })),
+	uploadPage: vi.fn()
+}));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	savePrivateEvent: vi.fn(),
 	cancelPrivateEvent: vi.fn()
@@ -70,7 +74,22 @@ function editView(more: Record<string, unknown> = {}) {
 	};
 }
 
+afterEach(() => vi.unstubAllEnvs());
 describe('editing a private event', () => {
+	it('shows the existing pin and warns before choosing a public template', async () => {
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		render(EditPage, {
+			data: editView({
+				atmoPage: { uri: `at://${HOST}/ing.dasl.masl/page`, cid: CID.replace('bafkre', 'bafyre') }
+			})
+		} as never);
+		await page.getByRole('button', { name: 'Replace', exact: true }).click();
+		await expect
+			.element(page.getByText('Uploaded files are public.', { exact: false }))
+			.toBeVisible();
+	});
 	it('asks nothing of a GIF host until the host loads the GIF', async () => {
 		render(EditPage, { data: editView() } as never);
 		await expect.element(page.getByText('Bring snacks', { exact: false })).toBeVisible();

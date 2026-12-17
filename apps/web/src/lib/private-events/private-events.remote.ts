@@ -3,8 +3,10 @@ import * as v from 'valibot';
 import { RSVP_STATUSES, singleEvent } from './ids';
 import { asCaller } from './server/command';
 import { revokeInviteLinks } from './server/invites';
+import { forgetReplies } from './server/guest-management';
 import {
 	addGuest as addGuestToEvent,
+	answerPrivatePage,
 	cancelPrivateEvent as cancelEvent,
 	deletePrivateRsvp,
 	putPrivateRsvp,
@@ -15,9 +17,30 @@ import {
 const didSchema = v.pipe(v.string(), v.regex(/^did:[a-z]+:[a-zA-Z0-9._:%-]{1,2048}$/));
 const rkeySchema = v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,512}$/));
 
+const ref = v.strictObject({ uri: v.string(), cid: v.string() });
+export const answerInvitationPage = command(
+	v.strictObject({
+		host: didSchema,
+		account: didSchema,
+		rkey: rkeySchema,
+		space: v.string(),
+		uri: v.string(),
+		cid: v.string(),
+		page: ref,
+		existing: v.boolean(),
+		status: v.nullable(v.picklist(['going', 'interested']))
+	}),
+	({ host, ...change }) =>
+		asCaller(async (caller) => (await answerPrivatePage(caller, host, change)) ?? null)
+);
+
 /** Always into the caller's own space. */
 export const savePrivateEvent = command(
-	v.object({ rkey: rkeySchema, record: v.record(v.string(), v.unknown()) }),
+	v.object({
+		rkey: rkeySchema,
+		record: v.record(v.string(), v.unknown()),
+		pageChange: v.optional(v.strictObject({ from: v.nullable(v.string()), to: v.nullable(ref) }))
+	}),
 	(input) => asCaller((caller) => saveEvent(caller, input))
 );
 
@@ -26,6 +49,7 @@ export const cancelPrivateEvent = command(v.object({ rkey: rkeySchema }), ({ rke
 	asCaller(async (caller) => {
 		await cancelEvent(caller, rkey);
 		await revokeInviteLinks(caller, { rkey }).catch(() => {});
+		await forgetReplies(caller, rkey).catch(() => {});
 	})
 );
 

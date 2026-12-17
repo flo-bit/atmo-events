@@ -7,7 +7,11 @@
 	import { ownPages, uploadPage } from './pages.remote';
 	import PublicPage from './PublicPage.svelte';
 
-	let { did, selection = $bindable() }: { did: string; selection: PageRef | null } = $props();
+	let {
+		did,
+		privateEvent = false,
+		selection = $bindable()
+	}: { did: string; privateEvent?: boolean; selection: PageRef | null } = $props();
 	let open = $state(false);
 	let preview = $state(false);
 	let unavailable = $state(false);
@@ -93,6 +97,10 @@
 	{/if}
 </div>
 <Modal bind:open title="Custom page">
+	{#if privateEvent}<p class="mb-3 text-sm">
+			Uploaded files are public. Use only code you trust: it can see and share private event details
+			and each viewer’s own RSVP.
+		</p>{/if}
 	{#if busy}<p role="status">Working…</p>
 	{:else if folder}
 		<p>

@@ -64,6 +64,7 @@ export default defineConfig({
 	},
 	test: {
 		include: ['src/**/*.browser.spec.ts'],
+		env: { VITE_PRIVATE_INVITATION_HOST: 'did:plc:hosthosthosthosthosthost' },
 		browser: {
 			enabled: true,
 			provider: playwright(),

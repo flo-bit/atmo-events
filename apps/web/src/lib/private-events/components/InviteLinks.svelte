@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Button, Input } from '@atmo-dev/kit';
+	import { Button, Checkbox, Input } from '@atmo-dev/kit';
 	import { invalidateAll } from '$app/navigation';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { inviteLinkDate, inviteLinkDateInFull } from '../invite-link-date';
@@ -7,11 +7,16 @@
 	import type { InviteLinkInfo } from '../server/invite-store';
 
 	// The host's invite links to one event: make and copy one, see which exist, revoke one.
-	let { rkey, links }: { rkey: string; links: InviteLinkInfo[] | null } = $props();
+	let {
+		rkey,
+		links,
+		custom = false
+	}: { custom?: boolean; rkey: string; links: InviteLinkInfo[] | null } = $props();
 
 	let busy = $state(false);
 	/** The link just made. Its secret is kept nowhere else, so it can be shown only now. */
 	let made: string | null = $state(null);
+	let useCustom = $state(true);
 	let copied = $state(false);
 	let notice: string | null = $state(null);
 	let signInAgain = $state(false);
@@ -27,6 +32,10 @@
 	function refusal(e: unknown): string {
 		const message = (e as { body?: { message?: unknown } } | null)?.body?.message;
 		return typeof message === 'string' ? message : 'That did not work. Try again.';
+	}
+
+	function linkUrl(url: string) {
+		return custom && useCustom ? url.replace('#', '/page#') : url;
 	}
 
 	async function copy() {
@@ -47,7 +56,7 @@
 			}
 			// Before the page is read again: a browser lets a click copy only for a short while. It
 			// may refuse the clipboard anyway; the link is shown either way.
-			await navigator.clipboard.writeText(made).then(
+			await navigator.clipboard.writeText(linkUrl(made)).then(
 				() => (copied = true),
 				() => {}
 			);
@@ -78,6 +87,12 @@
 </script>
 
 <div data-testid="invite-links">
+	{#if custom}
+		<label class="mt-3 flex items-center gap-2 text-sm">
+			<Checkbox bind:checked={useCustom} disabled={busy} onchange={() => (copied = false)} />
+			Use custom invitation
+		</label>
+	{/if}
 	<Button class="mt-2 w-full" size="sm" variant="secondary" disabled={busy} onclick={copy}>
 		<!-- A link's secret is kept nowhere, so one made earlier can't be copied again: with links
 		     already there and none made on this visit, the button makes another, and says so. -->
@@ -92,7 +107,7 @@
 			class="mt-2"
 			readonly
 			aria-label="Invite link"
-			value={made}
+			value={linkUrl(made)}
 			onfocus={(event) => (event.currentTarget as HTMLInputElement).select()}
 		/>
 	{/if}

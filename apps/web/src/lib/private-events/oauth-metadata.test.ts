@@ -1,7 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
-import { scopes } from '#lib/atproto/settings.js';
-import { HOST_SCOPES, LEGACY_BETA_SCOPE } from './scopes';
+import { GUEST_RESPONSE_SCOPE, GUEST_SCOPE, HOST_SCOPE, LEGACY_BETA_SCOPE } from './scopes';
 
 const mocks = vi.hoisted(() => ({
 	create: vi.fn<(config: AtprotoAuthConfig) => unknown>(() => ({ api: {}, handlers: {} }))
@@ -25,10 +24,32 @@ beforeEach(() => {
 	vi.clearAllMocks();
 });
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe('the sign-in permissions the app declares', () => {
-	it('always include private events, and the old beta permission for those who asked for it', async () => {
-		expect(await declared()).toEqual([...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE]);
-	});
+	it.each([undefined, '0', '1', 'metadata'])(
+		'bundles replies only for enabled hosts (%s)',
+		async (mode) => {
+			vi.stubEnv('VITE_GUEST_RESPONSES', mode);
+			const { getLoginScopes, scopes, requiredScopes, loginPermissions } =
+				await import('#lib/atproto/settings.js');
+			const { HOST_SCOPES, GUEST_SCOPES } = await import('./scopes');
+			const base = [HOST_SCOPE, GUEST_SCOPE];
+			const host = mode === '1' ? [...base, GUEST_RESPONSE_SCOPE] : base;
+			const metadata = mode === 'metadata' ? [...base, GUEST_RESPONSE_SCOPE] : host;
+			expect(await declared()).toEqual([...scopes, ...metadata, LEGACY_BETA_SCOPE]);
+			expect(HOST_SCOPES).toEqual(host);
+			expect(loginPermissions.find((p) => p.id === 'private-events')?.scopes).toEqual(host);
+			expect(getLoginScopes(base)).toEqual([...requiredScopes, ...host]);
+			expect(getLoginScopes([...base, GUEST_RESPONSE_SCOPE])).toEqual([...requiredScopes, ...host]);
+			expect(GUEST_SCOPES).toEqual([GUEST_SCOPE]);
+			expect(getLoginScopes(GUEST_SCOPES)).toEqual([...requiredScopes, GUEST_SCOPE]);
+			expect(getLoginScopes([GUEST_RESPONSE_SCOPE])).toEqual(requiredScopes);
+			expect(getLoginScopes([], { groups: true, meetings: true })).not.toContain(
+				GUEST_RESPONSE_SCOPE
+			);
+		}
+	);
 	it('keep the old beta permission exactly as it was asked for', () => {
 		expect(LEGACY_BETA_SCOPE).toBe(
 			'repo:rsvp.atmo.actor.privateEventsBeta?action=create&action=update'

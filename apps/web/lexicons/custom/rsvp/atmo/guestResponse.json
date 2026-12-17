@@ -1,0 +1,21 @@
+{
+	"lexicon": 1,
+	"id": "rsvp.atmo.guestResponse",
+	"defs": {
+		"main": {
+			"type": "record",
+			"key": "any",
+			"description": "A host-recorded, unverified guest response in a private calendar Space. Not an RSVP by the host. The record key is random and independent of the name.",
+			"record": {
+				"type": "object",
+				"required": ["subject", "name", "status", "createdAt"],
+				"properties": {
+					"subject": { "type": "ref", "ref": "com.atproto.repo.strongRef" },
+					"name": { "type": "string", "minLength": 1, "maxLength": 240, "maxGraphemes": 80 },
+					"status": { "type": "string", "enum": ["going", "interested", "notgoing"] },
+					"createdAt": { "type": "string", "format": "datetime" }
+				}
+			}
+		}
+	}
+}

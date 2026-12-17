@@ -22,6 +22,7 @@ vi.mock('#lib/contrail/attendees.remote.js', () => ({ loadEventAttendees: vi.fn(
 vi.mock('$app/state', () => ({ page: { url: new URL('https://atmo.rsvp/p/host/e/event') } }));
 
 import EventPage from './+page.svelte';
+import Invitation from '../../page/[rkey]/+page.svelte';
 import AppFooter from '#lib/components/AppFooter.svelte';
 
 function markup(
@@ -30,7 +31,8 @@ function markup(
 	showComments = false,
 	description?: { description: string; facets?: Facet[] },
 	parsed = false,
-	custom = false
+	custom = false,
+	viewport = custom
 ) {
 	const did = custom ? 'did:plc:257wekqxg4hyapkq6k47igmp' : 'did:plc:host';
 	const record = {
@@ -64,7 +66,8 @@ function markup(
 					pageDescription: 'A meetup',
 					ogImage: 'https://atmo.rsvp/og.png',
 					starterPacksEnabled: packs.enabled,
-					eventViewport: custom,
+					eventViewport: viewport,
+					invitationPath: custom ? '/p/host/page/event' : null,
 					pageRecord: custom ? record : undefined,
 					eventData: {
 						...record,
@@ -138,6 +141,15 @@ afterEach(() => {
 	user.preferredSocialClient = null;
 });
 
+it('keeps the custom route out of indexes even when the native page is the fallback', () => {
+	const { head } = render(Invitation, {
+		props: {
+			data: { eventData: { uri: 'at://test' }, attendees: {}, actorDid: 'did:plc:test' }
+		} as never
+	});
+	expect(head).toContain('<meta name="robots" content="noindex"');
+});
+
 it('does not server-render native content before custom playback', () => {
 	vi.stubEnv('VITE_EVENT_TILES', '1');
 	vi.stubEnv('VITE_EVENT_TILE_CREATORS', 'did:plc:257wekqxg4hyapkq6k47igmp');
@@ -145,6 +157,12 @@ it('does not server-render native content before custom playback', () => {
 	expect(html).not.toContain('Meetup');
 	expect(html).not.toContain('Standard view');
 	expect(html).not.toContain('Close preview');
+	const native = markup(undefined, undefined, false, undefined, false, true, false);
+	expect(native).toContain('Meetup');
+	expect(native).toContain('href="/p/host/page/event"');
+	expect(native.indexOf('Open invitation')).toBeLessThan(native.indexOf('Meetup'));
+	expect(native.match(/Open invitation/g)).toHaveLength(1);
+	expect(markup()).not.toContain('Open invitation');
 });
 
 describe('event description security', () => {

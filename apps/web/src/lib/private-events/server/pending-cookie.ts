@@ -3,6 +3,7 @@
 // sign-out without loading either.
 import { dev } from '$app/env';
 
+export const RECEIPT_COOKIE = dev ? 'guest_receipt' : '__Host-guest_receipt';
 export const PENDING_COOKIE = dev ? 'invite_pending' : '__Host-invite_pending';
 
 /** The same when it is set and when it is deleted. */

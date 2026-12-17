@@ -1,5 +1,5 @@
 // What atmo does with a host's stored session when someone else holds a link to their event.
-// Exactly four things, all written out here and nowhere else. Each is a call to the host's own
+// Each operation below calls the host's own
 // server, as the host:
 //
 //   1. read that one event's record from the host's own repo in the event's space;
@@ -10,7 +10,8 @@
 //   3. put the signed-in guest's own DID on that one space's list, after reading that space's
 //      policy to see it is still a single private event's;
 //   4. read one picture from the host's own repo in that space, after reading the event's record
-//      to see that it cites the picture, by CID, in a way atmo would serve.
+//      to see that it cites the picture, by CID, in a way atmo would serve;
+//   5. with the host's reply permission and per-event opt-in, manage just the browser's guest response.
 //
 // Nothing in a request chooses the account to restore, the repo or the space: they come from the
 // link's row, which only a proven secret selects (`VerifiedInvite`). The person looked for or
@@ -39,7 +40,11 @@ import {
 import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
 import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
-import { policyRefusal } from './events';
+import { flatEvent, policyRefusal } from './events';
+import { guestResponsesAllowed, type GuestAction } from '../guest-responses';
+import { holdsHostGrant, holdsResponseGrant } from '../scopes';
+import { enabledFor, reserve, slot, withSlot } from './guest-store';
+import { oneReply } from './guest-records';
 import { isVerifiedInvite, type VerifiedInvite } from './invite-store';
 
 /** Why the host's session could not do it.
@@ -57,11 +62,11 @@ export class InviteHostError extends Error {
 }
 
 /** What a PDS names a request its grant has no scope for. */
-const SCOPE_MISSING: Record<string, true> = {
-	ScopeMissingError: true,
-	insufficient_scope: true,
-	InsufficientScope: true
-};
+const SCOPE_MISSING = new Set(['ScopeMissingError', 'insufficient_scope', 'InsufficientScope']);
+function missingScope(e: unknown) {
+	return e instanceof XrpcError && e.status === 403 && SCOPE_MISSING.has(e.error ?? '');
+}
+
 /** What it names an event, a space or a repo that is not there. */
 const NOT_THERE: Record<string, true> = {
 	RecordNotFound: true,
@@ -87,7 +92,7 @@ async function sort(hostDid: Did, e: unknown): Promise<InviteHostError> {
 	if (e instanceof XrpcTooLong) return new InviteHostError('unavailable');
 	if (e instanceof XrpcError) {
 		if (e.status === 400 && e.error && NOT_THERE[e.error]) return new InviteHostError('gone');
-		if (e.status === 403 && e.error && SCOPE_MISSING[e.error]) {
+		if (missingScope(e)) {
 			return new InviteHostError('host-away');
 		}
 		// A 401 also comes back when the token could not be refreshed just now, or when the host
@@ -106,11 +111,11 @@ const CAPPED = { maxBytes: MAX_JSON_BYTES };
 /** The longest one use of the host's session may take, with every request it makes. */
 const USE_LIMIT_MS = 20_000;
 
-/** One use of the host's session. Not exported: the four functions below are its only callers. */
+/** One use of the host's session. Not exported: only the narrow operations below can use it. */
 async function asHost<T>(
 	invite: VerifiedInvite,
 	what: string,
-	call: (handle: XrpcHandle) => Promise<T>
+	call: (handle: XrpcHandle, scope: () => Promise<string>) => Promise<T>
 ): Promise<T> {
 	// A link's row made by anything but a proven secret is refused, whatever its shape.
 	if (!isVerifiedInvite(invite)) throw new TypeError('not a verified invite');
@@ -126,10 +131,14 @@ async function asHost<T>(
 	}
 	if (!restored) throw new InviteHostError('host-away');
 	const { session } = restored;
+	if (session.did !== hostDid) throw new InviteHostError('host-away');
 	try {
 		// The host chose their server, and someone else's request is what sends atmo there: no
 		// request follows a redirect, and the whole use has a time limit.
-		return await call(guardedSession(session, AbortSignal.timeout(USE_LIMIT_MS)));
+		return await call(
+			guardedSession(session, AbortSignal.timeout(USE_LIMIT_MS)),
+			async () => (await session.getTokenInfo(false)).scope
+		);
 	} catch (e) {
 		// Already sorted by the call itself.
 		if (e instanceof InviteHostError) throw e;
@@ -178,6 +187,64 @@ async function eventRecord(invite: VerifiedInvite, handle: XrpcHandle): Promise<
  *  `InviteHostError`. */
 export async function readInvitedEvent(invite: VerifiedInvite): Promise<SpaceRecord> {
 	return asHost(invite, 'event read', (handle) => eventRecord(invite, handle));
+}
+
+export function acceptingReplies(event: {
+	startsAt: string;
+	endsAt?: string | null;
+	status?: string;
+	rsvpExpected?: boolean;
+}) {
+	const end = event.endsAt ? Date.parse(event.endsAt) : Date.parse(event.startsAt) + 86_400_000;
+	return (
+		event.rsvpExpected !== false &&
+		event.status !== `${EVENT_COLLECTION}#cancelled` &&
+		end > Date.now()
+	);
+}
+
+/** No browser-supplied Space, record key, author or subject. Re-prove the invitation
+ * after network reads, immediately before the mutation, without charging both limits twice. */
+export async function invitedReply(
+	invite: VerifiedInvite,
+	db: D1Database,
+	hash: string,
+	cid: string,
+	input: GuestAction,
+	stillValid: () => Promise<boolean>
+) {
+	if (!guestResponsesAllowed(invite.hostDid) || !(await enabledFor(db, invite, cid)))
+		throw new InviteHostError('gone');
+	return asHost(invite, 'guest response', async (handle, getScope) => {
+		const scope = await getScope();
+		if (!holdsHostGrant(scope, invite.hostDid)) throw new InviteHostError('host-away');
+		if (!holdsResponseGrant(scope, invite.hostDid)) return 'reply-permission' as const;
+		const space = privateEventSpace(invite.hostDid, invite.eventKey);
+		const info = await xrpc(handle, 'com.atproto.space.getSpace', { query: { space } }, CAPPED);
+		if (info.space !== space || policyRefusal(info.policy)) throw new InviteHostError('gone');
+		const record = await eventRecord(invite, handle);
+		const event = flatEvent(invite.hostDid, record);
+		if (!event || record.cid !== cid || !acceptingReplies(event)) throw new InviteHostError('gone');
+		const recheck = async () => {
+			if (!acceptingReplies(event) || !(await stillValid()) || !(await enabledFor(db, invite, cid)))
+				throw new InviteHostError('gone');
+		};
+		const key =
+			input.action === 'save' ? await reserve(db, invite, hash, cid) : await slot(db, invite, hash);
+		if (!key) {
+			if (input.action === 'save') throw new InviteHostError('unavailable');
+			return null;
+		}
+		try {
+			return await withSlot(db, invite, key, input.action === 'cancel', () =>
+				oneReply(handle, invite, cid, key, input, recheck)
+			);
+		} catch (e) {
+			// Only this operation targets the guestResponse collection.
+			if (missingScope(e)) return 'reply-permission' as const;
+			throw e;
+		}
+	});
 }
 
 /** The most the host's server gives in one answer. */

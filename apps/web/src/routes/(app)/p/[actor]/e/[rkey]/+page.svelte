@@ -9,6 +9,7 @@
 	import { getContext } from 'svelte';
 	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 	import { eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
+	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
 	import PublicPage from '#lib/event-pages/PublicPage.svelte';
 
 	let { data } = $props();
@@ -46,7 +47,7 @@
 	let adapter = $derived(createInAppAdapter({ viewer }));
 </script>
 
-{#if shell?.viewport && selection && data.pageRecord && data.eventData.cid && data.viewerRsvpStatus !== 'notgoing'}
+{#if data.eventViewport && shell?.viewport && selection && data.pageRecord && data.eventData.cid && data.viewerRsvpStatus !== 'notgoing'}
 	{#key identity}
 		<PublicPage
 			did={data.actorDid}
@@ -65,11 +66,17 @@
 	{/key}
 {:else}
 	{#key data.eventData.uri}
+		{#if data.invitationPath && !data.eventViewport}
+			<InvitationLink href={data.invitationPath} />
+		{/if}
 		<EventView
 			data={nativeData}
 			{adapter}
 			{viewer}
 			pageUrl={new URL(page.url.href)}
+			shareUrlOverride={data.invitationPath
+				? new URL(data.invitationPath, page.url.origin).href
+				: undefined}
 			loadAttendees={() => loadEventAttendees({ eventUri: data.eventData.uri })}
 		>
 			{#snippet attendeeActions({ goingCount, interestedCount })}

@@ -1,5 +1,6 @@
 // What a person's own sign-in needs for private events. Values and pure checks only, so the OAuth
 // config and the login settings can import them.
+import { guestResponsesEnabled } from './guest-responses.ts';
 import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from './ids.ts';
 
 /** The old beta switch's permission. Never asked for any more, but still declared: the OAuth library
@@ -10,6 +11,23 @@ export const LEGACY_BETA_SCOPE =
 
 const RECORD_ACTIONS = 'action=read&action=create&action=update&action=delete';
 
+export const GUEST_RESPONSE_COLLECTION = 'rsvp.atmo.guestResponse';
+export const GUEST_RESPONSE_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=self&collection=${GUEST_RESPONSE_COLLECTION}&${RECORD_ACTIONS}`;
+
+/** Check separately so older host grants still work for ordinary events and invitations. */
+export function holdsResponseGrant(scope: string, did: string): boolean {
+	return calendarGrants(scope).some((grant) => {
+		const authority = grant.get('authority') ?? 'self';
+		const actions = grant.getAll('action');
+		return (
+			(authority === 'self' || authority === did) &&
+			grant.getAll('collection').includes(GUEST_RESPONSE_COLLECTION) &&
+			!grant.has('skey') &&
+			(actions.length === 0 || DEFAULT_ACTIONS.every((action) => actions.includes(action)))
+		);
+	});
+}
+
 /** Their own events and their own answers to them, and managing each event's space. */
 export const HOST_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=self&collection=${EVENT_COLLECTION}&collection=${RSVP_COLLECTION}&${RECORD_ACTIONS}&manage=create&manage=update&manage=delete`;
 
@@ -18,8 +36,20 @@ export const HOST_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=self&collect
 export const GUEST_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${RECORD_ACTIONS}`;
 
 /** A host may also be someone else's guest, and a new grant must not cost them the other. */
-export const HOST_SCOPES: readonly string[] = [HOST_SCOPE, GUEST_SCOPE];
+const BASE_HOST_SCOPES = [HOST_SCOPE, GUEST_SCOPE];
+const REPLY_HOST_SCOPES = [...BASE_HOST_SCOPES, GUEST_RESPONSE_SCOPE];
+// OAuth requests follow the hosting selection. Only use of the feature is DID-gated.
+export const HOST_SCOPES: readonly string[] = guestResponsesEnabled()
+	? REPLY_HOST_SCOPES
+	: BASE_HOST_SCOPES;
 export const GUEST_SCOPES: readonly string[] = [GUEST_SCOPE];
+
+/** Rollback keeps existing sessions and upgrade history valid without requesting new grants. */
+export function declaredHostScopes() {
+	return guestResponsesEnabled() || import.meta.env.VITE_GUEST_RESPONSES === 'metadata'
+		? REPLY_HOST_SCOPES
+		: BASE_HOST_SCOPES;
+}
 
 const DEFAULT_ACTIONS: readonly string[] = ['read', 'create', 'update', 'delete'];
 
