@@ -79,6 +79,7 @@ const {
 	addGuest,
 	cancelPrivateEvent,
 	answerPrivatePage,
+	readMemberPresentation,
 	deletePrivateRsvp,
 	myPrivateEvents,
 	PrivateEventRefused,
@@ -148,7 +149,7 @@ const refuse = (status: number, error: string) => () => Response.json({ error },
 function spaceRecord(repo: string, collection: string, value: Record<string, unknown>) {
 	return {
 		uri: `${SPACE}/${repo}/${collection}/${RKEY}`,
-		cid: `cid-of-${repo}`,
+		cid: 'atmoPage' in value ? CID.replace('bafkre', 'bafyre') : `cid-of-${repo}`,
 		rkey: RKEY,
 		value
 	};
@@ -406,7 +407,7 @@ describe('private custom pages', () => {
 	const change = {
 		account: GUEST,
 		uri: EVENT_URI,
-		cid: `cid-of-${HOST}`,
+		cid: page.cid,
 		space: SPACE,
 		page,
 		rkey: RKEY,
@@ -455,12 +456,57 @@ describe('private custom pages', () => {
 			record: { ...legacy, name: 'Edited' }
 		});
 	});
+	function enable() {
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+	}
+	it('only changes pins explicitly and refuses stale or cross-author changes', async () => {
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		const input = { rkey: RKEY, record: RECORD, pageChange: { from: null, to: page } };
+		await expect(savePrivateEvent(host, input)).rejects.toThrow();
+		enable();
+		await savePrivateEvent(host, input);
+		expect(host.sent.at(-1)?.body).toMatchObject({ space: SPACE, record: event });
+		theSpaceHolds({}, event);
+		expect(await readPrivateEventForEdit(host, RKEY)).toMatchObject({ atmoPage: page });
+		await expect(savePrivateEvent(host, input)).rejects.toMatchObject({ reason: 'changed' });
+		await expect(
+			savePrivateEvent(host, {
+				...input,
+				pageChange: { from: page.cid, to: { ...page, uri: page.uri.replace(HOST, GUEST) } }
+			})
+		).rejects.toThrow();
+		await savePrivateEvent(host, { ...input, pageChange: { from: page.cid, to: null } });
+		expect(host.sent.at(-1)?.body?.record).not.toHaveProperty('atmoPage');
+	});
+	it('reads just a live event and the viewer slot, with no writes or guest list', async () => {
+		enable();
+		const guest = caller(GUEST, GUEST_SCOPE);
+		await expect(readMemberPresentation(caller(GUEST, ''), EVENT)).rejects.toThrow();
+		expect(reader.get).not.toHaveBeenCalled();
+		reader.get.mockResolvedValueOnce(null);
+		expect(await readMemberPresentation(guest, EVENT)).toBeNull();
+		theSpaceHolds({ [GUEST]: rsvp('going') }, event);
+		const result = await readMemberPresentation(guest, EVENT);
+		expect(result?.member).toEqual({ account: GUEST, initial: { rkey: RKEY, status: 'going' } });
+		expect(result?.presentation.value).toEqual({
+			$type: EVENT_COLLECTION,
+			name: 'Dinner',
+			startsAt: RECORD.startsAt
+		});
+		expect(reader.writers).not.toHaveBeenCalled();
+		expect(guest.sent).toEqual([]);
+	});
 	it('rechecks access, membership, exact event and existing slot even when cancelling', async () => {
 		const guest = caller(GUEST, GUEST_SCOPE, {
 			'com.atproto.space.putRecord': () => Response.json({ cid: 'new' })
 		});
 		vi.stubEnv('VITE_EVENT_TILES', '1');
 		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		await expect(answerPrivatePage(guest, HOST, change)).rejects.toThrow();
+		expect(reader.get).not.toHaveBeenCalled();
+		enable();
 		theSpaceHolds({ [GUEST]: rsvp('going', 'other') }, event);
 		for (const status of [null, 'going'] as const)
 			await expect(answerPrivatePage(guest, HOST, { ...change, status })).rejects.toThrow();

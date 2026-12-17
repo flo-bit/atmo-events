@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import { privatePresentation } from '#lib/event-pages/private.js';
+	import PrivatePage from '#lib/event-pages/PrivatePage.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { user } from '#lib/atproto/auth.svelte.js';
@@ -17,13 +19,34 @@
 
 	// What an invite link shows: the event, without its guest list, and a way to answer, which is
 	// what puts someone on that list.
-	let { id, spacesServer }: { id: string; spacesServer: { url: string; host: string } | null } =
-		$props();
+	let {
+		id,
+		spacesServer,
+		custom = false
+	}: {
+		id: string;
+		custom?: boolean;
+		spacesServer: { url: string; host: string } | null;
+	} = $props();
 	holdPrivateEmbeds();
-
 	type Problem = InviteProblem | 'no-fragment';
 	let view: InviteView | { state: 'opening' | Problem } | { state: 'not-saved'; href: string } =
 		$state({ state: 'opening' });
+	const shell = getContext<{ viewport: boolean; fallback: () => void }>('event-shell');
+	const presentation = $derived.by(() =>
+		custom && shell?.viewport && view.state === 'event'
+			? privatePresentation(view.eventData, view.actorDid, view.rkey)
+			: null
+	);
+	$effect(() => {
+		if (custom && shell?.viewport && view.state !== 'opening' && !presentation) shell.fallback();
+	});
+	// The pending cookie now opens the native answer flow, including across OAuth.
+	// Never forward the fragment to a new address or use a click as an answer.
+	function nativeInvite() {
+		location.replace(`/invite/${encodeURIComponent(id)}`);
+	}
+
 	/** For someone signed in: whether they were just asked for private events, from this page. Kept
 	 *  in the tab, never in the address, where it would sit beside the link's id. */
 	let access: PrivateEventAccess = $state('ask');
@@ -46,7 +69,7 @@
 			return;
 		}
 		if (found.state === 'member') {
-			await toEvent(found.href);
+			await toEvent(custom && shell?.viewport ? `${found.href}/page` : found.href);
 			return;
 		}
 		// Without the fragment only this browser's own recent visit opens it.
@@ -129,7 +152,9 @@
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-{#if view.state === 'event'}
+{#if presentation}
+	<PrivatePage {presentation} onexit={nativeInvite} />
+{:else if view.state === 'event'}
 	{@const granted = view.granted}
 	<EventView
 		data={{

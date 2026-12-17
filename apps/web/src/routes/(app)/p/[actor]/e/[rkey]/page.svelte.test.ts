@@ -150,6 +150,9 @@ it('does not server-render native content before custom playback', () => {
 	const native = markup(undefined, undefined, false, undefined, false, true, false);
 	expect(native).toContain('Meetup');
 	expect(native).toContain('href="/p/host/page/event"');
+	expect(native.indexOf('Open invitation')).toBeLessThan(native.indexOf('Meetup'));
+	expect(native.match(/Open invitation/g)).toHaveLength(1);
+	expect(markup()).not.toContain('Open invitation');
 });
 
 describe('event description security', () => {

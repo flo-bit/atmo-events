@@ -41,6 +41,15 @@ const copyButton = () =>
 	page.getByRole('button', { name: /copy invite link|new invite link|link copied/i });
 
 describe('a host’s invite links', () => {
+	it('copies a custom link with the secret only after the fragment delimiter', async () => {
+		render(InviteLinks, { rkey: '3kabc', links: [LINK], custom: true });
+		await copyButton().click();
+		await expect.poll(() => clipboard).toEqual([URL_MADE.replace('#', '/page#')]);
+		await page.getByRole('button', { name: 'Revoke' }).click();
+		await expect
+			.element(page.getByRole('textbox', { name: 'Invite link' }))
+			.not.toBeInTheDocument();
+	});
 	it('makes a link, copies it, shows it, and reads the page again', async () => {
 		render(InviteLinks, { rkey: '3kabc', links: [] });
 		expect(page.getByRole('listitem').elements()).toHaveLength(0);

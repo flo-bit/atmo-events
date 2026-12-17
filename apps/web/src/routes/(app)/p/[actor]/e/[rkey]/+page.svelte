@@ -9,6 +9,7 @@
 	import { getContext } from 'svelte';
 	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 	import { eventPage, type AnswerState, type Counts } from '#lib/event-pages/page.js';
+	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
 	import PublicPage from '#lib/event-pages/PublicPage.svelte';
 
 	let { data } = $props();
@@ -65,6 +66,9 @@
 	{/key}
 {:else}
 	{#key data.eventData.uri}
+		{#if data.invitationPath && !data.eventViewport}
+			<InvitationLink href={data.invitationPath} />
+		{/if}
 		<EventView
 			data={nativeData}
 			{adapter}
@@ -75,13 +79,6 @@
 				: undefined}
 			loadAttendees={() => loadEventAttendees({ eventUri: data.eventData.uri })}
 		>
-			{#snippet extraActions()}
-				{#if data.invitationPath && !data.eventViewport}
-					<a class="text-center text-sm underline underline-offset-4" href={data.invitationPath}
-						>Open invitation</a
-					>
-				{/if}
-			{/snippet}
 			{#snippet attendeeActions({ goingCount, interestedCount })}
 				{#if data.starterPacksEnabled && goingCount + interestedCount > 5}
 					{#key data.eventData.uri}

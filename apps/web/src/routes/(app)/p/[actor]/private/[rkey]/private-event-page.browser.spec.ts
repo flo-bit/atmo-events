@@ -108,6 +108,7 @@ const WITH_GIF = {
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	mocks.user.did = GUEST;
 });
 
@@ -122,6 +123,34 @@ function hostView() {
 }
 
 describe('a private event’s page', () => {
+	it('opens the separate member invitation above the native content only with a valid pin', async () => {
+		watchRequests();
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+		const data = guestView();
+		const cid = 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const view = await render(EventPage, { data } as never);
+		const link = page.getByRole('link', { name: 'Open invitation' });
+		expect(link.elements()).toHaveLength(0);
+		await view.rerender({
+			data: {
+				...data,
+				eventData: {
+					...data.eventData,
+					$type: 'community.lexicon.calendar.event',
+					cid,
+					atmoPage: { uri: `at://${HOST}/ing.dasl.masl/page`, cid }
+				}
+			}
+		} as never);
+		await expect
+			.element(link)
+			.toHaveAttribute('href', `/p/${encodeURIComponent(HOST)}/private/3kabc/page`);
+		expect(link.element().getBoundingClientRect().bottom).toBeLessThan(
+			page.getByText('Dinner', { exact: true }).first().element().getBoundingClientRect().top
+		);
+	});
 	it('shows a guest the address and looks up its place, as for any event', async () => {
 		const requests = watchRequests();
 		render(EventPage, { data: guestView() } as never);

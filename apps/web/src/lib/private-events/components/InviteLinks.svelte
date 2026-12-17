@@ -7,7 +7,11 @@
 	import type { InviteLinkInfo } from '../server/invite-store';
 
 	// The host's invite links to one event: make and copy one, see which exist, revoke one.
-	let { rkey, links }: { rkey: string; links: InviteLinkInfo[] | null } = $props();
+	let {
+		rkey,
+		links,
+		custom = false
+	}: { custom?: boolean; rkey: string; links: InviteLinkInfo[] | null } = $props();
 
 	let busy = $state(false);
 	/** The link just made. Its secret is kept nowhere else, so it can be shown only now. */
@@ -43,7 +47,7 @@
 					signInAgain = answer.state === 'sign-in';
 					return;
 				}
-				made = answer.url;
+				made = custom ? answer.url.replace('#', '/page#') : answer.url;
 			}
 			// Before the page is read again: a browser lets a click copy only for a short while. It
 			// may refuse the clipboard anyway; the link is shown either way.
@@ -64,7 +68,7 @@
 		notice = null;
 		try {
 			await revokeInviteLink({ rkey, id });
-			if (made?.includes(`/invite/${id}#`)) {
+			if (made?.includes(`/invite/${id}#`) || made?.includes(`/invite/${id}/page#`)) {
 				made = null;
 				copied = false;
 			}

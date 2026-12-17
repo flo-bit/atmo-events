@@ -1,5 +1,5 @@
 import { render } from 'svelte/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EVENT_COLLECTION, privateEventPath, privateEventSpace } from '#lib/private-events/ids.js';
 import { GUEST_SCOPE, HOST_SCOPE } from '#lib/private-events/scopes.js';
 
@@ -47,6 +47,7 @@ vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: { 
 vi.mock('$app/state', () => ({ page: { url: new URL(`https://atmo.example.com${PATH}`) } }));
 
 const route = await import('./+page.server');
+const custom = await import('./page/+page.server');
 const { default: EventPage } = await import('./+page.svelte');
 
 function request(
@@ -94,6 +95,50 @@ beforeEach(() => {
 	reader.writers.mockResolvedValue([]);
 	reader.get.mockImplementation(spaceHolds(RECORD));
 	vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('the private member invitation', () => {
+	beforeEach(() => {
+		vi.stubEnv('VITE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_EVENT_TILE_CREATORS', HOST);
+	});
+	afterEach(() => vi.unstubAllEnvs());
+	it('does not disclose the event without current access', async () => {
+		expect(await custom.load(request(null, ''))).toEqual({
+			view: 'signed-out',
+			pageTitle: 'Private event'
+		});
+		expect(await custom.load(request(GUEST, 'atproto'))).toMatchObject({ view: 'grant' });
+		expect(reader.get).not.toHaveBeenCalled();
+		reader.get.mockResolvedValueOnce(null);
+		await expect(custom.load(request(GUEST, GUEST_SCOPE))).rejects.toMatchObject({
+			status: 303,
+			location: PATH
+		});
+		expect(reader.writers).not.toHaveBeenCalled();
+	});
+	it('serves a generic title and a live, narrow presentation without SSR event markup', async () => {
+		const cid = 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const record = await spaceHolds({
+			...RECORD,
+			atmoPage: { uri: `at://${HOST}/ing.dasl.masl/page`, cid }
+		})({ collection: EVENT_COLLECTION });
+		reader.get.mockResolvedValueOnce({ ...record, cid });
+		const data = await custom.load(request(GUEST, GUEST_SCOPE));
+		expect(data).toMatchObject({
+			view: 'presentation',
+			pageTitle: 'Private event',
+			eventViewport: true,
+			presentation: { value: { name: NAME } }
+		});
+		expect(data).not.toHaveProperty('caller');
+		expect(reader.writers).not.toHaveBeenCalled();
+		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'no-store' });
+		const component = await import('./page/+page.svelte');
+		const { body, head } = render(component.default, { props: { data } as never });
+		expect(body + head).not.toContain(NAME);
+	});
 });
 
 describe('a description written in Markdown', () => {

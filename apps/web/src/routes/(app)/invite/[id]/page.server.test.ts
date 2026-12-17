@@ -7,6 +7,7 @@ vi.mock('#lib/atproto/server/oauth.js', () => ({
 }));
 
 const { load } = await import('./+page.server');
+const { load: custom } = await import('./page/+page.server');
 
 const GUEST = 'did:plc:guestguestguestguestgues';
 const ID = 'aaaaaaaaaaaaaaaaaaaaaa';
@@ -36,6 +37,13 @@ describe('the GET of an invite link’s page', () => {
 			ogImage: 'https://atmo.example/og-invite.png',
 			spacesServer: null
 		});
+		expect(setHeaders).toHaveBeenCalledExactlyOnceWith({ 'cache-control': 'private, no-store' });
+		expect(restoreSession).not.toHaveBeenCalled();
+	});
+
+	it('the custom GET only adds the shell flag, never any event or link data', () => {
+		const { event, setHeaders } = request('/page');
+		expect(custom(event)).toEqual({ ...load(request().event), eventViewport: false });
 		expect(setHeaders).toHaveBeenCalledExactlyOnceWith({ 'cache-control': 'private, no-store' });
 		expect(restoreSession).not.toHaveBeenCalled();
 	});

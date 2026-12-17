@@ -4,6 +4,12 @@ A private event's host can copy an invite link. Whoever opens it sees the event,
 list, and is added to the event by answering. Spaces have nothing for invitations: only the host's
 own session can add a member. So atmo acts with the host's stored session when someone uses a link.
 
+## Optional custom invitations
+
+With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action produces `/invite/{id}/page#{secret}`. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template opens the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native answer joins the event. A missing or unsupported presentation falls back to native.
+
+Unlike the native preview, **opening the custom route allows network access** by a public, pinned template belonging to the allowlisted event host. Its code sees a limited presentation of the event, not the invite link, viewer identity or guest list. The network privacy description below applies to native pages and to the server's verification calls, not to that optional template. Use a template with private RSVP scope requests to offer the native join action.
+
 ## How it works
 
 - **A link** is `https://atmo.rsvp/invite/{id}#{secret}`: 128 random bits of id and 256 of secret.

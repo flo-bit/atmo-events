@@ -73,6 +73,7 @@ try {
 		cacheDir: '.svelte-kit/test-event-page',
 		define: {
 			'import.meta.env.VITE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_PRIVATE_EVENT_TILES': '"1"',
 			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
 			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
 		}
@@ -106,6 +107,7 @@ try {
 						['../contrail', './answer.remote'].includes(id)
 					)
 						return '\0fixture';
+					if (id === '../private-events/private-events.remote') return '\0fixture';
 					if (id === '$app/state' || id === '../groups/ask-access') return '\0fixture';
 					if (
 						id.startsWith('#lib/event-pages/') ||
@@ -133,6 +135,7 @@ try {
 						return `
 						export const page = {data:{eventViewport:true,did:window.fixture.account,profile:window.fixture.profile},url:new URL(location.href)};
 						export const answerEvent = input => window.save(input);
+						export const answerInvitationPage = input => window.savePrivate(input);
 						export const resolve = () => '/';
 						const noop = () => {};
 						export {noop as default,noop as afterNavigate,noop as signInReturnTo,
@@ -145,7 +148,10 @@ try {
 						<script>
 							import Layout from './src/routes/(app)/+layout.svelte';
 							import Event from './src/routes/(app)/p/[actor]/page/[rkey]/+page.svelte';
-							const {event,did,value,totals} = window.fixture;
+							import PrivatePage from './src/lib/event-pages/PrivatePage.svelte';
+							import { privatePresentation } from './src/lib/event-pages/private';
+							const {event,did,value,totals,privateEvent,member} = window.fixture;
+							let native = $state(false);
 							let data = $state.raw({actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
 								eventViewport:true,pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
 							window.rerender = () => { data = {...data, starterPacksEnabled:true}; };
@@ -153,7 +159,12 @@ try {
 								data = {...data, eventData:{...data.eventData,cid}, pageRecord:{...value,rsvpExpected:false}};
 							};
 						</script>
-						<Layout><Event {data}/></Layout>`;
+						<Layout>
+							{#if native}<p>Native join</p>
+							{:else if privateEvent}
+								<PrivatePage presentation={privatePresentation(privateEvent,did,privateEvent.rkey)} {member} onexit={() => native = true} />
+							{:else}<Event {data}/>{/if}
+						</Layout>`;
 					if (id === resolve(root, 'entry.js'))
 						return `
 						import { mount, unmount } from 'svelte';
@@ -510,9 +521,65 @@ try {
 		.locator('iframe,.event-viewport')
 		.first()
 		.waitFor({ state: 'detached', timeout: 10000 });
+	changed = false;
+	const key = '3lzzzzzzzzzzz';
+	const space = `at:space/${host}/community.lexicon.calendar.collection/${key}`;
+	fixture.privateEvent = {
+		...value,
+		did: host,
+		rkey: key,
+		uri: `${space}/${host}/${value.$type}/${key}`,
+		cid: event.cid
+	};
+	const privateWrites = [];
+	await page.exposeFunction('savePrivate', async (input) => {
+		assert.equal(input.account, account);
+		assert.equal(input.host, host);
+		assert.equal(input.uri, fixture.privateEvent.uri);
+		assert.equal(input.space, space);
+		assert.equal(input.rkey, key);
+		assert.deepEqual(input.page, selection);
+		assert.equal(input.existing, privateWrites.length > 0);
+		privateWrites.push(input.status);
+		return input.status
+			? {
+					uri: `${space}/${account}/community.lexicon.calendar.rsvp/${key}`,
+					cid: await hash(input)
+				}
+			: null;
+	});
+	// Signed-in strangers also get only the native join gesture, not a write slot.
+	for (const viewer of [null, account]) {
+		fixture.account = viewer;
+		await page.goto(origin);
+		invitation = await waitForInvitation();
+		await assertViewport(390, 844);
+		await rsvp().click({ timeout: 5000 });
+		await page.getByText('Native join').waitFor({ timeout: 5000 });
+		assert.deepEqual(privateWrites, []);
+	}
+	fixture.member = { account, initial: null };
+	await page.goto(origin);
+	invitation = await waitForInvitation();
+	for (const [label, confirm] of [
+		['Going', 'I’m going'],
+		['Interested', 'Interested'],
+		['Cancel RSVP', 'Cancel RSVP']
+	]) {
+		await invitation.getByRole('button', { name: label, exact: true }).click({ timeout: 5000 });
+		const dialog = page.getByRole('dialog');
+		await dialog.waitFor({ timeout: 5000 });
+		assert((await dialog.innerText()).includes(space));
+		await dialog.getByRole('button', { name: confirm, exact: true }).click();
+		await invitation
+			.getByText(label === 'Cancel RSVP' ? 'RSVP cancelled.' : 'RSVP saved.', { exact: true })
+			.waitFor({ timeout: 5000 });
+	}
+	assert.deepEqual(privateWrites, ['going', 'interested', null]);
+	assert.equal(writes.length, 3);
 	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+		'Passed: private join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();

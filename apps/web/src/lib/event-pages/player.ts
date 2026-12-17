@@ -1,6 +1,7 @@
 import { isHandle } from '@atcute/lexicons/syntax';
-import { creatorAllowed } from './creators';
-import { publicRsvpScope } from './folder';
+import { creatorAllowed, privateCreatorAllowed } from './creators';
+import { pageScopes, publicRsvpScope } from './folder';
+import type { PrivatePresentation } from './private';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
@@ -15,8 +16,8 @@ import {
 
 // Compatibility boundary for the upcoming Kit release. Older players ignore atproto props,
 // so they must never be mounted here, even on a host with the experiment enabled.
-export async function publicHost(did: string) {
-	if (!creatorAllowed(did)) return null;
+export async function publicHost(did: string, privateEvent = false) {
+	if (privateEvent ? !privateCreatorAllowed(did) : !creatorAllowed(did)) return null;
 	// Never take a loader from the event or visitor. Dev and the disposable fixture
 	// use loopback only; production always uses the trusted standard DASL service.
 	const local = import.meta.env.DEV || import.meta.env.MODE === 'event-page-fixture';
@@ -29,6 +30,7 @@ export async function publicHost(did: string) {
 	const options = { loadDomain, network: 'standard' as const };
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
+	if (privateEvent && Reflect.get(tiles, 'TILE_TRUSTED_EVENT_VERSION') !== 1) return null;
 	return {
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
@@ -48,6 +50,35 @@ export type EventContext = {
 	space?: string;
 	prompt?: (signal: AbortSignal) => Promise<'declined' | 'deferred'>;
 };
+
+// The only exception to strict isolation. Accept a projection, never a generic tile
+// context. A link opener can request the native join UI, never a write or a read.
+export function privateBridge(
+	{ did, event, value, space, key }: PrivatePresentation,
+	viewer: { account: string; profile: EventContext['profile']; rsvp: AnswerState } | null,
+	join: (signal: AbortSignal) => Promise<'deferred'>,
+	save: Parameters<typeof bridge>[1]
+) {
+	const policy = bridge(
+		{
+			event,
+			value,
+			space,
+			rsvpRkey: key,
+			rsvp: viewer?.rsvp ?? null,
+			account: viewer?.account,
+			profile: viewer?.profile,
+			structuredConfirmation: true
+		},
+		save
+	);
+	return {
+		...policy,
+		network: 'standard' as const,
+		trustedEventAuthor: did,
+		...(!viewer && acceptsAnswers(value) && { signIn: { scope: pageScopes[1], prompt: join } })
+	};
+}
 
 export function bridge(
 	context: EventContext,

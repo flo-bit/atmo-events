@@ -9,8 +9,9 @@ import {
 	type AttendeeInfo,
 	type FlatEventRecord
 } from '#lib/contrail.js';
-import { creatorAllowed } from '#lib/event-pages/creators.js';
-import { eventPage } from '#lib/event-pages/page.js';
+import { privateCreatorAllowed } from '#lib/event-pages/creators.js';
+import { privatePresentation } from '#lib/event-pages/private.js';
+import { eventPage, pinned, type PageRef } from '#lib/event-pages/page.js';
 import { authorizePage, type Change } from '#lib/event-pages/answer.server.js';
 import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
@@ -192,12 +193,21 @@ function arePictures(media: unknown): boolean {
  *  space of its own. */
 export async function savePrivateEvent(
 	caller: CallerSession,
-	input: { rkey: string; record: Record<string, unknown> }
+	input: {
+		rkey: string;
+		record: Record<string, unknown>;
+		pageChange?: { from: string | null; to: PageRef | null };
+	}
 ): Promise<{ uri: string; cid: string }> {
 	requireHost(caller);
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
-	// No private authoring while private playback is unavailable. An unrelated edit
-	// preserves existing metadata from the Space itself, never from the browser.
+	// Only an explicit change can replace or remove a pin. Omission always preserves it.
+	const change = input.pageChange;
+	if (
+		change &&
+		(!privateCreatorAllowed(caller.did) || (change.to && !pinned(change.to, caller.did)))
+	)
+		throw new PrivateEventRefused('not-an-event');
 	const echoed = record.atmoPage !== undefined;
 	delete record.atmoPage;
 	// A PDS doesn't validate a space record at all.
@@ -209,9 +219,10 @@ export async function savePrivateEvent(
 	try {
 		// Kit carries extension fields through edits. An echo can only refer to an
 		// existing event: never create a new Space for a proposed page.
-		const space = echoed
-			? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
-			: await ensurePrivateSpace(caller, address.spaceKey);
+		const space =
+			echoed || change?.from
+				? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
+				: await ensurePrivateSpace(caller, address.spaceKey);
 		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
 		// must be what is stored now.
 		const stored = await reader.get({
@@ -227,7 +238,10 @@ export async function savePrivateEvent(
 				throw new PrivateEventRefused('not-an-event');
 		}
 		keepUnshown(record, stored?.value);
-		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
+		if (change) {
+			if ((stored?.cid ?? null) !== change.from) throw new PrivateEventRefused('changed');
+			if (change.to) record.atmoPage = { uri: change.to.uri, cid: change.to.cid };
+		} else if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -556,9 +570,9 @@ export async function readPrivateEventForEdit(
 ): Promise<FlatEventRecord | null> {
 	requireHost(caller);
 	const event = await readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
-	// The editor cannot change a private page. Keep even legacy or unsupported
-	// metadata out of its draft and restore it from the Space at save time.
-	if (event) Reflect.deleteProperty(event, 'atmoPage');
+	// Opaque or disabled pins stay out of the editor. Save restores them from the Space.
+	if (event && (!privateCreatorAllowed(caller.did) || !eventPage(event, caller.did)))
+		Reflect.deleteProperty(event, 'atmoPage');
 	return event;
 }
 
@@ -642,13 +656,32 @@ async function saveAnswer(
 	return saved;
 }
 
-/** Server policy for isolated pages. No remote entry point while isolation is unavailable.
- * Check membership live, even for cancellation. Space writes have no swapRecord option. */
+/** Custom playback bypasses cached projections. Read only the live event and the caller's slot. */
+export async function readMemberPresentation(caller: CallerSession, address: EventAddress) {
+	requireAccess(caller, address.host);
+	if (!privateCreatorAllowed(address.host)) return null;
+	const reader = credentialSpaceReader(caller);
+	const event = await readEvent(reader, address);
+	const presentation = event && privatePresentation(event, address.host, address.rkey);
+	if (!presentation) return null;
+	const answer = await reader.get(ownRsvp(caller, address));
+	const status = answer?.value.$type === RSVP_COLLECTION ? rsvpStatus(address, answer.value) : null;
+	if (answer && (!status || status === 'notgoing')) return null;
+	return {
+		presentation,
+		member: {
+			account: caller.did,
+			initial: status && status !== 'notgoing' ? { status, rkey: address.rkey } : null
+		}
+	};
+}
+
+/** Check membership live, even for cancellation. Space writes have no swapRecord option. */
 export async function answerPrivatePage(caller: CallerSession, host: string, change: Change) {
 	const address = singleEvent(host, change.rkey);
 	requireAccess(caller, host);
 	if (
-		!creatorAllowed(host) ||
+		!privateCreatorAllowed(host) ||
 		change.account !== caller.did ||
 		change.uri !== eventUri(address) ||
 		change.space !== eventSpace(address)
@@ -657,7 +690,9 @@ export async function answerPrivatePage(caller: CallerSession, host: string, cha
 	}
 	const reader = credentialSpaceReader(caller);
 	const event = await readEvent(reader, address);
-	authorizePage(change, host, event && { uri: event.uri, cid: event.cid, value: event });
+	if (!event || !privatePresentation(event, host, change.rkey))
+		throw new PrivateEventRefused('refused');
+	authorizePage(change, host, { uri: event.uri, cid: event.cid, value: event });
 	const slot = ownRsvp(caller, address);
 	const current = await reader.get(slot);
 	if (

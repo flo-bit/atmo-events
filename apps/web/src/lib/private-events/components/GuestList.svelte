@@ -11,12 +11,14 @@
 		rkey,
 		guests,
 		capped = false,
+		custom = false,
 		inviteLinks = null
 	}: {
 		rkey: string;
 		guests: Guest[];
 		capped?: boolean;
 		/** The host's links that still work; null when they couldn't be read. */
+		custom?: boolean;
 		inviteLinks?: InviteLinkInfo[] | null;
 	} = $props();
 
@@ -67,7 +69,7 @@
 		Anyone with an invite link can see this event and joins by answering. Revoking a link keeps the
 		people who already joined.
 	</p>
-	<InviteLinks {rkey} links={inviteLinks} />
+	<InviteLinks {rkey} links={inviteLinks} {custom} />
 	<form class="mt-3 flex gap-2" onsubmit={add}>
 		<Input
 			name="guest-handle"

@@ -19,6 +19,10 @@ export function creatorAllowed(did: string) {
 	return creators().includes(did);
 }
 
+export function privateCreatorAllowed(did: string) {
+	return import.meta.env.VITE_PRIVATE_EVENT_TILES === '1' && creatorAllowed(did);
+}
+
 // Only the resolved envelope identifies the repository, never a handle, viewer,
 // or a field of the author-controlled record value.
 export function allowedPublicEvent(record: { did: string; uri: string; rkey: string }) {

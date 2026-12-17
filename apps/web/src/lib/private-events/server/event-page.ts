@@ -24,10 +24,9 @@ const NOT_EDITABLE = "This event isn't available.";
  *  `notAvailable` is what the page says then, byte for byte the same for an event that isn't
  *  there, so someone kept out can't tell the two apart. Each step before the read is the same at
  *  any address, so it says nothing about whether this event exists. */
-export async function loadEventPage(
+export async function eventAccess(
 	{ params, locals, url, setHeaders }: EventPageRequest,
-	notAvailable: string,
-	read: (caller: CallerSession, host: string) => Promise<PrivateEventPage | null>
+	notAvailable: string
 ) {
 	setHeaders({ 'cache-control': 'no-store' });
 	const host = await getActor(params.actor, timeLimitedNetwork());
@@ -49,6 +48,18 @@ export async function loadEventPage(
 			spacesServer: spacesServer()
 		};
 	}
+	return { view: 'authorized' as const, caller, host, isHost };
+}
+
+export async function loadEventPage(
+	request: EventPageRequest,
+	notAvailable: string,
+	read: (caller: CallerSession, host: string) => Promise<PrivateEventPage | null>
+) {
+	const access = await eventAccess(request, notAvailable);
+	if (access.view !== 'authorized') return access;
+	const { caller, host, isHost } = access;
+	const { params } = request;
 	const found = await read(caller, host).catch((e) => {
 		console.error(`[private-events] event unread for its page: ${errorKind(e)}`);
 		error(503, 'This event could not be read right now. Try again shortly.');
@@ -59,7 +70,6 @@ export async function loadEventPage(
 
 	const { event, host: hostPerson, viewerStatus, ...rest } = found;
 	return {
-		...base,
 		view: 'event' as const,
 		pageTitle: event.name,
 		eventData: event,

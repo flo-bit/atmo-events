@@ -29,7 +29,11 @@ export const handle: Handle = async (input) => {
 	const response = await getAuth().handle(input);
 	// An invite link's page and every command's answer (a link is opened and answered by command):
 	// never indexed, and no address of theirs handed on to another site.
-	if (event.isRemoteRequest || event.url.pathname.startsWith('/invite/')) {
+	if (
+		event.isRemoteRequest ||
+		event.url.pathname.startsWith('/invite/') ||
+		/^\/p\/[^/]+\/private\/[^/]+\/page\/?$/.test(event.url.pathname)
+	) {
 		return withHeaders(response, PRIVATE_HEADERS);
 	}
 	return response;
