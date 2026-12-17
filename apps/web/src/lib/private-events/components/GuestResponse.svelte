@@ -26,7 +26,9 @@
 						? 'Too many tries. Wait a minute.'
 						: answer.state === 'host-away'
 							? 'The host needs to sign in again.'
-							: 'Couldn’t update your RSVP. Reopen the invitation and try again.';
+							: answer.state === 'reply-permission'
+								? 'RSVPs by name are paused until the host updates private event permissions.'
+								: 'Couldn’t update your RSVP. Reopen the invitation and try again.';
 				return;
 			}
 			checked = true;

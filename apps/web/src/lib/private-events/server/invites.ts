@@ -426,6 +426,7 @@ export async function guestResponse(
 				return again?.hostDid === invite.hostDid && again.eventKey === invite.eventKey;
 			}
 		);
+		if (reply === 'reply-permission') return { state: reply } as const;
 		return { state: 'ok', reply } as const;
 	} catch (e) {
 		return { state: e instanceof InviteHostError ? e.reason : 'unavailable' } as const;

@@ -85,9 +85,12 @@ enabling it. Development creates those tables on first use with the flag on. No 
 public indexing or backfill is required. The draft Lexicon is in
 `apps/web/lexicons/custom/rsvp/atmo/guestResponse.json`. It has not been published.
 
-1. In the host's Guests section, **Allow access to guest replies** requests an additional
-   `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`
-   grant. It is not part of any login preset. Granting it does not enable any event.
+1. While enabled, sign-in, signup and permission updates with **Private events** (hosting)
+   include `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`.
+   Guest-only requests and sign-ins without hosting do not add it. Older host grants still work
+   for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
+   requests the current host permissions. This resumes previously enabled replies if the grant
+   was missing. It never opts in a new event.
 2. **Enable RSVPs by name** opts in for that event's current CID across all its invite links.
    After editing the event, opt in again. Disabling stops guest reads, changes and cancellations
    through links, not signed-in RSVPs. The host can still read and remove replies. A response
@@ -122,10 +125,14 @@ serializes edits and deletions. Cancelling or removing frees the slot. Deleting 
 attempts to remove its settings and slots. Keep this database when changing builds: losing it
 loses receipt mappings, not the Space records.
 
-**Rollback:** unset the flag or set it to `0` and rebuild both bundles. This hides the controls
-and denies these commands, not the PDS records or previously issued grants. Disable opted-in
-events before rollback if they should stay off after reenabling. An account with the optional
-grant in its permission history may need a fresh ordinary login after rollback.
+**Rollback after rollout:** use `VITE_GUEST_RESPONSES=metadata pnpm build` for both Worker
+and browser. This keeps the scope declared for existing sessions and permission history, but
+removes it from new host login presets, hides the controls and denies guest response commands.
+Normal invitation access and account RSVPs remain available. Existing grants are not revoked,
+and permission upgrades may replay prior requests. Keep this setting while previously granted
+sessions or request histories may exist. Unset or `VITE_GUEST_RESPONSES=0` is the pre-rollout
+default with no declaration, not a rollback for those sessions. Keep the tables and Space records.
+Disable opted-in events before rollback if they should stay off after reenabling.
 
 **Local evidence:** a disposable Terrarium 0.15.0 probe with Chromium consent, DPoP, the same
 synthetic host and client, no published Lexicon and no external network exercised both Cirrus

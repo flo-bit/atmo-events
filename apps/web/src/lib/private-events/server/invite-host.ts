@@ -11,7 +11,7 @@
 //      policy to see it is still a single private event's;
 //   4. read one picture from the host's own repo in that space, after reading the event's record
 //      to see that it cites the picture, by CID, in a way atmo would serve;
-//   5. with a separate grant and per-event opt-in, manage just the browser's guest response.
+//   5. with the host's reply permission and per-event opt-in, manage just the browser's guest response.
 //
 // Nothing in a request chooses the account to restore, the repo or the space: they come from the
 // link's row, which only a proven secret selects (`VerifiedInvite`). The person looked for or
@@ -62,11 +62,11 @@ export class InviteHostError extends Error {
 }
 
 /** What a PDS names a request its grant has no scope for. */
-const SCOPE_MISSING: Record<string, true> = {
-	ScopeMissingError: true,
-	insufficient_scope: true,
-	InsufficientScope: true
-};
+const SCOPE_MISSING = new Set(['ScopeMissingError', 'insufficient_scope', 'InsufficientScope']);
+function missingScope(e: unknown) {
+	return e instanceof XrpcError && e.status === 403 && SCOPE_MISSING.has(e.error ?? '');
+}
+
 /** What it names an event, a space or a repo that is not there. */
 const NOT_THERE: Record<string, true> = {
 	RecordNotFound: true,
@@ -92,7 +92,7 @@ async function sort(hostDid: Did, e: unknown): Promise<InviteHostError> {
 	if (e instanceof XrpcTooLong) return new InviteHostError('unavailable');
 	if (e instanceof XrpcError) {
 		if (e.status === 400 && e.error && NOT_THERE[e.error]) return new InviteHostError('gone');
-		if (e.status === 403 && e.error && SCOPE_MISSING[e.error]) {
+		if (missingScope(e)) {
 			return new InviteHostError('host-away');
 		}
 		// A 401 also comes back when the token could not be refreshed just now, or when the host
@@ -217,8 +217,8 @@ export async function invitedReply(
 		throw new InviteHostError('gone');
 	return asHost(invite, 'guest response', async (handle, getScope) => {
 		const scope = await getScope();
-		if (!holdsHostGrant(scope, invite.hostDid) || !holdsResponseGrant(scope, invite.hostDid))
-			throw new InviteHostError('host-away');
+		if (!holdsHostGrant(scope, invite.hostDid)) throw new InviteHostError('host-away');
+		if (!holdsResponseGrant(scope, invite.hostDid)) return 'reply-permission' as const;
 		const space = privateEventSpace(invite.hostDid, invite.eventKey);
 		const info = await xrpc(handle, 'com.atproto.space.getSpace', { query: { space } }, CAPPED);
 		if (info.space !== space || policyRefusal(info.policy)) throw new InviteHostError('gone');
@@ -235,9 +235,15 @@ export async function invitedReply(
 			if (input.action === 'save') throw new InviteHostError('unavailable');
 			return null;
 		}
-		return withSlot(db, invite, key, input.action === 'cancel', () =>
-			oneReply(handle, invite, cid, key, input, recheck)
-		);
+		try {
+			return await withSlot(db, invite, key, input.action === 'cancel', () =>
+				oneReply(handle, invite, cid, key, input, recheck)
+			);
+		} catch (e) {
+			// Only this operation targets the guestResponse collection.
+			if (missingScope(e)) return 'reply-permission' as const;
+			throw e;
+		}
 	});
 }
 

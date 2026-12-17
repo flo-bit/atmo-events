@@ -170,6 +170,23 @@ describe('an invite link’s page', () => {
 		expect(mocks.showLogin).not.toHaveBeenCalled();
 	});
 
+	it('keeps login available when the host needs updated reply permissions', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		mocks.open.mockResolvedValue({
+			...invited(),
+			guestOffer: { cid: 'bafyevent', hasReceipt: false }
+		});
+		mocks.respond.mockResolvedValue({ state: 'reply-permission' });
+		show();
+		await page.getByRole('button', { name: 'RSVP with a name' }).click();
+		await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
+		await page.getByRole('button', { name: 'Save RSVP' }).click();
+		await expect.element(page.getByText(/paused until the host updates/)).toBeVisible();
+		await page.getByRole('button', { name: 'Log in to RSVP' }).click();
+		expect(mocks.showLogin).toHaveBeenCalledOnce();
+		expect(mocks.answer).not.toHaveBeenCalled();
+	});
+
 	it('offers a signed-out holder the sign-in', async () => {
 		show();
 		await page.getByRole('button', { name: 'Log in to RSVP' }).click();

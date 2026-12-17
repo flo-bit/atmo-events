@@ -32,7 +32,7 @@ The production Worker is configured for private reports to @moderation.atmo.foun
 
 ### Optional private RSVPs by name
 
-Off by default. `VITE_GUEST_RESPONSES=1` enables replies by name and the host controls at build time, independently of private templates. Apply the second invites migration first. The host must separately grant access and opt in for each event. Names and responses, including declines, are visible to Space members. See [invite links](docs/invite-links.md#optional-rsvps-by-name) for setup, limits and rollback.
+Off by default. `VITE_GUEST_RESPONSES=1` enables replies by name and the host controls at build time, independently of private templates. Apply the second invites migration first. Private host permissions include replies by name while enabled. Hosts still opt in for each event. For rollback after rollout, rebuild with `VITE_GUEST_RESPONSES=metadata` to retain the OAuth declaration without enabling replies. Names and responses, including declines, are visible to Space members. See [invite links](docs/invite-links.md#optional-rsvps-by-name) for setup, limits and rollback.
 
 ### Experimental event pages
 

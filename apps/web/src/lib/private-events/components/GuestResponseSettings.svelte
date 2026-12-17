@@ -3,7 +3,7 @@
 	import { Button } from '@atmo-dev/kit';
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { manageGuestReplies } from '../guest-responses.remote';
-	import { GUEST_RESPONSE_SCOPE } from '../scopes';
+	import { HOST_SCOPES } from '../scopes';
 	import { ANSWER_WORDS } from '../ids';
 	import type { HostReplies } from '../guest-responses';
 
@@ -16,7 +16,7 @@
 		failure = false;
 		try {
 			if (action === 'grant') {
-				await requestPermissions([GUEST_RESPONSE_SCOPE], { returnTo: location.pathname });
+				await requestPermissions([...HOST_SCOPES], { returnTo: location.pathname });
 				action = 'list';
 			}
 			data = await manageGuestReplies(
@@ -40,8 +40,13 @@
 			responses, including “Not going”. Editing the event turns this off.
 		</p>
 		{#if !data.granted}
+			{#if data.enabled}
+				<p role="status">
+					RSVPs by name are paused. Update private event permissions to resume them.
+				</p>
+			{/if}
 			<Button size="sm" variant="secondary" disabled={busy} onclick={() => run('grant')}
-				>Allow access to guest replies</Button
+				>Update private event permissions</Button
 			>
 		{:else if !data.enabled}
 			<Button size="sm" variant="secondary" disabled={busy} onclick={() => run('enable')}

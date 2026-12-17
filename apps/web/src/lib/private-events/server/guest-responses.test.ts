@@ -65,6 +65,8 @@ const handle = vi.fn(async (path: string, init: RequestInit) => {
 		});
 	if (url.pathname.endsWith('.getRecord')) {
 		await beforeWrite();
+		if (!holdsResponseGrant(granted, hostDid))
+			return Response.json({ error: 'InsufficientScope' }, { status: 403 });
 		return records.has(key)
 			? Response.json({
 					uri: `${space}/${hostDid}/${collection}/${key}`,
@@ -170,7 +172,43 @@ it('defers guest offers and receipts to the verified native handoff and fails cl
 	expect(handle.mock.calls.some(([path]) => path.endsWith('.putMembers'))).toBe(false);
 });
 
-it('requires a separate host grant and accepts the normalized issued scope', () => {
+it('keeps old host invitations usable and resumes existing opt-ins after a host update', async () => {
+	const a = browser();
+	granted = HOST_SCOPE;
+	expect(await openInvite(a, link)).toMatchObject({ state: 'event' });
+	const old = { ...host, scope: granted };
+	expect(await manageReplies(old, { action: 'list', rkey: eventKey })).toEqual({
+		enabled: true,
+		granted: false,
+		replies: []
+	});
+	await expect(manageReplies(old, { action: 'enable', rkey: eventKey })).rejects.toThrow();
+	expect(await save(a)).toEqual({ state: 'reply-permission' });
+	expect(records.size).toBe(0);
+	granted = scope;
+	expect(await save(a)).toMatchObject({ state: 'ok' });
+	vi.stubEnv('VITE_GUEST_RESPONSES', 'metadata');
+	const b = browser();
+	const view = await openInvite(b, link);
+	expect(view.state).toBe('event');
+	expect(view).not.toHaveProperty('guestOffer');
+	expect(b.jar.has(RECEIPT_COOKIE)).toBe(false);
+	expect(await save(a)).toEqual({ state: 'invalid' });
+	await expect(manageReplies(host, { action: 'list', rkey: eventKey })).rejects.toThrow();
+	expect(records.size).toBe(1);
+});
+
+it('distinguishes a reply collection scope refusal after token refresh from a lost session', async () => {
+	const a = browser();
+	await openInvite(a, link);
+	beforeWrite = async () => {
+		granted = HOST_SCOPE;
+	};
+	expect(await save(a)).toEqual({ state: 'reply-permission' });
+	expect(records.size).toBe(0);
+});
+
+it('checks the reply permission independently and accepts the normalized issued scope', () => {
 	expect(holdsResponseGrant(HOST_SCOPE, hostDid)).toBe(false);
 	expect(holdsResponseGrant(GUEST_RESPONSE_SCOPE.replace('self', '*'), hostDid)).toBe(false);
 	expect(holdsResponseGrant(GUEST_RESPONSE_SCOPE.replace('&action=delete', ''), hostDid)).toBe(
@@ -257,7 +295,9 @@ it('fails closed on flag, rate limits, absent receipt, wrong link, stale proof, 
 	expect(await guestResponse(a, { ...link, cid, secret: null, reply })).toEqual({
 		state: 'invalid'
 	});
-	granted = HOST_SCOPE;
+	granted = 'atproto';
+	expect(await save(a)).toEqual({ state: 'host-away' });
+	mocks.restoreSession.mockResolvedValueOnce(null);
 	expect(await save(a)).toEqual({ state: 'host-away' });
 	granted = scope;
 	policy.publicRead = true;

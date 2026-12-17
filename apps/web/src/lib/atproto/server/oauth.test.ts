@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
 import { scopes, signUpPDS } from '../settings';
 import { dev } from '$app/env';
-import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { DECLARED_HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
 
 const mocks = vi.hoisted(() => ({
 	create: vi.fn<(config: AtprotoAuthConfig) => unknown>(() => ({
@@ -42,7 +42,7 @@ describe('OAuth library configuration', () => {
 				origin: 'https://atmo.example',
 				cookieSecret: 'secret',
 				clientAssertionKey: 'private-key',
-				scope: [...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE],
+				scope: [...scopes, ...DECLARED_HOST_SCOPES, LEGACY_BETA_SCOPE],
 				signupPDS: signUpPDS[dev ? 'development' : 'production'],
 				devPort: 5454,
 				redirectPath: '/oauth/callback'
