@@ -9,6 +9,13 @@ import {
 	gifHostRequests,
 	loadButton
 } from '#lib/private-events/held-embeds.fixture.js';
+import {
+	importButton,
+	importDialog,
+	importFrom,
+	imported,
+	stubImportService
+} from '#lib/components/import.fixture.js';
 import '../../../app.css';
 import CreatePage from './+page.svelte';
 
@@ -17,6 +24,8 @@ const { mocks } = vi.hoisted(() => ({
 		savePrivateEvent: vi.fn(async () => ({ uri: 'at://x', cid: 'cid' })),
 		putRecord: vi.fn(async () => ({ uri: 'at://x', cid: 'cid' })),
 		uploadBlob: vi.fn(),
+		creatorAllowed: vi.fn(() => false),
+		ownPages: vi.fn(),
 		requestPermissions: vi.fn(async () => {}),
 		user: {
 			isLoggedIn: true,
@@ -27,7 +36,8 @@ const { mocks } = vi.hoisted(() => ({
 	}
 }));
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
-vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: vi.fn(), uploadPage: vi.fn() }));
+vi.mock('#lib/event-pages/creators.js', () => ({ creatorAllowed: mocks.creatorAllowed }));
+vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: mocks.ownPages, uploadPage: vi.fn() }));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	savePrivateEvent: mocks.savePrivateEvent,
 	cancelPrivateEvent: vi.fn()
@@ -69,19 +79,12 @@ function at(search: string) {
 	appPage.url = new URL(`https://atmo.rsvp/create${search}`);
 }
 
-/** An event already filled in, the way an import leaves one for the page, so a test can publish
- *  it without typing into the editor. */
-function filledIn(more: { description?: string } = {}) {
-	sessionStorage.setItem(
-		'atmo:event-import-prefill',
-		JSON.stringify({
-			name: 'Dinner',
-			startsAt: '2099-01-01T18:00:00.000Z',
-			endsAt: '2099-01-01T20:00:00.000Z',
-			timezone: 'UTC',
-			...more
-		})
-	);
+/** Fills the event in through the page's own import, so a test can publish it without typing
+ *  into the editor. */
+async function filledIn(more: { description?: string } = {}) {
+	service.answer(imported(more));
+	await importFrom();
+	await expect.element(importDialog()).not.toBeInTheDocument();
 }
 
 function choice(name: string) {
@@ -112,13 +115,90 @@ async function pasteIntoDescription(text: string) {
 		);
 }
 
+let service: ReturnType<typeof stubImportService>;
+beforeEach(() => {
+	service = stubImportService();
+});
+
 afterEach(() => {
+	service.restore();
 	at('');
 	sessionStorage.clear();
 	mocks.savePrivateEvent.mockClear();
 	mocks.putRecord.mockClear();
 	mocks.uploadBlob.mockReset();
+	mocks.creatorAllowed.mockReset();
+	mocks.ownPages.mockReset();
 	mocks.requestPermissions.mockClear();
+});
+
+describe('the Import event button on /create', () => {
+	it('sits at the top, in line with the editor, on a wide screen and a phone', async () => {
+		for (const [width, height] of [
+			[1280, 1000],
+			[390, 844]
+		]) {
+			await page.viewport(width, height);
+			const screen = await render(CreatePage, { data: data() } as never);
+			const button = importButton().element().getBoundingClientRect();
+			const name = page.getByRole('textbox', { name: 'Event name', exact: true }).element();
+			const form = name.closest('form')!.getBoundingClientRect();
+			// Above the event's name, its label flush with the editor's right edge, and on screen.
+			expect(button.bottom).toBeLessThanOrEqual(name.getBoundingClientRect().top);
+			const label = importButton().element().querySelector('svg')!.parentElement!;
+			const padding = parseFloat(getComputedStyle(label).paddingRight);
+			expect(Math.abs(button.right - padding - form.right)).toBeLessThan(2);
+			expect(button.left).toBeGreaterThanOrEqual(0);
+			expect(button.top).toBeGreaterThanOrEqual(0);
+			// Nothing of it overlaps the cover or the event's name.
+			const cover = page.getByRole('img').first().query()?.getBoundingClientRect();
+			if (cover) expect(button.bottom <= cover.top || button.right <= cover.left).toBe(true);
+			await screen.unmount();
+		}
+		await page.viewport(1280, 1000);
+	});
+
+	it('is not there while signed out', async () => {
+		mocks.user.isLoggedIn = false;
+		try {
+			render(CreatePage, { data: data() } as never);
+			await expect.element(page.getByText('Log in to create an event.')).toBeVisible();
+			expect(importButton().elements()).toHaveLength(0);
+		} finally {
+			mocks.user.isLoggedIn = true;
+		}
+	});
+});
+
+describe('custom pages on /create', () => {
+	it('keeps the picker out of the editor for other creators', async () => {
+		await render(CreatePage, { data: data() } as never);
+		await expect.element(importButton()).toBeVisible();
+		expect(page.getByRole('button', { name: 'Custom page' }).query()).toBeNull();
+	});
+
+	it('lets the creator pin an invitation to an imported public event but not a private one', async () => {
+		const pin = {
+			uri: `at://${mocks.user.did}/ing.dasl.masl/page`,
+			cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+		};
+		mocks.creatorAllowed.mockReturnValue(true);
+		mocks.ownPages.mockResolvedValue({ choices: [{ name: 'Orchard', ...pin }], allowed: true });
+		await render(CreatePage, { data: data() } as never);
+		await filledIn();
+		await page.getByRole('button', { name: 'Custom page' }).click();
+		await page.getByRole('button', { name: 'Orchard' }).click();
+		await choosePrivate();
+		expect(page.getByRole('button', { name: 'Replace', exact: true }).query()).toBeNull();
+		await choice('Public').click();
+		await expect.element(page.getByRole('button', { name: 'Replace', exact: true })).toBeVisible();
+		await publish().click();
+		await expect
+			.poll(() => mocks.putRecord)
+			.toHaveBeenCalledWith(
+				expect.objectContaining({ record: expect.objectContaining({ atmoPage: pin }) })
+			);
+	});
 });
 
 describe('choosing who can see it on /create', () => {
@@ -187,8 +267,8 @@ describe('choosing who can see it on /create', () => {
 		['Public', true],
 		['Unlisted', false]
 	])('publishes an event picked as %s with that answer in its record', async (name, listed) => {
-		filledIn();
 		render(CreatePage, { data: data() } as never);
+		await filledIn();
 		await choice('Unlisted').click();
 		await choice(name).click();
 		await publish().click();
@@ -205,8 +285,8 @@ describe('choosing who can see it on /create', () => {
 
 describe('publishing a private event on /create', () => {
 	it('saves it in the host’s own space, never publicly', async () => {
-		filledIn();
 		render(CreatePage, { data: data() } as never);
+		await filledIn();
 		await choosePrivate();
 		await publish().click();
 		await expect
@@ -216,8 +296,8 @@ describe('publishing a private event on /create', () => {
 	});
 
 	it('publishes publicly when the host goes back to Public', async () => {
-		filledIn();
 		render(CreatePage, { data: data() } as never);
+		await filledIn();
 		await choosePrivate();
 		await choice('Public').click();
 		await publish().click();
@@ -239,8 +319,8 @@ describe('a private event’s picture on /create', () => {
 
 	it('is uploaded through the host’s own sign-in and saved with the event', async () => {
 		mocks.uploadBlob.mockResolvedValue(uploaded);
-		filledIn();
 		render(CreatePage, { data: data() } as never);
+		await filledIn();
 		await choosePrivate();
 		await publish().click();
 		await expect.poll(() => mocks.savePrivateEvent).toHaveBeenCalled();
@@ -251,8 +331,8 @@ describe('a private event’s picture on /create', () => {
 	it('does not stop the event being created when the cover won’t upload', async () => {
 		mocks.uploadBlob.mockRejectedValue(new Error('upload refused'));
 		const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		filledIn();
 		render(CreatePage, { data: data() } as never);
+		await filledIn();
 		await choosePrivate();
 		await publish().click();
 		await expect.poll(() => mocks.savePrivateEvent).toHaveBeenCalled();
@@ -267,8 +347,8 @@ describe('a link in a private event’s description on /create', () => {
 
 	it('asks nothing of a GIF host until the host loads the GIF', async () => {
 		at('?audience=private');
-		filledIn({ description: DESCRIPTION_WITH_GIF });
 		render(CreatePage, { data: data() } as never);
+		await filledIn({ description: DESCRIPTION_WITH_GIF });
 		await expect.element(page.getByText('Bring snacks', { exact: false })).toBeVisible();
 		await embedSettled();
 		expect(gifHostRequests()).toEqual([]);

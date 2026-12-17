@@ -116,7 +116,8 @@ describe('profile actions', () => {
 		const html = markup();
 		expect(html).toContain('Your events');
 		expect(html).toContain('Join events');
-		expect(html).toContain('Create event');
+		// Straight to the editor, with no chooser on the way.
+		expect(html.replace(/<!--.*?-->/g, '')).toMatch(/<a href="\/create"[^>]*>\s*Create event/);
 		expect(html).toContain("You haven't created or attended any events yet.");
 		expect(html).not.toContain('This person hasn');
 	});

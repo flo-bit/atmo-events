@@ -2,7 +2,7 @@
 	import EventCard from './HostedEventCard.svelte';
 	import { Button, Icon, Modal } from '@atmo-dev/kit';
 	import { CalendarPlus } from '@sketchyicons/svelte';
-	import { createEventModalState } from '#lib/components/CreateEventModal.svelte';
+	import { resolve } from '$app/paths';
 	import type { FlatEventRecord } from '#lib/contrail.js';
 
 	let {
@@ -59,9 +59,7 @@
 			</p>
 			<div class="mt-6 flex justify-center gap-3">
 				<Button href="/events">Join events</Button>
-				<Button onclick={() => createEventModalState.show()} variant="secondary">
-					Create event
-				</Button>
+				<Button href={resolve('/(app)/create')} variant="secondary">Create event</Button>
 			</div>
 		</div>
 	{:else}

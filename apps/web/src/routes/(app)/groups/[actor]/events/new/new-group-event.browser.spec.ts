@@ -172,3 +172,17 @@ describe('a refused group event', () => {
 		await expect.element(publish()).toBeEnabled();
 	});
 });
+
+describe('local drafts on a new group event', () => {
+	it('keeps none: drafts are off here', async () => {
+		localStorage.clear();
+		render(NewGroupEventPage, { data: data() } as never);
+		const name = page.getByRole('textbox', { name: 'Event name', exact: true });
+		await expect.element(name).toBeVisible();
+		await name.fill('Not kept');
+		await new Promise((done) => setTimeout(done, 300));
+		expect(
+			Object.keys(localStorage).filter((key) => key.startsWith('atmo-kit:event-draft:'))
+		).toEqual([]);
+	});
+});

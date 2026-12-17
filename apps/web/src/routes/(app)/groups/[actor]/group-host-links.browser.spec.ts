@@ -15,6 +15,8 @@ vi.mock('#lib/groups/members.remote.js', () => ({
 	confirmMember: vi.fn()
 }));
 vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: vi.fn() }));
+// The shared event card checks whether the viewer owns the event.
+vi.mock('#lib/atproto/auth.svelte.js', () => ({ user: { did: null } }));
 vi.mock('#lib/components/LoginModal.svelte', () => ({ atProtoLoginModalState: { show: vi.fn() } }));
 vi.mock('#lib/contrail/events.remote.js', () => ({ loadMoreEvents: vi.fn() }));
 

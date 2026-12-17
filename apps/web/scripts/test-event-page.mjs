@@ -136,7 +136,7 @@ try {
 						export const resolve = () => '/';
 						const noop = () => {};
 						export {noop as default,noop as afterNavigate,noop as signInReturnTo,
-						noop as createEventModalState,noop as StarterPackButton,
+						noop as StarterPackButton,
 						noop as createInAppAdapter,noop as openStarterPack,noop as loadEventAttendees,noop as notifyContrailOfUpdate};
 						export {default as EventView} from '/Native.svelte';`;
 					if (id === resolve(root, 'Native.svelte')) return '<p>Standard event</p>';

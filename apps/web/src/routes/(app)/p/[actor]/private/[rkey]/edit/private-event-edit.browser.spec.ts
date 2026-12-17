@@ -93,3 +93,17 @@ describe('editing a private event', () => {
 		expect(sources.filter((src) => src.includes('cdn.bsky.app'))).toEqual([]);
 	});
 });
+
+describe('local drafts on an edit of a private event', () => {
+	it('keeps none: drafts are off here', async () => {
+		localStorage.clear();
+		render(EditPage, { data: editView() } as never);
+		const name = page.getByRole('textbox', { name: 'Event name', exact: true });
+		await expect.element(name).toBeVisible();
+		await name.fill('Not kept');
+		await new Promise((done) => setTimeout(done, 300));
+		expect(
+			Object.keys(localStorage).filter((key) => key.startsWith('atmo-kit:event-draft:'))
+		).toEqual([]);
+	});
+});
