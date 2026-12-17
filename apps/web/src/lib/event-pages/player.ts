@@ -1,4 +1,5 @@
 import { creatorAllowed } from './creators';
+import { publicRsvpScope } from './folder';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
@@ -38,6 +39,7 @@ export type EventContext = {
 	rsvpRkey: string;
 	account?: string;
 	space?: string;
+	prompt?: (signal: AbortSignal) => Promise<'declined' | 'deferred'>;
 };
 
 export function bridge(
@@ -63,7 +65,20 @@ export function bridge(
 		rsvpRkey,
 		...(counts && { counts })
 	};
-	if (!account || !acceptsAnswers(value)) return { network, access: 'context' as const, params };
+	const eligible = acceptsAnswers(value);
+	if (!account || !eligible) {
+		return {
+			network,
+			access: 'context' as const,
+			params,
+			...(eligible &&
+				!account &&
+				network === 'standard' &&
+				context.prompt && {
+					signIn: { scope: publicRsvpScope, prompt: context.prompt }
+				})
+		};
+	}
 	const validate = (request: TileWrite) => answerFor(target, request, !!rsvp);
 	return {
 		network,

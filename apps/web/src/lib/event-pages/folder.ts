@@ -17,8 +17,9 @@ const mime = {
 	ico: 'image/x-icon'
 };
 const actions = 'action=create&action=update&action=delete';
+export const publicRsvpScope = `repo:${RSVP_COLLECTION}?${actions}`;
 export const pageScopes = [
-	`repo:${RSVP_COLLECTION}?${actions}`,
+	publicRsvpScope,
 	`space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${actions}`
 ];
 export type Asset = { path: string; bytes: Uint8Array<ArrayBuffer> };

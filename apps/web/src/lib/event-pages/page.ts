@@ -63,11 +63,15 @@ export function withPage(
 
 export function acceptsAnswers(value: unknown) {
 	const event = value as {
+		status?: string;
 		rsvpExpected?: boolean;
 		additionalData?: { externalSource?: { rsvpMode?: string } };
 	};
+	const status = typeof event?.status === 'string' ? event.status.trim().split('#').pop() : '';
 	return (
 		!!event &&
+		status !== 'cancelled' &&
+		status !== 'postponed' &&
 		event.rsvpExpected !== false &&
 		event.additionalData?.externalSource?.rsvpMode !== 'external_only'
 	);

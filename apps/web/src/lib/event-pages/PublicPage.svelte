@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { now } from '@atcute/tid';
 	import { Button } from '@atmo-dev/kit';
+	import LoginModal from '../components/LoginModal.svelte';
 	import { RSVP_COLLECTION } from '../private-events/ids';
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { bridge, publicHost } from './player';
@@ -38,8 +39,41 @@
 	const rkey = $derived(rsvp?.rkey ?? newKey);
 	let busy = false;
 	let closed = false;
+	type PromptResult = 'declined' | 'deferred';
+	// Kit aborts a prompt when its policy changes. Keep this event's snapshot through
+	// incidental refreshes; a different event CID or account remounts the keyed player.
+	let pending = $state.raw<{
+		policy: ReturnType<typeof bridge>;
+		settle: (result: PromptResult) => void;
+	} | null>(null);
+	async function prompt(signal: AbortSignal): Promise<PromptResult> {
+		if (closed || signal.aborted || pending || account || !onanswer) return 'deferred';
+		return new Promise((resolve) => {
+			const abort = () => pending?.settle('deferred');
+			pending = {
+				policy: atproto,
+				settle(result) {
+					signal.removeEventListener('abort', abort);
+					resolve(result);
+					// Let Kit answer before publishing a queued context refresh, which
+					// would otherwise abort the request and turn dismissal into deferral.
+					if (result === 'declined') setTimeout(() => (pending = null), 0);
+					else pending = null;
+				}
+			};
+			signal.addEventListener('abort', abort, { once: true });
+		});
+	}
 	const atproto = $derived.by(() => {
-		const context = { event, value, account, rsvp, counts, rsvpRkey: rkey };
+		const context = {
+			event,
+			value,
+			account,
+			rsvp,
+			counts,
+			rsvpRkey: rkey,
+			prompt: onanswer ? prompt : undefined
+		};
 		const page = selection;
 		return bridge(context, async (status, signal) => {
 			if (
@@ -86,10 +120,16 @@
 			}
 		});
 	});
+	const policy = $derived(pending?.policy ?? atproto);
 	function finish(callback = onexit) {
 		if (closed) return;
 		closed = true;
 		callback();
+	}
+	// TilePlayer also fires onstop while being destroyed. Do not send the next
+	// keyed event to the native fallback during that teardown.
+	function stopped() {
+		queueMicrotask(() => finish());
 	}
 	function failed() {
 		finish(onfailure);
@@ -107,11 +147,15 @@
 				});
 		return () => {
 			closed = true;
+			pending?.settle('deferred');
 			void runtime?.host.stopAll();
 		};
 	});
 </script>
 
+{#if pending}
+	<LoginModal ondismiss={() => pending?.settle('declined')} />
+{/if}
 {#if !onanswer}
 	<div class="flex justify-end p-2">
 		<Button variant="secondary" onclick={onexit}>Close preview</Button>
@@ -124,7 +168,7 @@
 		pin
 		allowFullscreen={false}
 		title={String(value.name)}
-		onstop={() => finish()}
-		{...{ atproto, viewport: !!onanswer, autoplay: !onanswer, onerror: failed }}
+		onstop={stopped}
+		{...{ atproto: policy, viewport: !!onanswer, autoplay: !onanswer, onerror: failed }}
 	/>
 {/if}

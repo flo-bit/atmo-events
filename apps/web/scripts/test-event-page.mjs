@@ -85,6 +85,7 @@ try {
 	cleanup.defer(() => server.close());
 	await server.listen();
 	const origin = server.resolvedUrls.local[0];
+	const eventPath = 'p/host.test/e/3lzzzzzzzzzzz?via=invite';
 	const built = await build({
 		...base,
 		build: {
@@ -105,7 +106,16 @@ try {
 						['../contrail', './answer.remote'].includes(id)
 					)
 						return '\0fixture';
-					if (id.startsWith('#lib/event-pages/'))
+					if (id === '$app/state' || id === '../groups/ask-access') return '\0fixture';
+					if (
+						id.startsWith('#lib/event-pages/') ||
+						[
+							'#lib/components/LoginModal.svelte',
+							'#lib/atproto/auth.svelte.js',
+							'#lib/atproto/settings.js',
+							'#lib/groups/join-intent.js'
+						].includes(id)
+					)
 						return resolve(root, 'src/lib', id.slice(5).replace(/\.js$/, '.ts'));
 					if (id === '@atmo-dev/kit/events' && importer?.endsWith('/[rkey]/+page.svelte'))
 						return '\0fixture';
@@ -121,13 +131,12 @@ try {
 					// Use the actual layout and event route. Stub only the surrounding app services and native view.
 					if (id === '\0fixture')
 						return `
-						export const page = {data:{eventViewport:true},url:new URL(location.href)};
-						export const user = {did:window.fixture.account,isLoggedIn:true};
+						export const page = {data:{eventViewport:true,did:window.fixture.account},url:new URL(location.href)};
 						export const answerEvent = input => window.save(input);
 						export const resolve = () => '/';
 						const noop = () => {};
-						export {noop as default,noop as afterNavigate,noop as logout,noop as resumeLogin,
-						noop as atProtoLoginModalState,noop as createEventModalState,noop as StarterPackButton,
+						export {noop as default,noop as afterNavigate,noop as signInReturnTo,
+						noop as createEventModalState,noop as StarterPackButton,
 						noop as createInAppAdapter,noop as openStarterPack,noop as loadEventAttendees,noop as notifyContrailOfUpdate};
 						export {default as EventView} from '/Native.svelte';`;
 					if (id === resolve(root, 'Native.svelte')) return '<p>Standard event</p>';
@@ -137,8 +146,12 @@ try {
 							import Layout from './src/routes/(app)/+layout.svelte';
 							import Event from './src/routes/(app)/p/[actor]/e/[rkey]/+page.svelte';
 							const {event,did,value,totals} = window.fixture;
-							const data = {actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
-								pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}};
+							let data = $state.raw({actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
+								pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
+							window.rerender = () => { data = {...data, starterPacksEnabled:true}; };
+							window.closeEvent = (cid) => {
+								data = {...data, eventData:{...data.eventData,cid}, pageRecord:{...value,rsvpExpected:false}};
+							};
 						</script>
 						<Layout><Event {data}/></Layout>`;
 					if (id === resolve(root, 'entry.js'))
@@ -188,12 +201,13 @@ try {
 		selection,
 		value,
 		event,
-		account,
+		account: null,
 		initial: null,
 		totals: { going: 1, interested: 3 }
 	};
 	server.middlewares.use((request, response) => {
-		if (request.url !== '/' && request.url !== '/?native') return response.writeHead(404).end();
+		if (!['/', '/?native', '/' + eventPath].includes(request.url))
+			return response.writeHead(404).end();
 		response.setHeader('content-type', 'text/html');
 		response.end(
 			`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${styles}<body class="atmo min-h-dvh"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`
@@ -213,6 +227,7 @@ try {
 	page.on('console', (m) => {
 		if (m.type() === 'error') console.error(m.text().slice(0, 300));
 	});
+	const logins = [];
 	const pending = Promise.withResolvers();
 	await page.exposeFunction('save', async (change) => {
 		authorizePage(change, host, { ...event, value });
@@ -227,7 +242,15 @@ try {
 	await page.route('**/*', (route) => {
 		const url = new URL(route.request().url());
 		const headers = { 'access-control-allow-origin': '*' };
-		if (url.href === origin || url.href === origin + '?native') return route.continue();
+		if ([origin, origin + '?native', origin + eventPath].includes(url.href))
+			return route.continue();
+		if (url.href === origin + 'oauth/login' && route.request().method() === 'POST') {
+			// Simulate the provider returning the signed-in guest to the host's requested URL.
+			const request = route.request().postDataJSON();
+			logins.push(request);
+			fixture.account = account;
+			return route.fulfill({ json: { url: request.returnTo } });
+		}
 		if (url.origin + '/' === origin) {
 			const asset = assets.get(url.pathname);
 			if (!asset) return route.abort();
@@ -315,8 +338,87 @@ try {
 			document.dispatchEvent(new Event('visibilitychange'));
 		}, value);
 	}
-	await page.goto(origin);
+	for (const closed of [
+		{ rsvpExpected: false },
+		{ status: 'community.lexicon.calendar.event#cancelled' },
+		{ additionalData: { externalSource: { rsvpMode: 'external_only' } } }
+	]) {
+		fixture.value = { ...value, ...closed };
+		fixture.event = { ...event, cid: await hash(fixture.value) };
+		await page.goto(origin + eventPath);
+		const closedInvitation = await waitForInvitation();
+		assert.equal(await closedInvitation.getByRole('button').count(), 0);
+		assert.equal(await page.getByRole('dialog').count(), 0);
+	}
+	Object.assign(fixture, { value, event });
+	await page.goto(origin + eventPath);
 	let invitation = await waitForInvitation();
+	await assertViewport(390, 844);
+	const handle = page.getByRole('combobox', { name: 'Your handle' });
+	const rsvp = () => invitation.getByRole('button', { name: 'RSVP', exact: true });
+	await invitation.evaluate(() => {
+		window.responses = [];
+		window.addEventListener('message', ({ source, data }) => {
+			if (source === parent && data?.action === 'tiles-protocol-down-atproto-access-result')
+				window.responses.push(data.payload.result);
+		});
+	});
+	await rsvp().click();
+	await handle.waitFor();
+	await handle.fill('retry.test');
+	await page.evaluate(() => window.rerender());
+	await page.setViewportSize({ width: 430, height: 900 });
+	assert.equal(await handle.inputValue({ timeout: 2000 }), 'retry.test');
+	await page.keyboard.press('Escape');
+	await handle.waitFor({ state: 'hidden' });
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor();
+	assert.deepEqual(await invitation.evaluate(() => window.responses), ['declined']);
+	assert.equal(await invitation.locator('#message').textContent(), '');
+	assert.deepEqual(logins, []);
+	// A genuine second click after leaving a text field, still within Kit's six-second cooldown.
+	await page.waitForTimeout(1200);
+	await rsvp().click();
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor({ timeout: 2000 });
+	assert.equal(await page.getByRole('dialog').count(), 0);
+	assert.deepEqual(await invitation.evaluate(() => window.responses), ['declined', 'deferred']);
+	// Exercise a normal cancel and retry separately from the rapid repeat above.
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await handle.waitFor();
+	await page.keyboard.press('Escape');
+	await handle.waitFor({ state: 'hidden' });
+	await page.waitForTimeout(6200);
+	await rsvp().click();
+	await handle.waitFor({ timeout: 5000 });
+	const closedCid = await hash({ ...value, rsvpExpected: false });
+	await Promise.all([
+		page.waitForEvent('framedetached', (frame) => frame === invitation),
+		page.evaluate((cid) => window.closeEvent(cid), closedCid)
+	]);
+	await handle.waitFor({ state: 'hidden' });
+	invitation = await waitForInvitation();
+	assert.equal(await invitation.getByRole('button').count(), 0);
+	assert.equal(await page.getByRole('dialog').count(), 0);
+	assert.deepEqual(logins, []);
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await handle.fill('guest.test');
+	await page.getByRole('button', { name: 'Log in', exact: true }).click();
+	await Promise.all([
+		page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+		page.getByRole('button', { name: 'Continue to log in', exact: true }).click()
+	]);
+	assert.equal(logins.length, 1);
+	assert.equal(logins[0].handle, 'guest.test');
+	assert(logins[0].scope.includes('include:community.lexicon.calendar.authFull'));
+	assert.equal(logins[0].returnTo, '/' + eventPath);
+	assert.equal(page.url(), origin + eventPath);
+	invitation = await waitForInvitation();
+	await invitation.getByRole('button', { name: 'Going', exact: true }).waitFor();
+	assert.equal(await rsvp().count(), 0);
+	assert.deepEqual(writes, []);
 	await assertViewport(1440, 900);
 	await assertViewport(390, 844);
 	await assertViewport(390, 620);
@@ -387,7 +489,7 @@ try {
 		.waitFor({ state: 'detached', timeout: 10000 });
 	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: standard DASL, upload, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+		'Passed: standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();

@@ -141,6 +141,29 @@ describe('per-event write policy', () => {
 			).write
 		).toBeUndefined();
 	});
+	it('offers only public RSVP sign-in, without credentials or a write grant', () => {
+		const prompt = vi.fn();
+		const save = vi.fn();
+		const input = { event, value, rsvp: null, rsvpRkey: target.rkey, prompt };
+		const guest = bridge(input, save);
+		expect(guest).toEqual({
+			...bridge({ ...input, prompt: undefined }, save),
+			signIn: { scope: `repo:${RSVP_COLLECTION}?action=create&action=update&action=delete`, prompt }
+		});
+		expect(prompt).not.toHaveBeenCalled();
+		expect(save).not.toHaveBeenCalled();
+		const address = singleEvent(did, 'dinner');
+		for (const override of [
+			{ account },
+			{ value: { ...value, status: `${EVENT_COLLECTION}#cancelled` } },
+			{ value: { ...value, status: 'postponed' } },
+			{ value: { ...value, rsvpExpected: false } },
+			{ value: { ...value, additionalData: { externalSource: { rsvpMode: 'external_only' } } } },
+			{ space: eventSpace(address), event: { uri: eventUri(address), cid } },
+			{ event: { uri: eventUri(address), cid } }
+		])
+			expect(bridge({ ...input, ...override }, save)).not.toHaveProperty('signIn');
+	});
 	it('requires strict isolation and exact space; checks again after host confirmation', async () => {
 		const address = singleEvent(did, 'dinner');
 		const space = eventSpace(address);
