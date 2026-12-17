@@ -25,7 +25,6 @@ const { mocks } = vi.hoisted(() => ({
 		putRecord: vi.fn(async () => ({ uri: 'at://x', cid: 'cid' })),
 		uploadBlob: vi.fn(),
 		creatorAllowed: vi.fn(() => false),
-		ownPages: vi.fn(),
 		requestPermissions: vi.fn(async () => {}),
 		user: {
 			isLoggedIn: true,
@@ -40,7 +39,6 @@ vi.mock('#lib/event-pages/creators.js', () => ({
 	creatorAllowed: mocks.creatorAllowed,
 	privateCreatorAllowed: () => false
 }));
-vi.mock('#lib/event-pages/pages.remote', () => ({ ownPages: mocks.ownPages, uploadPage: vi.fn() }));
 vi.mock('#lib/private-events/private-events.remote', () => ({
 	savePrivateEvent: mocks.savePrivateEvent,
 	cancelPrivateEvent: vi.fn()
@@ -131,7 +129,6 @@ afterEach(() => {
 	mocks.putRecord.mockClear();
 	mocks.uploadBlob.mockReset();
 	mocks.creatorAllowed.mockReset();
-	mocks.ownPages.mockReset();
 	mocks.requestPermissions.mockClear();
 });
 
@@ -180,27 +177,17 @@ describe('custom pages on /create', () => {
 		expect(page.getByRole('button', { name: 'Custom page' }).query()).toBeNull();
 	});
 
-	it('lets the creator pin an invitation to an imported public event but not a private one', async () => {
-		const pin = {
-			uri: `at://${mocks.user.did}/ing.dasl.masl/page`,
-			cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
-		};
+	it('points eligible creators to the event page without adding a pin to an import', async () => {
 		mocks.creatorAllowed.mockReturnValue(true);
-		mocks.ownPages.mockResolvedValue({ choices: [{ name: 'Orchard', ...pin }], allowed: true });
 		await render(CreatePage, { data: data() } as never);
 		await filledIn();
-		await page.getByRole('button', { name: 'Custom page' }).click();
-		await page.getByRole('button', { name: 'Orchard' }).click();
+		await expect.element(page.getByText('Design invitation')).toBeVisible();
 		await choosePrivate();
-		expect(page.getByRole('button', { name: 'Replace', exact: true }).query()).toBeNull();
+		expect(page.getByText('Design invitation').query()).toBeNull();
 		await choice('Public').click();
-		await expect.element(page.getByRole('button', { name: 'Replace', exact: true })).toBeVisible();
 		await publish().click();
-		await expect
-			.poll(() => mocks.putRecord)
-			.toHaveBeenCalledWith(
-				expect.objectContaining({ record: expect.objectContaining({ atmoPage: pin }) })
-			);
+		await expect.poll(() => mocks.putRecord).toHaveBeenCalled();
+		expect(mocks.putRecord.mock.calls[0][0 as number]).not.toHaveProperty('record.atmoPage');
 	});
 });
 

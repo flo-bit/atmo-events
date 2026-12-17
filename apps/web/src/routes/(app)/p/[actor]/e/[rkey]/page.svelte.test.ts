@@ -162,6 +162,14 @@ it('does not server-render native content before custom playback', () => {
 	expect(native).toContain('href="/p/host/page/event"');
 	expect(native.indexOf('Open invitation')).toBeLessThan(native.indexOf('Meetup'));
 	expect(native.match(/Open invitation/g)).toHaveLength(1);
+	expect(native).not.toContain('Design invitation');
+	user.did = 'did:plc:257wekqxg4hyapkq6k47igmp';
+	const hosted = markup(undefined, undefined, false, undefined, false, true, false);
+	expect(hosted).toContain('Design invitation');
+	expect(hosted).toContain(`/p/${user.did}/e/event/design`);
+	expect(markup(undefined, undefined, false, undefined, false, true)).not.toContain(
+		'Design invitation'
+	);
 	expect(markup()).not.toContain('Open invitation');
 });
 

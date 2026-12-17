@@ -15,13 +15,21 @@ export function handleOrDid(viewer: EditorViewer): string {
 	return viewer.did ?? '';
 }
 
-export function createInAppAdapter(opts: { viewer: EditorViewer }): EditorAdapter {
+export function createInAppAdapter(opts: {
+	viewer: EditorViewer;
+	editing?: { did: string; rkey: string; cid: string };
+}): EditorAdapter {
 	const { viewer } = opts;
 	return {
 		features: { delete: true, recurring: true },
 		linkedRecords: createLinkedRecordsClient(),
 		async putRecord({ collection, rkey, record }) {
 			const response = await putRecord({
+				...(opts.editing &&
+				rkey === opts.editing.rkey &&
+				collection === 'community.lexicon.calendar.event'
+					? { editing: opts.editing }
+					: {}),
 				collection: collection as Parameters<typeof putRecord>[0]['collection'],
 				rkey,
 				record

@@ -13,13 +13,10 @@
 	import { PRIVATE_LINK_EMBEDS } from '#lib/private-events/embeds.js';
 	import { HOST_SCOPES } from '#lib/private-events/scopes.js';
 
-	import PagePicker from '#lib/event-pages/PagePicker.svelte';
 	import { creatorAllowed, privateCreatorAllowed } from '#lib/event-pages/creators.js';
-	import { withPage, type PageRef } from '#lib/event-pages/page.js';
+	import { withPage } from '#lib/event-pages/page.js';
 
 	let { data } = $props();
-	let publicPage = $state<PageRef | null>(null);
-	let privatePage = $state<PageRef | null>(null);
 
 	const PRIVATE = 'private';
 	// The permission step comes back here with Private asked for.
@@ -44,13 +41,8 @@
 	// The editor stays as it is when the choice changes, so what the host typed stays; only where
 	// the event is saved changes. The switch stays too, so a host can go back to Public.
 	let adapter = $derived.by(() => {
-		if (!isPrivate)
-			return withPage(createInAppAdapter({ viewer }), data.actorDid, () => publicPage);
-		return withVisibilitySwitch(
-			createPrivateEventAdapter({ ...viewer, canPostToBluesky: false }, () =>
-				privatePage ? { from: null, to: privatePage } : undefined
-			)
-		);
+		if (!isPrivate) return withPage(createInAppAdapter({ viewer }), data.actorDid, () => null);
+		return withVisibilitySwitch(createPrivateEventAdapter({ ...viewer, canPostToBluesky: false }));
 	});
 
 	// Choosing Private asks first, in a dialog, and the switch moves only on "Make it private". Back
@@ -92,11 +84,9 @@
 </script>
 
 {#snippet customPage()}
-	{#if isPrivate}
-		<PagePicker did={data.actorDid} privateEvent bind:selection={privatePage} />
-	{:else}
-		<PagePicker did={data.actorDid} bind:selection={publicPage} />
-	{/if}
+	<p class="text-base-500 text-sm">
+		After creating the event, choose <strong>Design invitation</strong> on its page.
+	</p>
 {/snippet}
 
 {#key draftKey}

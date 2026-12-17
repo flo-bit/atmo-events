@@ -69,6 +69,7 @@ const rkeySchema = v.optional(v.pipe(v.string(), v.regex(/^[a-zA-Z0-9._:~-]{1,51
 
 export const putRecord = command(
 	v.object({
+		editing: v.optional(v.object({ did: v.string(), rkey: v.string(), cid: v.string() })),
 		collection: collectionSchema,
 		rkey: rkeySchema,
 		record: v.record(v.string(), v.unknown())
@@ -77,16 +78,27 @@ export const putRecord = command(
 		const { locals } = getRequestEvent();
 		if (!locals.client || !locals.did) error(401, 'Not authenticated');
 
+		const { editing } = input;
+		if (
+			editing &&
+			(editing.did !== locals.did ||
+				editing.rkey !== input.rkey ||
+				input.collection !== EVENT_COLLECTION)
+		)
+			error(409, 'Reload this event.');
 		await assertWritePermission(input.collection, 'update');
 		const response = await locals.client.post('com.atproto.repo.putRecord', {
 			input: {
 				collection: input.collection,
 				repo: locals.did,
 				rkey: input.rkey || 'self',
-				...(await checkedPut(locals.client, locals.did, input))
+				...(await checkedPut(locals.client, locals.did, input)),
+				...(editing && { swapRecord: editing.cid })
 			}
 		});
 
+		if (!response.ok && editing && response.data.error === 'InvalidSwap')
+			error(409, 'This event changed. Reload before editing.');
 		if (!response.ok) error(response.status, 'Saving record failed');
 		return response.data;
 	}

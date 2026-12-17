@@ -38,8 +38,7 @@ export const answerInvitationPage = command(
 export const savePrivateEvent = command(
 	v.object({
 		rkey: rkeySchema,
-		record: v.record(v.string(), v.unknown()),
-		pageChange: v.optional(v.strictObject({ from: v.nullable(v.string()), to: v.nullable(ref) }))
+		record: v.record(v.string(), v.unknown())
 	}),
 	(input) => asCaller((caller) => saveEvent(caller, input))
 );
