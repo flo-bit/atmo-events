@@ -13,6 +13,7 @@
 		LogIn,
 		Settings,
 		Wrench,
+		X,
 		Menu,
 		Users
 	} from '@sketchyicons/svelte';
@@ -60,11 +61,18 @@
 		}
 	}
 
-	// A sign-in their server rejected for its permissions is tried once more without the optional
-	// ones. Say so when a sign-in failed, and once they are in, what could not be asked for.
+	// Show failed or reduced sign-ins on the host, never in the invitation frame.
 	onMount(async () => {
-		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn);
+		const arrived = await resumeLogin(new URL(location.href), user.isLoggedIn, {
+			invitation: viewport
+		});
 		if (arrived) notice = arrived;
+	});
+
+	$effect(() => {
+		if (!viewport || !notice) return;
+		const timer = setTimeout(() => (notice = null), 12000);
+		return () => clearTimeout(timer);
 	});
 
 	let path = $derived(page.url.pathname);
@@ -227,14 +235,18 @@
 {#if !viewport}
 	<LoginModal />
 	<CreateEventModal />
-	{#if notice}
-		<p
-			role={notice.alert ? 'alert' : 'status'}
-			class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
-		>
-			{notice.text}
-		</p>
-	{/if}
+{/if}
+{#if notice}
+	<div
+		class="border-base-300 bg-base-50 dark:bg-base-925 fixed bottom-4 left-1/2 z-40 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-xl border px-4 py-2 text-sm shadow-sm dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))]"
+	>
+		<p role={notice.alert ? 'alert' : 'status'}>{notice.text}</p>
+		{#if viewport}
+			<IconButton label="Dismiss" onclick={() => (notice = null)}>
+				<Icon img={X} size={18} />
+			</IconButton>
+		{/if}
+	</div>
 {/if}
 
 <!-- The only owner of description/social tags; routes return pageDescription, ogImage and ogTitle. -->
