@@ -54,6 +54,7 @@
 			event={{ uri: data.eventData.uri, cid: data.eventData.cid }}
 			value={data.pageRecord}
 			account={viewer.did ?? undefined}
+			profile={user.profile}
 			initial={data.viewerRsvpRkey && data.viewerRsvpStatus
 				? { rkey: data.viewerRsvpRkey, status: data.viewerRsvpStatus }
 				: null}

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { now } from '@atcute/tid';
 	import { Button } from '@atmo-dev/kit';
+	import type { TileAtproto } from '@atmo-dev/kit/tiles';
 	import LoginModal from '../components/LoginModal.svelte';
 	import { RSVP_COLLECTION } from '../private-events/ids';
 	import { notifyContrailOfUpdate } from '../contrail';
@@ -14,6 +15,7 @@
 		event,
 		value,
 		account,
+		profile,
 		initial,
 		totals,
 		onexit,
@@ -25,6 +27,7 @@
 		event: PageRef;
 		value: Record<string, unknown>;
 		account?: string;
+		profile?: { did: string; handle: string } | null;
 		initial: AnswerState;
 		totals?: Counts;
 		onexit: () => void;
@@ -69,6 +72,8 @@
 			event,
 			value,
 			account,
+			profile,
+			structuredConfirmation: runtime?.structuredConfirmation,
 			rsvp,
 			counts,
 			rsvpRkey: rkey,
@@ -120,7 +125,8 @@
 			}
 		});
 	});
-	const policy = $derived(pending?.policy ?? atproto);
+	// Kit 0.52 types only allow text. publicHost checks support before enabling objects.
+	const policy = $derived((pending?.policy ?? atproto) as TileAtproto);
 	function finish(callback = onexit) {
 		if (closed) return;
 		closed = true;

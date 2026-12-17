@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 
-const [runtime, example] = process.argv.slice(2);
+const [runtime, example, screenshots] = process.argv.slice(2);
 assert(runtime && example, 'Pass the runtime root and a built invitation folder.');
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
@@ -131,7 +131,7 @@ try {
 					// Use the actual layout and event route. Stub only the surrounding app services and native view.
 					if (id === '\0fixture')
 						return `
-						export const page = {data:{eventViewport:true,did:window.fixture.account},url:new URL(location.href)};
+						export const page = {data:{eventViewport:true,did:window.fixture.account,profile:window.fixture.profile},url:new URL(location.href)};
 						export const answerEvent = input => window.save(input);
 						export const resolve = () => '/';
 						const noop = () => {};
@@ -249,6 +249,7 @@ try {
 			const request = route.request().postDataJSON();
 			logins.push(request);
 			fixture.account = account;
+			fixture.profile = { did: account, handle: 'guest.test' };
 			return route.fulfill({ json: { url: request.returnTo } });
 		}
 		if (url.origin + '/' === origin) {
@@ -427,19 +428,41 @@ try {
 	await invitation.waitForFunction(() => window.scrollY > 0);
 	assert.equal(await page.evaluate(() => window.scrollY), 0);
 	await assertViewport(1440, 900);
-	for (const [label, action] of [
-		['Going', 'Cancel'],
-		['Going', 'Confirm'],
-		['Interested', 'Confirm'],
-		['Cancel RSVP', 'Confirm']
+	for (const [label, title, cancel, confirm, accept] of [
+		['Going', 'Are you going?', 'Not now', 'I’m going', false],
+		['Going', 'Are you going?', 'Not now', 'I’m going', true],
+		['Interested', 'Interested in this event?', 'Not now', 'Interested', true],
+		['Cancel RSVP', 'Cancel your RSVP?', 'Keep RSVP', 'Cancel RSVP', true]
 	]) {
 		const before = writes.length;
 		const choice = invitation.getByRole('button', { name: label, exact: true });
 		await choice.scrollIntoViewIfNeeded();
 		await choice.click({ timeout: 15000 });
-		const dialog = page.getByRole('dialog', { name: 'Confirm change' });
+		const dialog = page.getByRole('dialog', { name: title, exact: true });
 		try {
-			await dialog.getByRole('button', { name: action, exact: true }).click({ timeout: 15000 });
+			await dialog.waitFor({ timeout: 15000 });
+			assert.equal(
+				(await dialog.innerText()).replace(/\s+/g, ' '),
+				`${title} Local picnic @guest.test · Public ${cancel} ${confirm}`
+			);
+			if (screenshots && accept) {
+				await dialog.getByRole('button', { name: confirm, exact: true, disabled: false }).waitFor();
+				const original = page.viewportSize();
+				for (const [size, width, height] of [
+					['desktop', 1440, 900],
+					['mobile', 390, 844]
+				]) {
+					await page.setViewportSize({ width, height });
+					await page.screenshot({
+						path: resolve(screenshots, `${label}-${size}.png`),
+						animations: 'disabled'
+					});
+				}
+				await page.setViewportSize(original);
+			}
+			await dialog
+				.getByRole('button', { name: accept ? confirm : cancel, exact: true })
+				.click({ timeout: 15000 });
 		} catch (error) {
 			console.error(
 				'No confirmation for',
@@ -449,7 +472,7 @@ try {
 			throw error;
 		}
 		await dialog.waitFor({ state: 'hidden', timeout: 10000 });
-		if (action === 'Confirm' && label === 'Going') {
+		if (accept && label === 'Going') {
 			// The PDS has written, but the result arrives after the hidden player disconnected.
 			await page.waitForTimeout(350);
 			assert.equal(writes.length, 1);
@@ -463,7 +486,7 @@ try {
 			await assertViewport(390, 844);
 		}
 		await page.waitForTimeout(350);
-		assert.equal(writes.length, before + Number(action === 'Confirm'));
+		assert.equal(writes.length, before + Number(accept));
 	}
 	assert.equal(stored, null);
 	await page.evaluate(() => window.leave());
