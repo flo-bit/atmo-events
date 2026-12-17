@@ -21,6 +21,11 @@
 		account: string | undefined;
 	} = $props();
 
+	// When the editor won't take an import, e.g. while it saves or asks something, or after
+	// another tab kept a newer draft. What the host wrote stays; nothing here says to reload.
+	const NOT_NOW =
+		'Your event can’t be replaced right now. What you wrote is kept. Close this, check your event, then try again.';
+
 	const id = $props.id();
 	let url = $state('');
 	let allowAtmoRsvps = $state(true);
@@ -105,20 +110,18 @@
 			if (!current()) return;
 
 			const editor = target();
-			const now = editor?.getImportState() ?? 'blocked';
-			if (now === 'blocked') {
-				importError = 'The event can’t be filled in right now. Try again in a moment.';
-				return;
-			}
-			if (now === 'replace' && !allowReplace) {
-				// Something was written since the dialog opened: warn first.
-				importState = 'replace';
-				importError = 'Your event has changed. Import again to replace it.';
-				return;
-			}
 			const prefill = toEditorPrefill(imported, { allowAtmoRsvps: rsvps, thumbnailFile });
+			// The editor checks again itself, and does nothing unless it may. What it says after,
+			// it says of the form as it is now.
 			if (!editor?.importEvent(prefill, allowReplace)) {
-				importError = 'Could not fill in the event. Nothing was changed.';
+				const now = editor?.getImportState() ?? 'blocked';
+				if (now === 'replace' && !allowReplace) {
+					// Something was written since the dialog opened: warn first.
+					importState = 'replace';
+					importError = 'Your event has changed. Import again to replace it.';
+				} else {
+					importError = NOT_NOW;
+				}
 				return;
 			}
 			open = false;

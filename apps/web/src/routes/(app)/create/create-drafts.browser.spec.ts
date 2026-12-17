@@ -245,6 +245,55 @@ describe('importing an event on /create', () => {
 		expect(localStorage.getItem(draftStorageKey(`${ALICE}:new`))).toBe(before);
 	});
 
+	it('keeps a newer draft from another tab, and says what to do, when it refuses to replace', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		await importButton().click();
+		await expect.element(warning()).toBeVisible();
+
+		// Another tab keeps a newer draft of the same new event meanwhile.
+		const theirs = { ...newDraft(ALICE), rev: 'another-tab' };
+		theirs.patch = { ...theirs.patch, name: 'From another tab' };
+		localStorage.setItem(draftStorageKey(`${ALICE}:new`), JSON.stringify(theirs));
+		const stored = localStorage.getItem(draftStorageKey(`${ALICE}:new`));
+
+		service.answer(imported({ name: 'Imported' }));
+		await linkInput().fill('https://lu.ma/dinner');
+		await submitImport().click();
+		const alert = importDialog().getByRole('alert');
+		await expect
+			.element(alert)
+			.toHaveTextContent(
+				'Your event can’t be replaced right now. What you wrote is kept. Close this, check your event, then try again.'
+			);
+		expect(alert.element().textContent).not.toMatch(/reload|refresh/i);
+		expect(eventName().element().textContent).toContain('Mine');
+		expect(localStorage.getItem(draftStorageKey(`${ALICE}:new`))).toBe(stored);
+	});
+
+	it('drops a cancelled import that answers late, and applies only the next one', async () => {
+		render(CreatePage, { data: data() } as never);
+		await typeName('Mine');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Mine');
+		const releaseFirst = service.defer(imported({ name: 'First' }));
+		await importFrom('https://lu.ma/first');
+		await importDialog().getByRole('button', { name: 'Cancel' }).click();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+
+		const releaseSecond = service.defer(imported({ name: 'Second' }));
+		await importFrom('https://lu.ma/second');
+		releaseFirst();
+		await new Promise((done) => setTimeout(done, 100));
+		await expect.element(eventName()).toHaveTextContent('Mine');
+		await expect.element(importDialog()).toBeVisible();
+
+		releaseSecond();
+		await expect.element(importDialog()).not.toBeInTheDocument();
+		await expect.element(eventName()).toHaveTextContent('Second');
+		await expect.poll(() => newDraft(ALICE)?.patch.name).toBe('Second');
+	});
+
 	it('drops an import under way when the account changes', async () => {
 		render(CreatePage, { data: data() } as never);
 		const release = service.defer(imported({ name: 'For Alice' }));

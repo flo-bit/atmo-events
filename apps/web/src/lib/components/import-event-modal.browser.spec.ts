@@ -14,22 +14,32 @@ import {
 import '../../app.css';
 import ImportEventModal from './ImportEventModal.svelte';
 
-/** An editor as the dialog sees it: only its two import methods. */
+/** An editor as the dialog sees it: only its two import methods, which keep Kit's contract.
+ *  `calls` lists the imports it applied; `applies: false` makes it refuse any import. */
 function fakeEditor(state: ImportState = 'empty', applies = true) {
 	const editor = {
 		state,
 		applies,
 		calls: [] as Array<{ prefill: EventEditorPrefill; allowReplace: boolean }>,
 		getImportState: () => editor.state,
+		refused: [] as boolean[],
 		importEvent(prefill: EventEditorPrefill, allowReplace: boolean) {
+			const allowed =
+				editor.applies && editor.state !== 'blocked' && (editor.state === 'empty' || allowReplace);
+			if (!allowed) {
+				editor.refused.push(allowReplace);
+				return false;
+			}
 			editor.calls.push({ prefill, allowReplace });
-			return editor.applies;
+			return true;
 		}
 	};
 	return editor;
 }
 
 const ALICE = 'did:plc:alice';
+const NOT_NOW =
+	'Your event can’t be replaced right now. What you wrote is kept. Close this, check your event, then try again.';
 const BOB = 'did:plc:bob';
 
 let service: ReturnType<typeof stubImportService>;
@@ -122,12 +132,26 @@ describe('importing over what the host wrote', () => {
 	});
 
 	it('says so when the editor can’t take it now, and changes nothing', async () => {
-		const editor = fakeEditor('blocked');
+		const editor = fakeEditor('blocked', false);
 		await open(editor);
 		service.answer(imported());
 		await ask();
-		await expect.element(importDialog().getByRole('alert')).toBeVisible();
+		await expect.element(importDialog().getByRole('alert')).toHaveTextContent(NOT_NOW);
 		expect(editor.calls).toEqual([]);
+	});
+
+	it('says what to do, without a reload, when a replacement is refused (e.g. a newer draft in another tab)', async () => {
+		const editor = fakeEditor('replace', false);
+		await open(editor);
+		service.answer(imported());
+		await ask();
+		const alert = importDialog().getByRole('alert');
+		await expect.element(alert).toHaveTextContent(NOT_NOW);
+		expect(alert.element().textContent).not.toMatch(/reload|refresh/i);
+		expect(editor.calls).toEqual([]);
+		expect(editor.refused).toEqual([true]);
+		// The dialog stays usable, so the host can close it and keep what they wrote.
+		await expect.element(submitImport()).toBeEnabled();
 	});
 
 	it('stays open with an error when the editor declines it', async () => {
@@ -135,10 +159,8 @@ describe('importing over what the host wrote', () => {
 		await open(editor);
 		service.answer(imported());
 		await ask();
-		await expect
-			.element(importDialog().getByRole('alert'))
-			.toHaveTextContent('Could not fill in the event. Nothing was changed.');
-		expect(editor.calls).toHaveLength(1);
+		await expect.element(importDialog().getByRole('alert')).toHaveTextContent(NOT_NOW);
+		expect(editor.calls).toEqual([]);
 	});
 });
 
@@ -179,6 +201,33 @@ describe('an import that is no longer wanted', () => {
 		release();
 		await new Promise((r) => setTimeout(r, 50));
 		expect(editor.calls).toEqual([]);
+	});
+
+	it('is dropped when cancelled, even once the dialog is open again with a new request', async () => {
+		const editor = fakeEditor('replace');
+		const screen = await open(editor);
+		const releaseFirst = service.defer(imported({ name: 'First' }));
+		await ask('https://lu.ma/first');
+		await importDialog().getByRole('button', { name: 'Cancel' }).click();
+		await closed();
+
+		// Opened again: the host still sees the warning, and asks for another link.
+		await screen.rerender({ open: true });
+		await expect.element(submitImport()).toHaveTextContent('Replace event details');
+		await expect.element(linkInput()).toHaveValue('');
+		const releaseSecond = service.defer(imported({ name: 'Second' }));
+		await ask('https://lu.ma/second');
+
+		// The first answer arrives late: it neither fills the event in nor ends the second request.
+		releaseFirst();
+		await new Promise((r) => setTimeout(r, 100));
+		expect(editor.calls).toEqual([]);
+		await expect.element(importDialog().getByRole('button', { name: 'Importing…' })).toBeVisible();
+		expect(importDialog().getByRole('alert').elements()).toHaveLength(0);
+
+		releaseSecond();
+		await closed();
+		expect(editor.calls.map((c) => [c.prefill.name, c.allowReplace])).toEqual([['Second', true]]);
 	});
 
 	it('is dropped when the dialog is closed with Escape', async () => {
