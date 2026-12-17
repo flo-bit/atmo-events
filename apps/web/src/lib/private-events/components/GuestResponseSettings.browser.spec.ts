@@ -16,13 +16,15 @@ it('separates optional permission from opt-in and discloses who sees declines', 
 		.mockResolvedValueOnce({ granted: false, enabled: false, replies: [] })
 		.mockResolvedValue({ granted: true, enabled: false, replies: [] });
 	render(GuestResponseSettings, { rkey });
-	await expect
-		.element(page.getByText(/Space members can read names and\s+responses, including/))
-		.toBeVisible();
+	const disclosure = page.getByText(
+		/Space members can read names and\s+responses, including “Not going”/
+	);
+	await expect.element(disclosure).toBeVisible();
 	expect(mocks.ask).not.toHaveBeenCalled();
 	await button('Allow access to guest replies').click();
 	expect(mocks.ask).toHaveBeenCalledWith([GUEST_RESPONSE_SCOPE], { returnTo: location.pathname });
 	await expect.element(button('Enable RSVPs by name')).toBeVisible();
+	await expect.element(disclosure).toBeVisible();
 	expect(mocks.manage.mock.calls.every(([input]) => input.action === 'list')).toBe(true);
 	mocks.manage.mockResolvedValue({
 		granted: true,

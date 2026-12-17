@@ -144,7 +144,9 @@ describe('an invite link’s page', () => {
 		await expect.element(button('Log in to RSVP')).toBeVisible();
 		await button('RSVP with a name').click();
 		await expect
-			.element(page.getByText(/Space members can read your name and response, including/))
+			.element(
+				page.getByText(/Space members can read your name and response, including “Not going”/)
+			)
 			.toBeVisible();
 		await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
 		await page.getByRole('radio', { name: 'Not going' }).click();
