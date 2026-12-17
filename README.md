@@ -30,6 +30,10 @@ Installs use the published `@atmo-dev/kit@0.52.0`, `@svelte-atproto/oauth@0.11.0
 
 The production Worker is configured for private reports to @moderation.atmo.foundation and public decisions from the group and @atmo.rsvp. Local development uses the local inbox with the supplied `.env.example` overrides. See [group reporting](docs/group-reporting.md) for rollout, rollback and isolated tests.
 
+### Optional private RSVPs by name
+
+Off by default. `VITE_GUEST_RESPONSES=1` enables the native invite flow and host controls at build time. Apply the second invites migration first. The host must separately grant access and opt in for each event. Names and responses, including declines, are visible to Space members. See [invite links](docs/invite-links.md#optional-rsvps-by-name) for setup, limits and rollback.
+
 ### Experimental event pages
 
 Off in development and tests by default. Kit 0.52.0 provides the `EventEditor` page slot, standard tile playback and `TileAtproto.signIn` for guest RSVP. Public events use standard DASL on `load.atmotiles.party`, which must serve `atproto.js`. No special runtime profile or capability endpoint is required. `pnpm build` runs the web app's production Vite build, then wraps its Worker entrypoint. `apps/web/vite.config.ts` defaults both Worker and browser to flo-bit.dev only. Explicit **build-time** variables override these defaults:
