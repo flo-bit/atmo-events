@@ -108,37 +108,42 @@ describe('creator rollout', () => {
 		session(host);
 		vi.stubEnv('VITE_EVENT_TILES', '0');
 		mocks.get.mockResolvedValue({ ok: true, data: envelope });
-		for (const record of [{ name: 'Edited' }, { name: 'Edited', atmoPage: stored }]) {
-			await putRecord({ collection, rkey, record });
-			expect(mocks.post).toHaveBeenLastCalledWith('com.atproto.repo.putRecord', {
-				input: {
-					repo: host,
-					collection,
-					rkey,
-					record: { name: 'Edited', atmoPage: stored },
-					swapRecord: 'previous'
-				}
-			});
-		}
+		const record = { name: 'Edited', atmoPage: stored };
+		await putRecord({ collection, rkey, record });
+		expect(mocks.post).toHaveBeenLastCalledWith('com.atproto.repo.putRecord', {
+			input: { repo: host, collection, rkey, record, swapRecord: 'previous' }
+		});
 		await expect(
 			putRecord({ collection, rkey, record: { atmoPage: { ...stored, uri: stored.uri + '2' } } })
 		).rejects.toMatchObject({ status: 403 });
 		mocks.get.mockResolvedValue({ ok: false, data: { error: 'Unavailable' } });
-		await expect(putRecord({ collection, rkey, record: {} })).rejects.toMatchObject({
-			status: 502
-		});
-		expect(mocks.post).toHaveBeenCalledTimes(2);
+		await expect(putRecord({ collection, rkey, record })).rejects.toMatchObject({ status: 502 });
+		expect(mocks.post).toHaveBeenCalledTimes(1);
 	});
-	it('allows only own pins when enabled and leaves ordinary new events available', async () => {
-		await putRecord({ collection, rkey, record: { name: 'Native' } });
-		expect(mocks.post.mock.calls[0][1].input.swapRecord).toBeNull();
+	it.each([
+		[other, '1'],
+		[host, '0'],
+		[other, '0'],
+		[host, '1']
+	])('saves ordinary events without reads or CAS for %s with rollout %s', async (did, flag) => {
+		session(did);
+		vi.stubEnv('VITE_EVENT_TILES', flag);
+		mocks.get.mockRejectedValue(new Error('Unavailable'));
+		const record = { name: 'Native', description: 'Other edit' };
+		await putRecord({ collection, rkey, record });
+		expect(mocks.get).not.toHaveBeenCalled();
+		expect(mocks.post).toHaveBeenCalledExactlyOnceWith('com.atproto.repo.putRecord', {
+			input: { repo: did, collection, rkey, record }
+		});
+	});
+	it('allows only own pins when enabled', async () => {
 		session(host);
 		await createRecord({ collection, rkey, record: { atmoPage: page(host) } });
 		await putRecord({ collection, rkey, record: { atmoPage: page(host) } });
 		await expect(
 			putRecord({ collection, rkey, record: { atmoPage: page(other) } })
 		).rejects.toMatchObject({ status: 400 });
-		expect(mocks.post).toHaveBeenCalledTimes(3);
+		expect(mocks.post).toHaveBeenCalledTimes(2);
 	});
 	it('lets a non-creator RSVP only to an allowed public event', async () => {
 		const answer = {

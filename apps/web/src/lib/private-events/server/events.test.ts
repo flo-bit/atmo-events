@@ -419,16 +419,41 @@ describe('private custom pages', () => {
 		await expect(savePrivateEvent(host, { rkey: RKEY, record: event })).rejects.toMatchObject({
 			reason: 'not-an-event'
 		});
+		expect(host.nsids()).not.toContain('com.atproto.space.createSpace');
 		theSpaceHolds({}, event);
+		await savePrivateEvent(host, { rkey: RKEY, record: { ...event, name: 'Updated' } });
+		expect(host.sent.at(-1)?.body).toMatchObject({
+			space: SPACE,
+			record: { ...event, name: 'Updated' }
+		});
 		await savePrivateEvent(host, { rkey: RKEY, record: RECORD });
 		expect(host.sent.at(-1)?.body).toMatchObject({ space: SPACE, record: event });
 		expect(host.nsids()).not.toContain('com.atproto.repo.putRecord');
 		await expect(
 			savePrivateEvent(host, {
 				rkey: RKEY,
+				record: { ...event, atmoPage: { ...page, uri: page.uri + '2' } }
+			})
+		).rejects.toMatchObject({ reason: 'not-an-event' });
+		await expect(
+			savePrivateEvent(host, {
+				rkey: RKEY,
 				record: { ...event, atmoPage: { ...page, uri: page.uri.replace(HOST, GUEST) } }
 			})
 		).rejects.toMatchObject({ reason: 'not-an-event' });
+	});
+	it('keeps opaque private page metadata out of the editor and restores it on save', async () => {
+		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
+		const legacy = { ...RECORD, atmoPage: { version: 0 } };
+		theSpaceHolds({}, legacy);
+		const draft = await readPrivateEventForEdit(host, RKEY);
+		expect(draft).toMatchObject({ name: RECORD.name });
+		expect(draft).not.toHaveProperty('atmoPage');
+		await savePrivateEvent(host, { rkey: RKEY, record: { ...RECORD, name: 'Edited' } });
+		expect(host.sent.at(-1)?.body).toMatchObject({
+			space: SPACE,
+			record: { ...legacy, name: 'Edited' }
+		});
 	});
 	it('rechecks access, membership, exact event and existing slot even when cancelling', async () => {
 		const guest = caller(GUEST, GUEST_SCOPE, {

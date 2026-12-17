@@ -10,6 +10,7 @@ import {
 	type FlatEventRecord
 } from '#lib/contrail.js';
 import { creatorAllowed } from '#lib/event-pages/creators.js';
+import { eventPage } from '#lib/event-pages/page.js';
 import { authorizePage, type Change } from '#lib/event-pages/answer.server.js';
 import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
@@ -197,7 +198,8 @@ export async function savePrivateEvent(
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
 	// No private authoring while private playback is unavailable. An unrelated edit
 	// preserves existing metadata from the Space itself, never from the browser.
-	if (record.atmoPage !== undefined) throw new PrivateEventRefused('not-an-event');
+	const echoed = record.atmoPage !== undefined;
+	delete record.atmoPage;
 	// A PDS doesn't validate a space record at all.
 	if (!v.safeParse(eventSchema, record).ok || !arePictures(record.media)) {
 		throw new PrivateEventRefused('not-an-event');
@@ -205,7 +207,11 @@ export async function savePrivateEvent(
 	const address = singleEvent(caller.did, input.rkey);
 	const reader = credentialSpaceReader(caller);
 	try {
-		const space = await ensurePrivateSpace(caller, address.spaceKey);
+		// Kit carries extension fields through edits. An echo can only refer to an
+		// existing event: never create a new Space for a proposed page.
+		const space = echoed
+			? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
+			: await ensurePrivateSpace(caller, address.spaceKey);
 		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
 		// must be what is stored now.
 		const stored = await reader.get({
@@ -214,6 +220,12 @@ export async function savePrivateEvent(
 			collection: EVENT_COLLECTION,
 			rkey: address.rkey
 		});
+		if (echoed) {
+			const previous = eventPage(stored?.value, caller.did);
+			const submitted = eventPage(input.record, caller.did);
+			if (!previous || previous.uri !== submitted?.uri || previous.cid !== submitted.cid)
+				throw new PrivateEventRefused('not-an-event');
+		}
 		keepUnshown(record, stored?.value);
 		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
@@ -543,7 +555,11 @@ export async function readPrivateEventForEdit(
 	rkey: string
 ): Promise<FlatEventRecord | null> {
 	requireHost(caller);
-	return readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
+	const event = await readEvent(credentialSpaceReader(caller), singleEvent(caller.did, rkey));
+	// The editor cannot change a private page. Keep even legacy or unsupported
+	// metadata out of its draft and restore it from the Space at save time.
+	if (event) Reflect.deleteProperty(event, 'atmoPage');
+	return event;
 }
 
 function requireAccess(caller: CallerSession, host: string): void {

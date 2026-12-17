@@ -32,35 +32,36 @@ function checkedRecord(
 	return { ...input.record, atmoPage: page };
 }
 
-// A put can be an edit or a create. Outside the rollout, never trust the submitted
-// page (or its omission) to replace or remove existing metadata. Protect the read
-// with a compare-and-swap so it cannot overwrite a concurrently edited page.
+// Ordinary event puts keep their original one-request, full-record semantics.
+// The editor carries an existing pin even after rollback. Only a submitted pin
+// outside the rollout needs a live read and CAS to prevent adding or replacing it.
 async function checkedPut(
 	client: Client,
 	repo: Did,
 	input: { collection: string; rkey?: string; record: Record<string, unknown> }
 ) {
-	if (input.collection !== EVENT_COLLECTION || creatorAllowed(repo))
+	if (
+		input.collection !== EVENT_COLLECTION ||
+		input.record.atmoPage === undefined ||
+		creatorAllowed(repo)
+	)
 		return { record: checkedRecord(input, repo) };
 	const key = { repo, collection: EVENT_COLLECTION, rkey: input.rkey || 'self' } as const;
 	const found = await client.get('com.atproto.repo.getRecord', { params: key });
-	if (!found.ok && found.data.error !== 'RecordNotFound')
+	if (!found.ok) {
+		if (found.data.error === 'RecordNotFound') error(403, 'Custom pages are unavailable.');
 		error(502, 'Could not verify the current event.');
-	if (
-		found.ok &&
-		(!found.data.cid || found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${key.rkey}`)
-	)
-		error(409, 'Reload this event.');
-	const stored = found.ok ? found.data.value : undefined;
-	const record = { ...input.record };
-	if (record.atmoPage !== undefined) {
-		const previous = eventPage(stored, repo);
-		const proposed = eventPage(record, repo);
-		if (!previous || previous.uri !== proposed?.uri || previous.cid !== proposed.cid)
-			error(403, 'Custom pages are unavailable.');
 	}
-	if (stored?.atmoPage !== undefined) record.atmoPage = stored.atmoPage;
-	return { record, swapRecord: found.ok ? found.data.cid : null };
+	if (!found.data.cid || found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${key.rkey}`)
+		error(409, 'Reload this event.');
+	const previous = eventPage(found.data.value, repo);
+	const proposed = eventPage(input.record, repo);
+	if (!previous || previous.uri !== proposed?.uri || previous.cid !== proposed.cid)
+		error(403, 'Custom pages are unavailable.');
+	return {
+		record: { ...input.record, atmoPage: found.data.value.atmoPage },
+		swapRecord: found.data.cid
+	};
 }
 
 // AT Protocol rkey: TID, 'self', or other valid record keys (alphanumeric, dash, underscore, dot)
