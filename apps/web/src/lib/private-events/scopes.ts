@@ -10,6 +10,23 @@ export const LEGACY_BETA_SCOPE =
 
 const RECORD_ACTIONS = 'action=read&action=create&action=update&action=delete';
 
+export const GUEST_RESPONSE_COLLECTION = 'rsvp.atmo.guestResponse';
+export const GUEST_RESPONSE_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=self&collection=${GUEST_RESPONSE_COLLECTION}&${RECORD_ACTIONS}`;
+
+/** Separate from every login preset. Only a host enabling replies asks for this. */
+export function holdsResponseGrant(scope: string, did: string): boolean {
+	return calendarGrants(scope).some((grant) => {
+		const authority = grant.get('authority') ?? 'self';
+		const actions = grant.getAll('action');
+		return (
+			(authority === 'self' || authority === did) &&
+			grant.getAll('collection').includes(GUEST_RESPONSE_COLLECTION) &&
+			!grant.has('skey') &&
+			(actions.length === 0 || DEFAULT_ACTIONS.every((action) => actions.includes(action)))
+		);
+	});
+}
+
 /** Their own events and their own answers to them, and managing each event's space. */
 export const HOST_SCOPE = `space:${PRIVATE_CALENDAR_TYPE}?authority=self&collection=${EVENT_COLLECTION}&collection=${RSVP_COLLECTION}&${RECORD_ACTIONS}&manage=create&manage=update&manage=delete`;
 

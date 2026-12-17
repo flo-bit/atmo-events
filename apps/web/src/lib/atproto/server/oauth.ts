@@ -6,7 +6,8 @@ import { cloudflareD1Sessions, cloudflareKV } from '@svelte-atproto/oauth/server
 import { ALLOW_SIGNUP, DEV_PORT, LOGOUT_PATH, REDIRECT_PATH, scopes, signUpPDS } from '../settings';
 import { oauthNetwork } from '../../spaces/server/other-servers';
 import { oauthOrigin } from './origin';
-import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { GUEST_RESPONSE_SCOPE, HOST_SCOPES, LEGACY_BETA_SCOPE } from '../../private-events/scopes';
+import { guestResponsesEnabled } from '../../private-events/guest-responses';
 import { publishScopes } from '../../event-pages/page';
 import { pagesEnabled } from '../../event-pages/creators';
 import { GROUP_PERSON_SCOPES } from '../../groups/scopes';
@@ -31,6 +32,7 @@ export function getAuth(): AtprotoAuth {
 			...(pagesEnabled() ? publishScopes : []),
 			...reports.scope,
 			...HOST_SCOPES,
+			...(guestResponsesEnabled() ? [GUEST_RESPONSE_SCOPE] : []),
 			LEGACY_BETA_SCOPE,
 			// Groups' (acting in one), declared while groups are on and requested when someone sets out to.
 			// Private events' guest scope, which groups also ask for, once.
