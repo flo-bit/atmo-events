@@ -9,7 +9,7 @@ import {
 } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { ensureInit } from '../contrail/index';
-import { destination, reportPermissions } from './destination.server';
+import { destination, directIntakeScope, reportPermissions } from './destination.server';
 import { moderationConfig } from './config';
 import { isModerator } from './server';
 import { requireModerator } from './operations';
@@ -25,11 +25,12 @@ it('pins the production group independently for private intake and public action
 	Object.assign(env, vars);
 	const did = 'did:plc:yk5bfk7xzezvcoyfr36wv2r3';
 	expect(destination()).toMatchObject({
-		origin: 'https://mod.atmo.works',
+		mode: 'direct',
 		group: did,
 		recipient: '@moderation.atmo.foundation'
 	});
-	expect(reportPermissions().scope).toEqual([
+	expect(reportPermissions().scope).toEqual([directIntakeScope(did)]);
+	expect(reportPermissions().replayGrantedRpc).toEqual([
 		'rpc?aud=did:web:mod.atmo.works%23atmo_mod&lxm=tools.atmo.moderation.createReport'
 	]);
 	expect(moderationConfig(env)).toEqual({
@@ -43,7 +44,7 @@ it('pins the production group independently for private intake and public action
 	expect(moderationConfig(env).moderators).not.toContain(did);
 	expect(destination()).toMatchObject({ group: did });
 	env.MODERATION_SOURCE_DIDS = did;
-	delete env.REPORT_ORIGIN;
+	delete env.REPORT_PREVIOUS_ORIGINS;
 	delete env.REPORT_GROUP;
 	delete env.REPORT_HANDLE;
 	expect(destination()).toBeNull();

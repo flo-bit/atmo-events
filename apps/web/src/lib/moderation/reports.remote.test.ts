@@ -69,19 +69,23 @@ describe('report remote commands', () => {
 
 	it('never dispatches to live intake from a local preview inheriting production settings', async () => {
 		Object.assign(env, {
-			REPORT_ORIGIN: 'https://mod.atmo.works',
-			REPORT_GROUP: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa',
+			REPORT_GROUP: 'did:plc:yk5bfk7xzezvcoyfr36wv2r3',
 			REPORT_HANDLE: '@mods.example'
 		});
-		expect(
-			await sendGroupReport({
-				viewer: mocks.locals.did,
-				version: 'test',
-				subject: { $type: 'com.atproto.admin.defs#repoRef', did: mocks.locals.did },
-				reasonType: 'com.atproto.moderation.defs#reasonSpam'
-			})
-		).toBe('unavailable');
-		expect(mocks.submit).not.toHaveBeenCalled();
+		try {
+			expect(
+				await sendGroupReport({
+					viewer: mocks.locals.did,
+					version: 'test',
+					subject: { $type: 'com.atproto.admin.defs#repoRef', did: mocks.locals.did },
+					reasonType: 'com.atproto.moderation.defs#reasonSpam'
+				})
+			).toBe('unavailable');
+			expect(mocks.submit).not.toHaveBeenCalled();
+		} finally {
+			delete env.REPORT_GROUP;
+			delete env.REPORT_HANDLE;
+		}
 	});
 
 	it('also leaves headers alone for inbox commands', async () => {

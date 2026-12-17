@@ -41,9 +41,12 @@ declare global {
 			DB: D1Database;
 			/** Stable private report storage; never swap with projection generations. */
 			REPORTS_DB: D1Database;
+			/** Reject stale service configuration rather than silently switching transport. */
 			REPORT_ORIGIN?: string;
 			/** Comma-separated former service origins, for OAuth replay policy only. */
 			REPORT_PREVIOUS_ORIGINS?: string;
+			/** Retired team selectors for OAuth history only, never declared or requested. */
+			REPORT_PREVIOUS_GROUPS?: string;
 			REPORT_GROUP?: string;
 			REPORT_HANDLE?: string;
 			/** Additional public action authors. Never grants dashboard access. */
