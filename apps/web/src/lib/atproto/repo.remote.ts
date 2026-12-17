@@ -3,7 +3,7 @@ import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import type { Client } from '@atcute/client';
 import type { Did } from '@atcute/lexicons';
-import { eventPage } from '../event-pages/page';
+import { eventPage, pinned } from '../event-pages/page';
 import { creatorAllowed } from '../event-pages/creators';
 import { EVENT_COLLECTION } from '../private-events/ids';
 import { allowedCollections } from './settings';
@@ -28,22 +28,24 @@ function checkedRecord(
 		return input.record;
 	if (!creatorAllowed(did)) error(403, 'Custom pages are unavailable.');
 	const page = eventPage(input.record, did);
-	if (!page) error(400, 'Choose a page from your own account.');
+	if (!page || pinned(page, did)?.did !== did)
+		error(400, 'Choose a preset on the invitation design page.');
 	return { ...input.record, atmoPage: page };
 }
 
 // Ordinary event puts keep their original one-request, full-record semantics.
-// The editor carries an existing pin even after rollback. Only a submitted pin
-// outside the rollout needs a live read and CAS to prevent adding or replacing it.
+// A preset or a pin outside the rollout may only be echoed through this path.
+// A new preset must be verified by the dedicated design command.
 async function checkedPut(
 	client: Client,
 	repo: Did,
 	input: { collection: string; rkey?: string; record: Record<string, unknown> }
 ) {
+	const publisher = pinned(input.record.atmoPage, repo)?.did;
 	if (
 		input.collection !== EVENT_COLLECTION ||
 		input.record.atmoPage === undefined ||
-		creatorAllowed(repo)
+		(creatorAllowed(repo) && (!publisher || publisher === repo))
 	)
 		return { record: checkedRecord(input, repo) };
 	const key = { repo, collection: EVENT_COLLECTION, rkey: input.rkey || 'self' } as const;

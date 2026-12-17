@@ -5,6 +5,7 @@ import type { PrivatePresentation } from './private';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
+	pinned,
 	answerFor,
 	type Answer,
 	type AnswerState,
@@ -38,7 +39,8 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 	return {
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
-		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1
+		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1,
+		trustedPublisher: Reflect.get(tiles, 'TILE_TRUSTED_PUBLISHER_VERSION') === 1
 	};
 }
 
@@ -58,11 +60,13 @@ export type EventContext = {
 // The only exception to strict isolation. Accept a projection, never a generic tile
 // context. A link opener can request the native join UI, never a write or a read.
 export function privateBridge(
-	{ did, event, value, space, key }: PrivatePresentation,
+	{ did, event, value, space, key, selection }: PrivatePresentation,
 	viewer: { account: string; profile: EventContext['profile']; rsvp: AnswerState } | null,
 	join: (signal: AbortSignal) => Promise<'deferred'>,
 	save: Parameters<typeof bridge>[1]
 ) {
+	const publisher = pinned(selection, did)?.did;
+	if (!publisher) throw new Error('Unsupported invitation publisher.');
 	const policy = bridge(
 		{
 			event,
@@ -80,6 +84,7 @@ export function privateBridge(
 		...policy,
 		network: 'standard' as const,
 		trustedEventAuthor: did,
+		...(publisher !== did && { trustedTilePublisher: publisher }),
 		...(!viewer && acceptsAnswers(value) && { signIn: { scope: pageScopes[1], prompt: join } })
 	};
 }

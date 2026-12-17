@@ -8,6 +8,7 @@ import { creatorAllowed } from './creators';
 import { maxFiles, maxScreenshots, maxCategories } from './folder';
 import { invitationChoice, publishPage } from './publish.server';
 import { savePublicDesign } from './design.server';
+import { currentPreset, listPresets } from './presets.server';
 import { savePrivateDesign } from '../private-events/server/events';
 import { asCaller } from '../private-events/server/command';
 import { isRecordKey } from '@atcute/lexicons/syntax';
@@ -41,17 +42,26 @@ export const saveDesign = command(
 		const { client, repo } = account(did);
 		if (pin) {
 			const pointer = pinned(pin, repo);
-			if (!pointer) error(400, 'Choose your own invitation.');
-			const found = await client.get('com.atproto.repo.getRecord', {
-				params: { repo, collection: TILE_COLLECTION, rkey: pointer.rkey }
-			});
-			if (
-				!found.ok ||
-				found.data.uri !== pin.uri ||
-				found.data.cid !== pin.cid ||
-				!invitationChoice(repo, { ...pin, value: found.data.value })
-			)
-				error(409, 'This invitation has changed.');
+			if (!pointer) error(400, 'Unsupported invitation publisher.');
+			if (pointer.did !== repo) {
+				if (
+					privateEvent &&
+					Reflect.get(await import('@atmo-dev/kit/tiles'), 'TILE_TRUSTED_PUBLISHER_VERSION') !== 1
+				)
+					error(403, 'Private presets unavailable.');
+				if (!(await currentPreset(pin))) error(409, 'This preset has changed.');
+			} else {
+				const found = await client.get('com.atproto.repo.getRecord', {
+					params: { repo, collection: TILE_COLLECTION, rkey: pointer.rkey }
+				});
+				if (
+					!found.ok ||
+					found.data.uri !== pin.uri ||
+					found.data.cid !== pin.cid ||
+					!invitationChoice(repo, { ...pin, value: found.data.value })
+				)
+					error(409, 'This invitation has changed.');
+			}
 		}
 		if (privateEvent)
 			return asCaller((caller) => {
@@ -61,6 +71,11 @@ export const saveDesign = command(
 		return savePublicDesign(client, repo, rkey, cid, pin);
 	}
 );
+
+export const presetPages = command(v.strictObject({ did: v.string() }), async ({ did }) => {
+	const { repo } = account(did);
+	return listPresets(repo);
+});
 
 export const ownPages = command(
 	v.object({ did: v.string(), cursor: v.optional(v.string()) }),

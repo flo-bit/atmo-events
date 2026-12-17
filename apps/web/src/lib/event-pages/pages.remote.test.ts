@@ -3,8 +3,12 @@ const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
 	post: vi.fn(),
 	savePrivate: vi.fn(),
-	request: vi.fn()
+	request: vi.fn(),
+	verify: vi.fn(),
+	kit: { TILE_TRUSTED_PUBLISHER_VERSION: 1 }
 }));
+vi.mock('@atmo-dev/kit/tiles', () => mocks.kit);
+vi.mock('./presets.server', () => ({ currentPreset: mocks.verify, listPresets: vi.fn() }));
 vi.mock('$app/server', () => ({
 	command: (_schema: unknown, handler: object) =>
 		Object.assign(handler, { __: { type: 'command' } }),
@@ -63,6 +67,23 @@ it('scans past untagged and empty pages and only returns tagged templates from t
 		'second',
 		'third'
 	]);
+});
+it('checks the live preset without host credentials, refusing an old player or unknown publisher', async () => {
+	const preset = { ...pin, uri: pin.uri.replace(did, 'did:plc:b63bmauox6z5rbibwrhxrdnw') };
+	const input = { did, pin: preset, rkey: 'garden', cid: 'original', privateEvent: true };
+	await expect(
+		saveDesign({ ...input, pin: { ...pin, uri: pin.uri.replace('host', 'away') } })
+	).rejects.toMatchObject({ status: 400 });
+	mocks.kit.TILE_TRUSTED_PUBLISHER_VERSION = 0;
+	await expect(saveDesign(input)).rejects.toMatchObject({ status: 403 });
+	mocks.kit.TILE_TRUSTED_PUBLISHER_VERSION = 1;
+	expect(mocks.verify).not.toHaveBeenCalled();
+	mocks.verify.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+	await expect(saveDesign(input)).rejects.toMatchObject({ status: 409 });
+	await saveDesign(input);
+	expect(mocks.savePrivate).toHaveBeenCalledExactlyOnceWith({ did }, 'garden', 'original', preset);
+	expect(mocks.get).not.toHaveBeenCalled();
+	expect(mocks.post).not.toHaveBeenCalled();
 });
 it('never upgrades a stale pin or accepts an untagged new selection', async () => {
 	const input = { did, pin, rkey: 'garden', cid: 'original', privateEvent: true };

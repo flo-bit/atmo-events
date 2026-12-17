@@ -13,6 +13,7 @@ const [runtime, dist, proof] = process.argv.slice(2);
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
 const host = 'did:plc:hosthosthosthosthosthost';
+const publisher = 'did:plc:b63bmauox6z5rbibwrhxrdnw';
 const hash = async (value) => toString(await create(CODEC_DCBOR, encode(value)));
 const tiles = new Map(),
 	blobs = new Map(),
@@ -56,6 +57,7 @@ try {
 	);
 	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
 	for (const key of ['orchard', 'phase', 'wish', 'cipher']) {
+		const author = ['orchard', 'phase'].includes(key) ? publisher : host;
 		const path = resolve(dist, key);
 		const files = await Promise.all(
 			(await readdir(path)).map(
@@ -82,7 +84,7 @@ try {
 					}
 					assert.equal(method, 'com.atproto.repo.createRecord');
 					const record = {
-						uri: `at://${host}/ing.dasl.masl/${key}`,
+						uri: `at://${author}/ing.dasl.masl/${key}`,
 						cid: await hash(input.record),
 						value: input.record
 					};
@@ -90,10 +92,10 @@ try {
 					return { ok: true, data: record };
 				}
 			},
-			host,
+			author,
 			folder
 		);
-		const choice = invitationChoice(host, tiles.get(key));
+		const choice = invitationChoice(author, tiles.get(key));
 		assert.equal(choice.cid, saved.cid);
 		assert(choice.artwork);
 		choices.push({ ...choice, artwork: `/${key}.webp` });
@@ -119,7 +121,7 @@ try {
 				},
 				load(id) {
 					if (id === '\0services')
-						return `export const ownPages=async()=>({choices:${JSON.stringify(choices)},allowed:true});export const saveDesign=()=>{throw Error('Unexpected save')}; export {saveDesign as uploadPage,saveDesign as requestPermissions,saveDesign as notifyContrailOfUpdate};`;
+						return `export const presetPages=async()=>${JSON.stringify(choices.slice(0, 2))};export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});export const saveDesign=()=>{throw Error('Unexpected save')}; export {saveDesign as uploadPage,saveDesign as requestPermissions,saveDesign as notifyContrailOfUpdate};`;
 					if (id === resolve('entry.js'))
 						return `import {mount} from 'svelte';import './src/app.css';import Design from './src/lib/event-pages/InvitationDesign.svelte';mount(Design,{target:document.body,props:window.fixture});`;
 				}
@@ -195,11 +197,11 @@ try {
 			}
 			if (url.hostname.endsWith('.plus.localhost') && url.port === String(port))
 				return route.continue();
-			if (url.href === `https://plc.directory/${host}`)
+			if ([host, publisher].some((did) => url.href === `https://plc.directory/${did}`))
 				return route.fulfill({
 					headers,
 					json: {
-						id: host,
+						id: url.pathname.slice(1),
 						service: [
 							{
 								id: '#atproto_pds',
@@ -225,7 +227,7 @@ try {
 		await page.getByRole('button', { name: 'Orchard' }).click();
 		if (privateEvent) {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();
-			await page.getByText('This template can send', { exact: false }).waitFor();
+			await page.getByText('This atmo.rsvp preset can send', { exact: false }).waitFor();
 			assert.equal(loads, 0);
 			await page.getByRole('button', { name: 'Preview with private details' }).click();
 		}

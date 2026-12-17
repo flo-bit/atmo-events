@@ -7,6 +7,7 @@ import '../../app.css';
 
 const mocks = vi.hoisted(() => ({
 	ownPages: vi.fn(),
+	presetPages: vi.fn(),
 	uploadPage: vi.fn(),
 	saveDesign: vi.fn(),
 	notify: vi.fn(),
@@ -42,6 +43,7 @@ const data = {
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 beforeEach(() => {
 	vi.resetAllMocks();
+	mocks.presetPages.mockResolvedValue([]);
 	mocks.ownPages.mockResolvedValue({ choices: [{ name: 'Orchard', ...pin }], allowed: true });
 	mocks.saveDesign.mockResolvedValue('new');
 	mocks.runtime.mockResolvedValue({
@@ -90,6 +92,21 @@ it('previews only after consent with real private details, then saves and remove
 		pin: null
 	});
 	expect(mocks.notify).not.toHaveBeenCalled();
+});
+
+it('pins a preset directly without uploading, copying or automatically sending private details', async () => {
+	const preset = { ...pin, uri: 'at://did:plc:b63bmauox6z5rbibwrhxrdnw/ing.dasl.masl/demo' };
+	mocks.presetPages.mockResolvedValue([{ ...preset, name: 'Phase' }]);
+	await render(InvitationDesign, data);
+	await button('Phase').click();
+	expect(mocks.runtime).not.toHaveBeenCalled();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	await button('Save design').click();
+	expect(mocks.saveDesign).toHaveBeenCalledWith({
+		...{ did, rkey: data.rkey, cid: data.cid, privateEvent: true },
+		pin: preset
+	});
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
 });
 
 it('falls back to a compact Preview row if the artwork fails', async () => {

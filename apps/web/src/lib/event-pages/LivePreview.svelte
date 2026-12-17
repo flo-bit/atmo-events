@@ -21,6 +21,10 @@
 	} = $props();
 	let runtime = $state.raw<Awaited<ReturnType<typeof publicHost>>>(null);
 	const pointer = $derived(pinned(selection, did));
+	const externalPrivate = $derived(!!policy?.trustedEventAuthor && pointer?.did !== did);
+	const boundPolicy = $derived(
+		policy && externalPrivate ? { ...policy, trustedTilePublisher: pointer?.did } : policy
+	);
 	let width = $state(0);
 	let closed = false;
 	function failed() {
@@ -34,7 +38,7 @@
 		else
 			void start()
 				.then((result) => {
-					if (!closed && result) runtime = result;
+					if (!closed && result && (!externalPrivate || result.trustedPublisher)) runtime = result;
 					else failed();
 				})
 				.catch(failed);
@@ -47,7 +51,7 @@
 <!-- The transformed ancestor contains Kit's fixed viewport. This blocks input,
      not networking: private mounts always require a separate host decision. -->
 <div inert aria-hidden="true" class="stage" bind:clientWidth={width} class:small>
-	{#if runtime && policy && pointer && width}
+	{#if runtime && boundPolicy && pointer && width}
 		<div class="screen" style:transform={`scale(${small ? width / 1080 : 1})`}>
 			<runtime.Player
 				{pointer}
@@ -56,7 +60,7 @@
 				allowFullscreen={false}
 				title="Invitation preview"
 				onstop={failed}
-				atproto={policy}
+				atproto={boundPolicy}
 				viewport
 				onerror={failed}
 			/>

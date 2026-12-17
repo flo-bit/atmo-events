@@ -45,7 +45,7 @@ export function invitationChoice(
 ) {
 	const { uri, cid, value } = record;
 	const pointer = pinned({ uri, cid }, repo);
-	if (!pointer || value?.$type !== TILE_COLLECTION) return null;
+	if (pointer?.did !== repo || value?.$type !== TILE_COLLECTION) return null;
 	const tile = value.tile as { categories?: unknown; name?: unknown } | null;
 	if (!Array.isArray(tile?.categories) || !tile.categories.includes(invitationCategory))
 		return null;
@@ -95,7 +95,7 @@ export async function publishPage(client: Client, repo: Did, folder: Folder) {
 	});
 	if (
 		!saved.ok ||
-		!pinned(saved.data, repo) ||
+		pinned(saved.data, repo)?.did !== repo ||
 		saved.data.cid !==
 			toString(await create(CODEC_DCBOR, encode(record) as Uint8Array<ArrayBuffer>))
 	)

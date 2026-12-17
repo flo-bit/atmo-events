@@ -6,9 +6,9 @@
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { privateEventPath } from '../private-events/ids';
 	import { guestResponsesAllowed } from '../private-events/guest-responses';
-	import { publishScopes, type Choice, type PageRef } from './page';
+	import { pinned, presetPublisher, publishScopes, type Choice, type PageRef } from './page';
 	import { droppedFolder, readFolder, type Folder } from './folder';
-	import { ownPages, saveDesign, uploadPage } from './pages.remote';
+	import { ownPages, presetPages, saveDesign, uploadPage } from './pages.remote';
 	import { staticPreview } from './preview';
 	import { SvelteSet } from 'svelte/reactivity';
 	import LivePreview from './LivePreview.svelte';
@@ -36,6 +36,11 @@
 	let version = $derived(cid);
 	let selected = $derived(pin);
 	let choices = $state<Choice[]>([]);
+	let presets = $state<Choice[]>([]);
+	const all = $derived([...presets, ...choices]);
+	function isPreset(item: PageRef) {
+		return did !== presetPublisher && pinned(item, did)?.did === presetPublisher;
+	}
 	let cursor = $state<string>();
 	let allowed = $state(false);
 	let busy = $state('Loading templates…');
@@ -56,11 +61,9 @@
 	const visible = new SvelteSet<Choice>();
 	const failed = new SvelteSet<Choice>();
 	const gallery = $derived(
-		choices.filter((item) => item.artwork || (!privateEvent && !failed.has(item)))
+		all.filter((item) => item.artwork || (!privateEvent && !failed.has(item)))
 	);
-	const rows = $derived(
-		choices.filter((item) => !item.artwork && (privateEvent || failed.has(item)))
-	);
+	const rows = $derived(all.filter((item) => !item.artwork && (privateEvent || failed.has(item))));
 	const live = $derived(
 		privateEvent || preview || folder
 			? []
@@ -101,7 +104,7 @@
 	}
 	function title(ref: PageRef | null) {
 		if (!ref) return 'Standard invitation';
-		return choices.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
+		return all.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
 	}
 	function choose(item: PageRef | null) {
 		selected = item ? { uri: item.uri, cid: item.cid } : null;
@@ -126,6 +129,14 @@
 	}
 	onMount(() => {
 		void load();
+		if (did !== presetPublisher)
+			void presetPages({ did })
+				.then((items) => {
+					presets = items.filter(isPreset);
+				})
+				.catch(() => {
+					/* An optional public source must not block the host's own designs. */
+				});
 		return () => {
 			void host?.then((runtime) => runtime?.host.stopAll()).catch(() => {});
 		};
@@ -254,7 +265,10 @@
 			<div class="min-w-0 flex-1">
 				<p class="text-base-500 text-sm">Current design</p>
 				<p class="truncate font-medium">{title(current)}</p>
-				{#if current && !choices.some((item) => same(current, item))}
+				{#if current && isPreset(current)}<span class="text-base-500 text-xs"
+						>Preset by atmo.rsvp</span
+					>{/if}
+				{#if current && !all.some((item) => same(current, item))}
 					<details class="text-base-500 text-xs">
 						<summary class="cursor-pointer">Pinned version</summary>
 						<p class="break-all">{current.uri}<br />{current.cid}</p>
@@ -268,73 +282,85 @@
 					onclick={() => choose(null)}>Remove</Button
 				>{/if}
 		</div>
-		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
-		{#if gallery.length}
-			<div class="grid grid-cols-2 gap-3 sm:gap-4">
-				{#each gallery as item (item)}
-					<div class="relative min-w-0" use:observe={item}>
-						<button
-							type="button"
-							class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
-							disabled={!!busy}
-							aria-pressed={same(item, selected)}
-							onclick={() => choose(item)}
-						>
-							{#if item.artwork}<img
-									src={item.artwork}
-									loading="lazy"
-									alt=""
-									referrerpolicy="no-referrer"
-									class={privateEvent
-										? 'aspect-2/1 w-full object-cover'
-										: 'aspect-3/2 w-full object-contain'}
-									onerror={() => (item.artwork = undefined)}
-								/>{:else}<span class="bg-base-100 dark:bg-base-800 block aspect-3/2"></span>{/if}
-							<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
-							{#if same(item, selected)}<span
-									class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
-									><Icon img={Check} size={14} /></span
-								>{/if}
-						</button>
-						{#if live.includes(item)}
-							<div
-								class="pointer-events-none absolute inset-x-px top-px aspect-3/2 overflow-hidden rounded-t-[11px]"
-							>
-								<LivePreview
-									{did}
-									selection={item}
-									{policy}
-									{start}
-									small
-									onfailure={() => failed.add(item)}
-								/>
-							</div>
-						{/if}
-					</div>
-				{/each}
-			</div>
+		{#if presets.length}
+			<h2 class="mt-4 mb-3 font-semibold">
+				Presets <span class="text-base-500 text-sm font-normal">by atmo.rsvp</span>
+			</h2>
+			{@render templates(presets)}
 		{/if}
-		{#if rows.length}
-			<div class="mt-3 space-y-1">
-				{#each rows as item (item)}
-					<div class="flex items-center gap-2">
-						<button
-							type="button"
-							class="template hover:bg-base-100 dark:hover:bg-base-800 flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent px-3 py-2 text-sm font-medium"
-							disabled={!!busy}
-							aria-pressed={same(item, selected)}
-							onclick={() => choose(item)}
-						>
-							<Icon img={same(item, selected) ? Check : Mail} size={16} />
-							<span class="truncate">{item.name}</span>
-						</button>
-						<Button variant="ghost" size="sm" disabled={!!busy} onclick={() => showPreview(item)}
-							><Icon img={Eye} size={16} /> Preview</Button
-						>
-					</div>
-				{/each}
-			</div>
-		{:else if !choices.length && !busy && !loadFailed && !cursor}
+		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
+		{@render templates(choices)}
+		{#snippet templates(items: Choice[])}
+			{@const cards = gallery.filter((item) => items.includes(item))}
+			{@const compact = rows.filter((item) => items.includes(item))}
+			{#if cards.length}
+				<div class="grid grid-cols-2 gap-3 sm:gap-4">
+					{#each cards as item (item)}
+						<div class="relative min-w-0" use:observe={item}>
+							<button
+								type="button"
+								class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
+								disabled={!!busy}
+								aria-pressed={same(item, selected)}
+								onclick={() => choose(item)}
+							>
+								{#if item.artwork}<img
+										src={item.artwork}
+										loading="lazy"
+										alt=""
+										referrerpolicy="no-referrer"
+										class={privateEvent
+											? 'aspect-2/1 w-full object-cover'
+											: 'aspect-3/2 w-full object-contain'}
+										onerror={() => (item.artwork = undefined)}
+									/>{:else}<span class="bg-base-100 dark:bg-base-800 block aspect-3/2"></span>{/if}
+								<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
+								{#if same(item, selected)}<span
+										class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
+										><Icon img={Check} size={14} /></span
+									>{/if}
+							</button>
+							{#if live.includes(item)}
+								<div
+									class="pointer-events-none absolute inset-x-px top-px aspect-3/2 overflow-hidden rounded-t-[11px]"
+								>
+									<LivePreview
+										{did}
+										selection={item}
+										{policy}
+										{start}
+										small
+										onfailure={() => failed.add(item)}
+									/>
+								</div>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
+			{#if compact.length}
+				<div class="mt-3 space-y-1">
+					{#each compact as item (item)}
+						<div class="flex items-center gap-2">
+							<button
+								type="button"
+								class="template hover:bg-base-100 dark:hover:bg-base-800 flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-transparent px-3 py-2 text-sm font-medium"
+								disabled={!!busy}
+								aria-pressed={same(item, selected)}
+								onclick={() => choose(item)}
+							>
+								<Icon img={same(item, selected) ? Check : Mail} size={16} />
+								<span class="truncate">{item.name}</span>
+							</button>
+							<Button variant="ghost" size="sm" disabled={!!busy} onclick={() => showPreview(item)}
+								><Icon img={Eye} size={16} /> Preview</Button
+							>
+						</div>
+					{/each}
+				</div>
+			{/if}
+		{/snippet}
+		{#if !choices.length && !busy && !loadFailed && !cursor}
 			<p class="text-base-500 mb-3 text-sm">No templates yet.</p>
 		{/if}
 		{#if loadFailed}<p role="alert" class="text-sm">Could not load templates.</p>{/if}
@@ -376,7 +402,8 @@
 							Switch to the standard invitation?
 						</p>{/if}
 					{#if privateEvent && selected}<p class="text-sm">
-							Use trusted templates only. They can share private details and each viewer’s RSVP.
+							{isPreset(selected) ? 'This atmo.rsvp preset' : 'This template'} can share private details
+							and each viewer’s RSVP. Only use designs you trust.
 						</p>{/if}
 					{#if changed && guestWarning}<p class="text-sm">
 							If you accept RSVPs by name, turn them back on in Guests after saving.
@@ -428,8 +455,8 @@
 	{:else if preview && previewRef}
 		{#if privateEvent && !consent}
 			<p class="mb-4 text-sm">
-				This template can send your private event details, including the location, to other
-				services. Preview only if you trust it.
+				{isPreset(previewRef) ? 'This atmo.rsvp preset' : 'This template'} can send your private event
+				details, including the location, to other services. Preview only if you trust it.
 			</p>
 			<Button onclick={() => (consent = true)}>Preview with private details</Button>
 		{:else}
