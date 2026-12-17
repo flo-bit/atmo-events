@@ -51,6 +51,7 @@ import {
 import { invitesDb } from './invites-db';
 import { PENDING_COOKIE, PENDING_COOKIE_FLAGS, RECEIPT_COOKIE } from './pending-cookie';
 import {
+	externalRsvpOnly,
 	guestResponsesAllowed,
 	guestResponsesEnabled,
 	type GuestAction,
@@ -384,7 +385,7 @@ export async function openInvite(
 		...(guestResponsesAllowed(invite.hostDid) &&
 		acceptingReplies(event) &&
 		!(input.presentation && privatePresentation(event, invite.hostDid, invite.eventKey))
-			? await offerReply(request, invite, record.cid).catch(() => ({}))
+			? await offerReply(request, invite, record.cid, externalRsvpOnly(event)).catch(() => ({}))
 			: {})
 	};
 }
@@ -396,16 +397,23 @@ function receipt(request: InviteRequest) {
 
 // Establish the cookie before any save, not in its possibly lost response. Opening an offer
 // never sends the host a browser-specific lookup. Only an explicit action does that.
-async function offerReply(request: InviteRequest, invite: VerifiedInvite, cid: string) {
+async function offerReply(
+	request: InviteRequest,
+	invite: VerifiedInvite,
+	cid: string,
+	external: boolean
+) {
 	const db = await invitesDb();
 	if (!(await enabledFor(db, invite, cid))) return {};
 	const secret = receipt(request);
+	const hasReceipt = !!secret && !!(await slot(db, invite, await receiptHash(secret, invite)));
+	// Older builds allowed replies on external events. Keep cancellation available.
+	if (external && !hasReceipt) return {};
 	if (!secret)
 		request.cookies.set(RECEIPT_COOKIE, crypto.randomUUID() + crypto.randomUUID(), {
 			...PENDING_COOKIE_FLAGS,
 			maxAge: 365 * 86400
 		});
-	const hasReceipt = !!secret && !!(await slot(db, invite, await receiptHash(secret, invite)));
 	return { guestOffer: { cid, hasReceipt } };
 }
 

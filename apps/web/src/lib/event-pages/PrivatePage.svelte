@@ -9,10 +9,12 @@
 	let {
 		presentation,
 		member,
+		onprompt,
 		onexit
 	}: {
 		presentation: PrivatePresentation;
 		member?: { account: string; initial: AnswerState };
+		onprompt?: (signal: AbortSignal) => Promise<'deferred'>;
 		onexit: () => void;
 	} = $props();
 	let runtime = $state.raw<Awaited<ReturnType<typeof publicHost>>>(null);
@@ -32,7 +34,8 @@
 			presentation,
 			viewer ?? null,
 			async (signal) => {
-				if (!signal.aborted && !member) exit();
+				if (!closed && !signal.aborted && !member && event === presentation.event && onprompt)
+					return onprompt(signal);
 				return 'deferred';
 			},
 			async (status, signal) => {

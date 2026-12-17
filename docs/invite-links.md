@@ -6,9 +6,9 @@ own session can add a member. So atmo acts with the host's stored session when s
 
 ## Optional custom invitations
 
-With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template opens the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native account answer joins the event. A missing or unsupported presentation falls back to native.
+With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template requests a trusted host prompt. Signed-in nonmembers and invitations without a guest offer still use the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native account answer joins the event. A missing or unsupported presentation falls back to native.
 
-The host can enable [RSVPs by name](#optional-rsvps-by-name) independently of custom invitations. Opening a playable custom invitation establishes pending proof but skips guest receipt lookup and creation. The native page verifies that proof again before offering a name alongside account sign-in or a signed-in response. The template receives no offer, receipt, guest name, or guest response. Neither viewing it nor choosing RSVP in the template adds a member or writes an answer. If the proof expired, reopen the original link. Disabling private templates leaves the native choice available. Disabling replies by name leaves account RSVPs available on both kinds of link.
+The host can enable [RSVPs by name](#optional-rsvps-by-name) independently of custom invitations. Opening a playable custom invitation establishes pending proof but skips guest receipt lookup and creation. On RSVP, the host reopens the invitation using pending proof, checks that the same event and template are still current, and shows the same choice as on a normal signed-out invitation: **Sign in to RSVP** or **RSVP with name only**. The name form and receipt management stay over the running template. The host returns `deferred` to the template when it opens the dialog, before the visitor chooses anything. Kit’s six-second cooldown starts then. Switching tabs or a tile request timing out does not discard the form. It closes on dismissal, a change of invitation or account, or leaving the page. A signed-in visitor can still answer with an account on the native page. The template receives no offer, receipt, guest name, or guest response. Neither viewing it nor choosing RSVP in the template adds a member or writes an answer. If the proof expired, reopen the original link. Disabling private templates leaves the native choice available. Disabling replies by name leaves account RSVPs available on both kinds of link.
 
 Unlike the native preview, **opening the custom route allows network access** by a public, pinned template belonging to the allowlisted event host. Its code sees a limited presentation of the event, not the invite link, viewer identity or guest list. The network privacy description below applies to native pages and to the server's verification calls, not to that optional template. Use a template with private RSVP scope requests to offer the native join action.
 
@@ -103,7 +103,7 @@ public indexing or backfill is required. The draft Lexicon is in
    does not add a member or create a standard RSVP. Anyone who can read the Space can read
    the names and responses, **including declines**. The host's list shows unverified replies
    separately. They do not affect account counts. Signing in later does not merge them.
-3. **RSVP with a name** is an alternative to signing in. The host's own Space repo holds a
+3. **RSVP with name only** is an alternative to signing in. The host's own Space repo holds a
    `rsvp.atmo.guestResponse` with the exact event URI and CID, a name, `going`, `interested`
    or `notgoing`, and the timestamp of the last change. The guest sees only their own reply,
    after an explicit action. Neither the guest list nor reply details are part of the preview.
@@ -116,7 +116,7 @@ On an eligible open, the browser gets a random HttpOnly receipt cookie (Secure a
 production, one year, cleared at sign-out). It is set **before** the first submission, so a lost
 write response is retryable. Every read/change/cancellation still requires the link secret or
 unexpired pending proof for the same event, both invite rate limits, a current grant, a private
-single-event policy and an enabled matching event. Cancelled events, events not expecting RSVPs,
+single-event policy and an enabled matching event. External-only events cannot accept new name-only responses or changes. Existing replies on the same enabled CID can still be read and cancelled. A browser clock ahead of the server can hide the RSVP panel; the native page still offers management when the server verifies an existing receipt. Cancelled events, events not expecting RSVPs,
 and events past their end (or 24 hours after start without an end) are closed. The server verifies
 the invitation and opt-in again before writing. A request already in flight at the PDS cannot be
 recalled. The guest cannot supply a Space, account or response key.
@@ -150,7 +150,7 @@ list and delete in the original member Space. This did not test a deployed Worke
 PDS. From `apps/web`, run `pnpm exec vitest run src/lib/private-events/ src/hooks.server.test.ts`
 for the SQLite-backed invitation and mocked PDS tests, and
 `pnpm exec vitest run --config vitest.browser.config.ts src/lib/private-events/ private-event-page.browser` for Chromium
-with mocked commands. The [disposable TLS harness](../README.md#experimental-event-pages) covers a real template opening the native choice with a synthetic HttpOnly pending cookie, followed by either a signed-out name or an explicit signed-in answer. The SQLite tests check real pending proof, opt-in and rollback against mocked PDS calls. Build with `VITE_GUEST_RESPONSES=1 pnpm build`.
+with mocked commands. The [disposable TLS harness](../README.md#experimental-event-pages) covers a real template opening the host dialog with a synthetic HttpOnly pending cookie, saving and managing a name without navigation, and the native account fallback. The SQLite tests check real pending proof, opt-in and rollback against mocked PDS calls. Build with `VITE_GUEST_RESPONSES=1 pnpm build`.
 
 ## What the host's session is used for
 

@@ -2,6 +2,7 @@
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
 	import { getContext, onMount } from 'svelte';
+	import GuestDialog from './GuestDialog.svelte';
 	import { privatePresentation } from '#lib/event-pages/private.js';
 	import PrivatePage from '#lib/event-pages/PrivatePage.svelte';
 	import { goto } from '$app/navigation';
@@ -15,7 +16,7 @@
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
 	import GuestResponse from './GuestResponse.svelte';
-	import { guestResponsesAllowed } from '../guest-responses';
+	import { externalRsvpOnly, guestResponsesAllowed } from '../guest-responses';
 	import type { InviteProblem, InviteView } from '../server/invites';
 	import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
@@ -43,6 +44,73 @@
 	$effect(() => {
 		if (custom && shell?.viewport && view.state !== 'opening' && !presentation) shell.fallback();
 	});
+	// Match EventView's RSVP slot. A fast browser clock can hide the slot even
+	// though the server still authorizes a guest to manage an existing response.
+	const external = $derived.by(() => view.state === 'event' && externalRsvpOnly(view.eventData));
+	const past = $derived.by(
+		() =>
+			view.state === 'event' &&
+			!!view.eventData.endsAt &&
+			Date.parse(view.eventData.endsAt) < Date.now()
+	);
+	const management = $derived(external ? 'cancel-only' : past ? 'existing' : undefined);
+	const offer = $derived.by(() =>
+		view.state === 'event' &&
+		guestResponsesAllowed(view.actorDid) &&
+		(!management || view.guestOffer?.hasReceipt) &&
+		view.guestOffer?.cid === view.eventData.cid
+			? view.guestOffer
+			: undefined
+	);
+	const choose = $derived.by(
+		() =>
+			offer && !management && !user.isLoggedIn && view.state === 'event' && view.granted === null
+	);
+	// Re-check a possible write on re-entry, even if its response was lost.
+	let possibleReceipt = $state(false);
+	let prompt = $state.raw<{
+		origin: HTMLElement | null;
+		id: string;
+		view: InviteView;
+		presentation: typeof presentation;
+	} | null>(null);
+	function showDialog(origin: HTMLElement | null) {
+		if (!prompt && view.state === 'event' && !user.isLoggedIn)
+			prompt = { origin, id, view, presentation };
+	}
+	$effect(() => {
+		if (
+			prompt &&
+			(prompt.id !== id ||
+				prompt.view !== view ||
+				prompt.presentation !== presentation ||
+				user.isLoggedIn)
+		)
+			prompt = null;
+	});
+	function dismiss() {
+		if (!prompt) return;
+		const { origin } = prompt;
+		prompt = null;
+		// Wait for the modal to release the background, including the tile frame.
+		requestAnimationFrame(() => {
+			if (origin?.isConnected && !document.hidden && document.activeElement === document.body)
+				origin.focus({ preventScroll: true });
+		});
+	}
+
+	// Kit validates the gesture and owns the access request, not the dialog. End
+	// the request immediately so tab switches and timeouts cannot erase a draft.
+	async function request(signal: AbortSignal): Promise<'deferred'> {
+		if (signal.aborted || prompt || !presentation || view.state !== 'event') return 'deferred';
+		if (user.isLoggedIn || view.granted !== null || !guestResponsesAllowed(view.actorDid)) {
+			nativeInvite();
+			return 'deferred';
+		}
+		showDialog(document.querySelector<HTMLIFrameElement>('.event-viewport main iframe'));
+		return 'deferred';
+	}
+
 	// The pending cookie now opens the native answer flow, including across OAuth.
 	// Never forward the fragment to a new address or use a click as an answer.
 	function nativeInvite() {
@@ -159,11 +227,14 @@
 </svelte:head>
 
 {#if presentation}
-	<PrivatePage {presentation} onexit={nativeInvite} />
+	<PrivatePage {presentation} onprompt={request} onexit={nativeInvite} />
 {:else if view.state === 'event'}
 	{@const granted = view.granted}
-	{@const offer = guestResponsesAllowed(view.actorDid) && view.guestOffer}
+	{#snippet signedOutRsvp()}
+		<Button class="w-full" onclick={(event) => showDialog(event.currentTarget)}>RSVP</Button>
+	{/snippet}
 	<EventView
+		{...choose ? { signedOutRsvp } : {}}
 		data={{
 			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,
 			description: view.description,
@@ -196,15 +267,15 @@
 					remember="tab"
 					{spacesServer}
 				/>
-			{:else}
+			{:else if !choose && !management}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="invite-note">
 					{offer
 						? 'An RSVP with your account adds you to the guest list.'
 						: 'Private event. Answering adds you to its guest list.'}
 				</p>
 			{/if}
-			{#if offer}
-				{#key id}<GuestResponse {id} {secret} {offer} />{/key}
+			{#if offer && !choose}
+				{#key id}<GuestResponse {id} {secret} {offer} {management} />{/key}
 			{/if}
 		{/snippet}
 	</EventView>
@@ -229,4 +300,18 @@
 			{/if}
 		{/if}
 	</div>
+{/if}
+
+{#if prompt && view.state === 'event'}
+	<GuestDialog
+		{id}
+		secret={presentation ? null : secret}
+		{presentation}
+		title={view.eventData.name}
+		initial={offer}
+		{possibleReceipt}
+		onsubmit={() => (possibleReceipt = true)}
+		ondismiss={dismiss}
+		onfallback={nativeInvite}
+	/>
 {/if}

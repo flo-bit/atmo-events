@@ -13,6 +13,11 @@ export function guestResponsesAllowed(host: string | null | undefined) {
 	return guestResponsesEnabled() && privateInvitationHost(host);
 }
 
+export function externalRsvpOnly(event: { additionalData?: unknown }) {
+	const data = event.additionalData as { externalSource?: { rsvpMode?: unknown } } | undefined;
+	return data?.externalSource?.rsvpMode === 'external_only';
+}
+
 export interface GuestReply {
 	name: string;
 	status: RsvpStatus;

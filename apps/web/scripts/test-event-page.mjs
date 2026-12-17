@@ -167,6 +167,10 @@ try {
 						return `
 						<script>
 							import Layout from './src/routes/(app)/+layout.svelte';
+							import { page } from '$app/state';
+							let viewer = $state(page.data);
+							page.data = viewer;
+							window.switchAccount = did => { viewer.did = did; };
 							import Event from './src/routes/(app)/p/[actor]/page/[rkey]/+page.svelte';
 							import PrivatePage from './src/lib/event-pages/PrivatePage.svelte';
 							import InvitePage from './src/lib/private-events/components/InvitePage.svelte';
@@ -272,6 +276,9 @@ try {
 	const changedValue = { ...tile.value, createdAt: '2021-01-01T00:00:00.000Z' };
 	const replacement = { uri, value: changedValue, cid: await hash(changedValue) };
 	let changed = false;
+	let guestEnabled = true,
+		savedGuest = null,
+		pendingFailure = null;
 	let probedRestrictedProfile = false;
 	await page.route('**/*', async (route) => {
 		const url = new URL(route.request().url());
@@ -289,6 +296,7 @@ try {
 			);
 			if (custom) headers['set-cookie'] = 'fixture_pending=1; HttpOnly; SameSite=Lax; Path=/';
 			else assert((await route.request().headerValue('cookie'))?.includes('fixture_pending=1'));
+			if (!custom && pendingFailure) return route.fulfill({ headers, json: pendingFailure });
 			const eventData = fixture.privateEvent;
 			return route.fulfill({
 				headers,
@@ -299,7 +307,8 @@ try {
 					rkey: eventData.rkey,
 					hostProfile: { did: host },
 					granted: fixture.account ? true : null,
-					...(!custom && { guestOffer: { cid: eventData.cid, hasReceipt: false } })
+					...(!custom &&
+						guestEnabled && { guestOffer: { cid: eventData.cid, hasReceipt: !!savedGuest } })
 				}
 			});
 		}
@@ -601,7 +610,10 @@ try {
 		joins = [];
 	await page.exposeFunction('respond', (input) => {
 		guestReplies.push(input);
-		return { state: 'ok', reply: input.reply };
+		const { action, name, status } = input.reply;
+		if (action === 'save') savedGuest = { name, status };
+		if (action === 'cancel') savedGuest = null;
+		return { state: 'ok', reply: savedGuest };
 	});
 	await page.exposeFunction('join', (input) => {
 		joins.push(input);
@@ -614,10 +626,150 @@ try {
 				window.contexts.push(data.payload);
 		});
 	});
+	const customUrl = `${origin}${invitePath}/page#${inviteSecret}`;
+	const button = (name) => page.getByRole('button', { name, exact: true });
+	const dialog = page.getByRole('dialog', { name: 'RSVP', exact: true });
+	const nameOnly = button('RSVP with name only');
+	const nameInput = page.getByRole('textbox', { name: 'Your name' });
+	async function proof(stage) {
+		if (!screenshots) return;
+		for (const [size, width, height] of [
+			['desktop', 1440, 900],
+			['mobile', 390, 844]
+		]) {
+			await page.setViewportSize({ width, height });
+			if (page.url() === customUrl) {
+				await invitation.waitForFunction((w) => innerWidth === w, width, { timeout: 5000 });
+			}
+			await page.screenshot({
+				path: resolve(screenshots, `Guest-${stage}-${size}.png`),
+				animations: 'disabled'
+			});
+		}
+	}
+	fixture.account = null;
+	await page.goto(customUrl);
+	invitation = await waitForInvitation();
+	await assertViewport(390, 844);
+	const sameInvitation = async () => {
+		assert.equal(page.url(), customUrl);
+		assert(!invitation.isDetached());
+		assert.deepEqual(joins, []);
+		assert.deepEqual(privateWrites, []);
+		const contexts = await invitation.evaluate(() => window.contexts);
+		assert(contexts.length);
+		for (const forbidden of [
+			inviteId,
+			inviteSecret,
+			account,
+			'guestOffer',
+			'hasReceipt',
+			'Alex',
+			'Sam'
+		])
+			assert(!JSON.stringify(contexts).includes(forbidden));
+	};
+	await rsvp().click();
+	await nameOnly.waitFor({ timeout: 5000 });
+	await button('Sign in to RSVP').waitFor();
+	assert.deepEqual(guestReplies, []);
+	await proof('choice');
+	await nameOnly.click();
+	await nameInput.waitFor();
+	assert(await nameInput.evaluate((el) => el === document.activeElement));
+	await nameInput.fill('Alex');
+	// The access request is already over. Losing visibility must not discard the host draft.
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor({ timeout: 2000 });
+	await hidden(true);
+	await hidden(false);
+	assert.equal(await nameInput.inputValue(), 'Alex');
+	assert.equal(await dialog.count(), 1);
+	assert.deepEqual(guestReplies, []);
+	await proof('form');
+	await button('Save RSVP').click();
+	await page.getByText('RSVP saved for Alex: Going').waitFor({ timeout: 5000 });
+	await proof('saved');
+	await sameInvitation();
+	await page.keyboard.press('Escape');
+	await dialog.waitFor({ state: 'hidden' });
+	await assertViewport(390, 844);
+	await sameInvitation();
+	await page.waitForFunction(() => document.activeElement?.tagName === 'IFRAME', undefined, {
+		timeout: 3000
+	});
+	// The cooldown starts at the tile request, not when the host dialog closes.
+	await page.waitForTimeout(6200);
+	await rsvp().click();
+	await nameOnly.click({ timeout: 5000 });
+	await page.getByText('RSVP saved for Alex: Going').waitFor();
+	await button('Change').click();
+	await nameInput.fill('Sam');
+	await page.getByRole('radio', { name: 'Not going' }).click();
+	await button('Save RSVP').click();
+	await page.getByText('RSVP saved for Sam: Not going').waitFor();
+	await button('Cancel RSVP').click();
+	await page.getByText('RSVP cancelled.').waitFor();
+	await button('Close dialog').click();
+	await dialog.waitFor({ state: 'hidden' });
+	await sameInvitation();
+	assert.deepEqual(
+		guestReplies,
+		[
+			{ action: 'save', name: 'Alex', status: 'going' },
+			{ action: 'read' },
+			{ action: 'save', name: 'Sam', status: 'notgoing' },
+			{ action: 'cancel' }
+		].map((reply) => ({ id: inviteId, secret: null, cid: event.cid, reply }))
+	);
+	assert.equal(logins.length, 1);
+	for (const failure of [
+		{ state: 'invalid' },
+		{
+			state: 'event',
+			actorDid: host,
+			rkey: key,
+			eventData: { ...fixture.privateEvent, cid: replacement.cid }
+		}
+	]) {
+		pendingFailure = failure;
+		await page.reload();
+		invitation = await waitForInvitation();
+		await rsvp().click();
+		await dialog.getByRole('alert').waitFor({ timeout: 5000 });
+		assert.equal(await nameOnly.count(), 0);
+		await sameInvitation();
+	}
+	pendingFailure = { state: 'unavailable' };
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await button('Try again').waitFor({ timeout: 5000 });
+	pendingFailure = null;
+	await button('Try again').click();
+	await nameOnly.waitFor({ timeout: 5000 });
+	await nameOnly.click();
+	await nameInput.fill('Draft');
+	await hidden(true);
+	await hidden(false);
+	assert.equal(await nameInput.inputValue(), 'Draft');
+	await sameInvitation();
+	await page.evaluate(() => window.leave());
+	await dialog.waitFor({ state: 'detached', timeout: 5000 });
+	assert.equal(guestReplies.length, 4);
+	await page.reload();
+	invitation = await waitForInvitation();
+	await rsvp().click();
+	await button('Sign in to RSVP').click({ timeout: 5000 });
+	await handle.waitFor({ timeout: 5000 });
+	await page.keyboard.press('Escape');
+	await handle.waitFor({ state: 'hidden' });
+	await sameInvitation();
 	for (const viewer of [null, account]) {
+		guestEnabled = !!viewer;
 		await page.context().clearCookies();
 		fixture.account = viewer;
-		await page.goto(`${origin}${invitePath}/page#${inviteSecret}`);
+		if (page.url() === customUrl) await page.reload();
+		else await page.goto(customUrl);
 		invitation = await waitForInvitation();
 		await assertViewport(390, 844);
 		const contexts = await invitation.evaluate(() => window.contexts);
@@ -626,32 +778,41 @@ try {
 			assert(!JSON.stringify(contexts).includes(forbidden));
 		await rsvp().click({ timeout: 5000 });
 		await page.waitForURL(origin + invitePath, { timeout: 5000 });
-		const button = (name) => page.getByRole('button', { name, exact: true });
-		await button('RSVP with a name').waitFor({ timeout: 5000 });
+		await button(viewer ? 'Going' : 'Log in to RSVP').waitFor({ timeout: 5000 });
 		assert.equal(await page.locator('iframe').count(), 0);
 		assert.deepEqual(privateWrites, []);
 		assert.deepEqual(joins, []);
 		if (!viewer) {
-			assert.deepEqual(guestReplies, []);
-			await button('Log in to RSVP').waitFor();
-			await button('RSVP with a name').click();
-			await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
-			await button('Save RSVP').click();
-			await page.getByText('RSVP saved for Alex: Going').waitFor({ timeout: 5000 });
-			assert.deepEqual(guestReplies, [
-				{
-					id: inviteId,
-					secret: null,
-					cid: event.cid,
-					reply: { action: 'save', name: 'Alex', status: 'going' }
-				}
-			]);
+			assert.equal(await nameOnly.count(), 0);
+			assert.equal(await button('RSVP').count(), 0);
 			assert.equal(logins.length, 1);
+			guestEnabled = true;
+			await page.reload();
+			await button('RSVP').waitFor({ timeout: 5000 });
+			assert.equal(await button('RSVP').count(), 1);
+			assert.equal(await button('Log in to RSVP').count(), 0);
+			assert.equal(await button('RSVP with a name').count(), 0);
+			await proof('native');
+			await button('RSVP').click();
+			await nameOnly.waitFor();
+			await proof('native-choice');
+			await nameOnly.click();
+			await nameInput.waitFor();
+			await page.keyboard.press('Escape');
+			await dialog.waitFor({ state: 'hidden' });
+			assert(await button('RSVP').evaluate((el) => el === document.activeElement));
+			assert.equal(page.url(), origin + invitePath);
+			await button('RSVP').click();
+			await nameOnly.click();
+			await nameInput.fill('Draft');
+			await page.evaluate((did) => window.switchAccount(did), account);
+			await dialog.waitFor({ state: 'detached', timeout: 5000 });
+			assert.equal(guestReplies.length, 4);
 		} else {
 			await button('Going').click();
 			await page.waitForFunction(() => window.arrival, undefined, { timeout: 5000 });
 			assert.deepEqual(joins, [{ id: inviteId, secret: null, cid: event.cid, status: 'going' }]);
-			assert.equal(guestReplies.length, 1);
+			assert.equal(guestReplies.length, 4);
 		}
 	}
 	fixture.member = { account, initial: null };
@@ -675,7 +836,7 @@ try {
 	assert.equal(writes.length, 3);
 	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: private invitation handoff, name-only reply, signed-in join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+		'Passed: private invitation chooser, name-only save, edit, cancel, draft retention and teardown, stale and revoked prompts, native fallback, signed-in join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();
