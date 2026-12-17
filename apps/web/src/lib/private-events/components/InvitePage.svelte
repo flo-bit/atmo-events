@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
-	import { getContext, onMount } from 'svelte';
+	import { getContext, onDestroy, onMount } from 'svelte';
+	import GuestDialog from './GuestDialog.svelte';
 	import { privatePresentation } from '#lib/event-pages/private.js';
 	import PrivatePage from '#lib/event-pages/PrivatePage.svelte';
 	import { goto } from '$app/navigation';
@@ -43,6 +44,53 @@
 	$effect(() => {
 		if (custom && shell?.viewport && view.state !== 'opening' && !presentation) shell.fallback();
 	});
+	const offer = $derived.by(() =>
+		view.state === 'event' &&
+		guestResponsesAllowed(view.actorDid) &&
+		view.guestOffer?.cid === view.eventData.cid
+			? view.guestOffer
+			: undefined
+	);
+	const choose = $derived.by(
+		() => offer && !user.isLoggedIn && view.state === 'event' && view.granted === null
+	);
+	// Re-check a possible write on re-entry, even if its response was lost.
+	let possibleReceipt = $state(false);
+	let prompt = $state.raw<{ origin: HTMLElement | null; close?: () => void } | null>(null);
+	function dismiss() {
+		if (!prompt) return;
+		const { origin, close } = prompt;
+		prompt = null;
+		close?.();
+		// Wait for the modal to release the background, including the tile frame.
+		requestAnimationFrame(() => {
+			if (origin?.isConnected && !document.hidden && document.activeElement === document.body)
+				origin.focus({ preventScroll: true });
+		});
+	}
+	onDestroy(dismiss);
+
+	// Keep the request pending while the host dialog is open. Kit owns the timeout,
+	// visibility abort and retry cooldown. Every outcome looks the same to the tile.
+	async function request(signal: AbortSignal): Promise<'deferred'> {
+		if (signal.aborted || prompt || !presentation || view.state !== 'event') return 'deferred';
+		if (user.isLoggedIn || view.granted !== null || !guestResponsesAllowed(view.actorDid)) {
+			nativeInvite();
+			return 'deferred';
+		}
+		return new Promise((resolve) => {
+			prompt = {
+				// The runtime can release focus before dispatching its access request.
+				origin: document.querySelector<HTMLIFrameElement>('.event-viewport main iframe'),
+				close() {
+					signal.removeEventListener('abort', dismiss);
+					resolve('deferred');
+				}
+			};
+			signal.addEventListener('abort', dismiss, { once: true });
+		});
+	}
+
 	// The pending cookie now opens the native answer flow, including across OAuth.
 	// Never forward the fragment to a new address or use a click as an answer.
 	function nativeInvite() {
@@ -159,11 +207,16 @@
 </svelte:head>
 
 {#if presentation}
-	<PrivatePage {presentation} onexit={nativeInvite} />
+	<PrivatePage {presentation} onprompt={request} onexit={nativeInvite} />
 {:else if view.state === 'event'}
 	{@const granted = view.granted}
-	{@const offer = guestResponsesAllowed(view.actorDid) && view.guestOffer}
+	{#snippet signedOutRsvp()}
+		<Button class="w-full" onclick={(event) => (prompt = { origin: event.currentTarget })}
+			>RSVP</Button
+		>
+	{/snippet}
 	<EventView
+		{...choose ? { signedOutRsvp } : {}}
 		data={{
 			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,
 			description: view.description,
@@ -196,14 +249,14 @@
 					remember="tab"
 					{spacesServer}
 				/>
-			{:else}
+			{:else if !choose}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="invite-note">
 					{offer
 						? 'An RSVP with your account adds you to the guest list.'
 						: 'Private event. Answering adds you to its guest list.'}
 				</p>
 			{/if}
-			{#if offer}
+			{#if offer && !choose}
 				{#key id}<GuestResponse {id} {secret} {offer} />{/key}
 			{/if}
 		{/snippet}
@@ -229,4 +282,18 @@
 			{/if}
 		{/if}
 	</div>
+{/if}
+
+{#if prompt && view.state === 'event'}
+	<GuestDialog
+		{id}
+		secret={presentation ? null : secret}
+		{presentation}
+		title={view.eventData.name}
+		initial={offer}
+		{possibleReceipt}
+		onsubmit={() => (possibleReceipt = true)}
+		ondismiss={dismiss}
+		onfallback={nativeInvite}
+	/>
 {/if}

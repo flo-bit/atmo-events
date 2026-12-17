@@ -32,6 +32,7 @@ vi.mock('#lib/atproto/repo.remote.js', () => ({
 }));
 vi.mock('#lib/atproto/auth.svelte.js', () => ({ user: mocks.user }));
 vi.mock('#lib/components/LoginModal.svelte', () => ({
+	default: vi.fn(),
 	atProtoLoginModalState: { show: mocks.showLogin }
 }));
 vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: mocks.ask }));
@@ -143,8 +144,15 @@ describe('an invite link’s page', () => {
 		}));
 		show();
 		const button = (name: string) => page.getByRole('button', { name, exact: true });
-		await expect.element(button('Log in to RSVP')).toBeVisible();
-		await button('RSVP with a name').click();
+		await expect.element(button('RSVP')).toBeVisible();
+		expect(button('RSVP').elements()).toHaveLength(1);
+		expect(document.body.textContent).not.toMatch(
+			/Log in to RSVP|RSVP with a name|RSVP with name only/
+		);
+		await button('RSVP').click();
+		await expect.element(button('Sign in to RSVP')).toBeVisible();
+		expect(mocks.respond).not.toHaveBeenCalled();
+		await button('RSVP with name only').click();
 		await expect
 			.element(
 				page.getByText(/Space members can read your name and response, including “Not going”/)
@@ -160,7 +168,21 @@ describe('an invite link’s page', () => {
 			cid: 'bafyevent',
 			reply: { action: 'save', name: 'Alex', status: 'notgoing' }
 		});
+		await button('Close dialog').click();
+		await expect.element(button('RSVP')).toHaveFocus();
+		mocks.respond.mockResolvedValueOnce({
+			state: 'ok',
+			reply: { name: 'Alex', status: 'notgoing' }
+		});
+		await button('RSVP').click();
+		await button('RSVP with name only').click();
 		await button('Change').click();
+		expect(mocks.respond).toHaveBeenLastCalledWith({
+			id: ID,
+			secret: SECRET,
+			cid: 'bafyevent',
+			reply: { action: 'read' }
+		});
 		await page.getByRole('radio', { name: 'Interested' }).click();
 		await button('Save RSVP').click();
 		await expect.element(page.getByText('RSVP saved for Alex: Interested')).toBeVisible();
@@ -178,13 +200,54 @@ describe('an invite link’s page', () => {
 		});
 		mocks.respond.mockResolvedValue({ state: 'reply-permission' });
 		show();
-		await page.getByRole('button', { name: 'RSVP with a name' }).click();
+		await page.getByRole('button', { name: 'RSVP', exact: true }).click();
+		await page.getByRole('button', { name: 'RSVP with name only' }).click();
 		await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
 		await page.getByRole('button', { name: 'Save RSVP' }).click();
 		await expect.element(page.getByText(/paused until the host updates/)).toBeVisible();
-		await page.getByRole('button', { name: 'Log in to RSVP' }).click();
+		await page.getByRole('button', { name: 'Back' }).click();
+		await page.getByRole('button', { name: 'Sign in to RSVP' }).click();
 		expect(mocks.showLogin).toHaveBeenCalledOnce();
 		expect(mocks.answer).not.toHaveBeenCalled();
+	});
+
+	it('only reads an existing guest response after selecting the name option, including on retry', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		mocks.open.mockResolvedValue({
+			...invited(),
+			guestOffer: { cid: 'bafyevent', hasReceipt: true }
+		});
+		mocks.respond
+			.mockResolvedValueOnce({ state: 'busy' })
+			.mockResolvedValueOnce({ state: 'ok', reply: { name: 'Alex', status: 'going' } });
+		show();
+		const button = (name: string) => page.getByRole('button', { name, exact: true });
+		await button('RSVP').click();
+		expect(mocks.respond).not.toHaveBeenCalled();
+		await button('RSVP with name only').click();
+		await expect.element(page.getByText('Too many tries. Wait a minute.')).toBeVisible();
+		await button('Try again').click();
+		await expect.element(page.getByText('RSVP saved for Alex: Going')).toBeVisible();
+		expect(mocks.respond).toHaveBeenCalledTimes(2);
+		expect(mocks.respond).toHaveBeenLastCalledWith({
+			id: ID,
+			secret: SECRET,
+			cid: 'bafyevent',
+			reply: { action: 'read' }
+		});
+		expect(mocks.answer).not.toHaveBeenCalled();
+	});
+
+	it('keeps the normal account-only control when guest replies are disabled', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '0');
+		mocks.open.mockResolvedValue({
+			...invited(),
+			guestOffer: { cid: 'bafyevent', hasReceipt: true }
+		});
+		show();
+		await expect.element(page.getByRole('button', { name: 'Log in to RSVP' })).toBeVisible();
+		expect(page.getByRole('button', { name: 'RSVP', exact: true }).elements()).toHaveLength(0);
+		expect(document.body.textContent).not.toMatch(/RSVP with a name|RSVP with name only/);
 	});
 
 	it('offers a signed-out holder the sign-in', async () => {
