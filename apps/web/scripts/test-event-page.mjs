@@ -73,6 +73,9 @@ try {
 		cacheDir: '.svelte-kit/test-event-page',
 		define: {
 			'import.meta.env.VITE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_PRIVATE_EVENT_TILES': '"1"',
+			'import.meta.env.VITE_GUEST_RESPONSES': '"1"',
+			'import.meta.env.VITE_PRIVATE_INVITATION_HOST': JSON.stringify(host),
 			'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(host),
 			'import.meta.env.VITE_EVENT_TILE_DOMAIN': JSON.stringify(loadDomain)
 		}
@@ -85,7 +88,11 @@ try {
 	cleanup.defer(() => server.close());
 	await server.listen();
 	const origin = server.resolvedUrls.local[0];
-	const eventPath = 'p/host.test/e/3lzzzzzzzzzzz?via=invite';
+	const eventPath = 'p/host.test/page/3lzzzzzzzzzzz?via=invite';
+	const inviteId = 'a'.repeat(22);
+	const inviteSecret = 's'.repeat(43);
+	const invitePath = `invite/${inviteId}`;
+	const paths = ['/', '/?native', '/' + eventPath, '/' + invitePath, '/' + invitePath + '/page'];
 	const built = await build({
 		...base,
 		build: {
@@ -104,6 +111,17 @@ try {
 					if (
 						importer?.endsWith('/PublicPage.svelte') &&
 						['../contrail', './answer.remote'].includes(id)
+					)
+						return '\0fixture';
+					if (
+						[
+							'../private-events/private-events.remote',
+							'../guest-responses.remote',
+							'../invites.remote',
+							'#lib/components/editor/adapter.js',
+							'#lib/components/SpacesAccessNotice.svelte',
+							'$app/navigation'
+						].includes(id)
 					)
 						return '\0fixture';
 					if (id === '$app/state' || id === '../groups/ask-access') return '\0fixture';
@@ -131,8 +149,13 @@ try {
 					// Use the actual layout and event route. Stub only the surrounding app services and native view.
 					if (id === '\0fixture')
 						return `
-						export const page = {data:{eventViewport:true,did:window.fixture.account,profile:window.fixture.profile},url:new URL(location.href)};
+						export const page = {data:{eventViewport:location.pathname !== '/${invitePath}',did:window.fixture.account,profile:window.fixture.profile},url:new URL(location.href)};
+						export const openInvite = input => fetch('/open',{method:'POST',body:JSON.stringify(input)}).then(r=>r.json());
+						export const respondAsGuest = input => window.respond(input);
+						export const answerInvite = input => window.join(input);
+						export const goto = path => window.arrival = path;
 						export const answerEvent = input => window.save(input);
+						export const answerInvitationPage = input => window.savePrivate(input);
 						export const resolve = () => '/';
 						const noop = () => {};
 						export {noop as default,noop as afterNavigate,noop as signInReturnTo,
@@ -144,16 +167,27 @@ try {
 						return `
 						<script>
 							import Layout from './src/routes/(app)/+layout.svelte';
-							import Event from './src/routes/(app)/p/[actor]/e/[rkey]/+page.svelte';
-							const {event,did,value,totals} = window.fixture;
+							import Event from './src/routes/(app)/p/[actor]/page/[rkey]/+page.svelte';
+							import PrivatePage from './src/lib/event-pages/PrivatePage.svelte';
+							import InvitePage from './src/lib/private-events/components/InvitePage.svelte';
+							import { privatePresentation } from './src/lib/event-pages/private';
+							const {event,did,value,totals,privateEvent,member} = window.fixture;
+							let native = $state(false);
 							let data = $state.raw({actorDid:did,eventData:{...event,did,rkey:event.uri.split('/').pop()},
-								pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
+								eventViewport:true,pageRecord:value,attendees:{goingCount:totals.going,interestedCount:totals.interested}});
 							window.rerender = () => { data = {...data, starterPacksEnabled:true}; };
 							window.closeEvent = (cid) => {
 								data = {...data, eventData:{...data.eventData,cid}, pageRecord:{...value,rsvpExpected:false}};
 							};
 						</script>
-						<Layout><Event {data}/></Layout>`;
+						<Layout>
+							{#if location.pathname.startsWith('/invite/')}
+								<InvitePage id="${inviteId}" spacesServer={null} custom={location.pathname.endsWith('/page')} />
+							{:else if native}<p>Native fallback</p>
+							{:else if privateEvent}
+								<PrivatePage presentation={privatePresentation(privateEvent,did,privateEvent.rkey)} {member} onexit={() => native = true} />
+							{:else}<Event {data}/>{/if}
+						</Layout>`;
 					if (id === resolve(root, 'entry.js'))
 						return `
 						import { mount, unmount } from 'svelte';
@@ -206,9 +240,9 @@ try {
 		totals: { going: 1, interested: 3 }
 	};
 	server.middlewares.use((request, response) => {
-		if (!['/', '/?native', '/' + eventPath].includes(request.url))
-			return response.writeHead(404).end();
+		if (!paths.includes(request.url)) return response.writeHead(404).end();
 		response.setHeader('content-type', 'text/html');
+		if (request.url.startsWith('/invite/')) response.setHeader('referrer-policy', 'no-referrer');
 		response.end(
 			`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${styles}<body class="atmo min-h-dvh"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`
 		);
@@ -239,11 +273,36 @@ try {
 	const replacement = { uri, value: changedValue, cid: await hash(changedValue) };
 	let changed = false;
 	let probedRestrictedProfile = false;
-	await page.route('**/*', (route) => {
+	await page.route('**/*', async (route) => {
 		const url = new URL(route.request().url());
 		const headers = { 'access-control-allow-origin': '*' };
-		if ([origin, origin + '?native', origin + eventPath].includes(url.href))
+		if (url.origin + '/' === origin && paths.includes(url.pathname + url.search))
 			return route.continue();
+		if (url.href === origin + 'open') {
+			const input = route.request().postDataJSON();
+			const custom = input.presentation === true;
+			assert.deepEqual(
+				input,
+				custom
+					? { id: inviteId, secret: inviteSecret, presentation: true }
+					: { id: inviteId, secret: null }
+			);
+			if (custom) headers['set-cookie'] = 'fixture_pending=1; HttpOnly; SameSite=Lax; Path=/';
+			else assert((await route.request().headerValue('cookie'))?.includes('fixture_pending=1'));
+			const eventData = fixture.privateEvent;
+			return route.fulfill({
+				headers,
+				json: {
+					state: 'event',
+					eventData,
+					actorDid: host,
+					rkey: eventData.rkey,
+					hostProfile: { did: host },
+					granted: fixture.account ? true : null,
+					...(!custom && { guestOffer: { cid: eventData.cid, hasReceipt: false } })
+				}
+			});
+		}
 		if (url.href === origin + 'oauth/login' && route.request().method() === 'POST') {
 			// Simulate the provider returning the signed-in guest to the host's requested URL.
 			const request = route.request().postDataJSON();
@@ -510,9 +569,113 @@ try {
 		.locator('iframe,.event-viewport')
 		.first()
 		.waitFor({ state: 'detached', timeout: 10000 });
+	changed = false;
+	const key = '3lzzzzzzzzzzz';
+	const space = `at:space/${host}/community.lexicon.calendar.collection/${key}`;
+	fixture.privateEvent = {
+		...value,
+		did: host,
+		rkey: key,
+		uri: `${space}/${host}/${value.$type}/${key}`,
+		cid: event.cid
+	};
+	const privateWrites = [];
+	await page.exposeFunction('savePrivate', async (input) => {
+		assert.equal(input.account, account);
+		assert.equal(input.host, host);
+		assert.equal(input.uri, fixture.privateEvent.uri);
+		assert.equal(input.space, space);
+		assert.equal(input.rkey, key);
+		assert.deepEqual(input.page, selection);
+		assert.equal(input.existing, privateWrites.length > 0);
+		privateWrites.push(input.status);
+		return input.status
+			? {
+					uri: `${space}/${account}/community.lexicon.calendar.rsvp/${key}`,
+					cid: await hash(input)
+				}
+			: null;
+	});
+	// Real template, layout and native invite UI, with synthetic pending proof and commands.
+	const guestReplies = [],
+		joins = [];
+	await page.exposeFunction('respond', (input) => {
+		guestReplies.push(input);
+		return { state: 'ok', reply: input.reply };
+	});
+	await page.exposeFunction('join', (input) => {
+		joins.push(input);
+		return { state: 'answered', href: `/p/host.test/private/${key}` };
+	});
+	await page.addInitScript(() => {
+		window.contexts = [];
+		addEventListener('message', ({ data }) => {
+			if (data?.action === 'tiles-protocol-down-atproto-context')
+				window.contexts.push(data.payload);
+		});
+	});
+	for (const viewer of [null, account]) {
+		await page.context().clearCookies();
+		fixture.account = viewer;
+		await page.goto(`${origin}${invitePath}/page#${inviteSecret}`);
+		invitation = await waitForInvitation();
+		await assertViewport(390, 844);
+		const contexts = await invitation.evaluate(() => window.contexts);
+		assert(contexts.length);
+		for (const forbidden of [inviteId, inviteSecret, account, 'guestOffer', 'hasReceipt', 'Alex'])
+			assert(!JSON.stringify(contexts).includes(forbidden));
+		await rsvp().click({ timeout: 5000 });
+		await page.waitForURL(origin + invitePath, { timeout: 5000 });
+		const button = (name) => page.getByRole('button', { name, exact: true });
+		await button('RSVP with a name').waitFor({ timeout: 5000 });
+		assert.equal(await page.locator('iframe').count(), 0);
+		assert.deepEqual(privateWrites, []);
+		assert.deepEqual(joins, []);
+		if (!viewer) {
+			assert.deepEqual(guestReplies, []);
+			await button('Log in to RSVP').waitFor();
+			await button('RSVP with a name').click();
+			await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
+			await button('Save RSVP').click();
+			await page.getByText('RSVP saved for Alex: Going').waitFor({ timeout: 5000 });
+			assert.deepEqual(guestReplies, [
+				{
+					id: inviteId,
+					secret: null,
+					cid: event.cid,
+					reply: { action: 'save', name: 'Alex', status: 'going' }
+				}
+			]);
+			assert.equal(logins.length, 1);
+		} else {
+			await button('Going').click();
+			await page.waitForFunction(() => window.arrival, undefined, { timeout: 5000 });
+			assert.deepEqual(joins, [{ id: inviteId, secret: null, cid: event.cid, status: 'going' }]);
+			assert.equal(guestReplies.length, 1);
+		}
+	}
+	fixture.member = { account, initial: null };
+	await page.goto(origin);
+	invitation = await waitForInvitation();
+	for (const [label, confirm] of [
+		['Going', 'I’m going'],
+		['Interested', 'Interested'],
+		['Cancel RSVP', 'Cancel RSVP']
+	]) {
+		await invitation.getByRole('button', { name: label, exact: true }).click({ timeout: 5000 });
+		const dialog = page.getByRole('dialog');
+		await dialog.waitFor({ timeout: 5000 });
+		assert((await dialog.innerText()).includes(space));
+		await dialog.getByRole('button', { name: confirm, exact: true }).click();
+		await invitation
+			.getByText(label === 'Cancel RSVP' ? 'RSVP cancelled.' : 'RSVP saved.', { exact: true })
+			.waitFor({ timeout: 5000 });
+	}
+	assert.deepEqual(privateWrites, ['going', 'interested', null]);
+	assert.equal(writes.length, 3);
 	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+		'Passed: private invitation handoff, name-only reply, signed-in join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();

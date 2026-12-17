@@ -1,0 +1,56 @@
+import { isCid, isRecordKey } from '@atcute/lexicons/syntax';
+import type { FlatEventRecord } from '@atmo-dev/kit/events-data';
+import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-events/ids';
+import { privateCreatorAllowed } from './creators';
+import { acceptsAnswers, eventPage } from './page';
+
+// Called only after a live member read or successful invitation verification. Rebuild
+// every nested object; never forward private blobs, extensions or the viewer's identity.
+export function privatePresentation(event: FlatEventRecord, host: string, key: string) {
+	if (!privateCreatorAllowed(host) || !isRecordKey(key)) return null;
+	const address = singleEvent(host, key);
+	const selection = eventPage(event, host);
+	const { uri, cid } = event;
+	if (
+		!selection ||
+		event.did !== host ||
+		event.rkey !== key ||
+		uri !== eventUri(address) ||
+		!cid ||
+		!isCid(cid) ||
+		!cid.startsWith('bafyrei') ||
+		event.$type !== EVENT_COLLECTION ||
+		typeof event.name !== 'string' ||
+		!event.name.trim() ||
+		typeof event.startsAt !== 'string'
+	)
+		return null;
+	const text = (value: object, fields: string[]) =>
+		Object.fromEntries(
+			fields.flatMap((field) => {
+				const entry = Reflect.get(value, field);
+				return typeof entry === 'string' ? [[field, entry]] : [];
+			})
+		);
+	const place = event.locations?.[0];
+	return {
+		did: host,
+		key,
+		selection,
+		event: { uri, cid },
+		space: eventSpace(address),
+		value: {
+			$type: EVENT_COLLECTION,
+			name: event.name,
+			startsAt: event.startsAt,
+			...text(event, ['description', 'endsAt', 'timezone', 'mode', 'status']),
+			...(place &&
+				typeof place === 'object' && {
+					locations: [text(place, ['name', 'street', 'locality', 'region', 'country'])]
+				}),
+			...(!acceptsAnswers(event) && { rsvpExpected: false })
+		}
+	};
+}
+
+export type PrivatePresentation = NonNullable<ReturnType<typeof privatePresentation>>;

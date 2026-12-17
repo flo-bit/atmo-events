@@ -17,6 +17,7 @@ vi.mock('#lib/contrail.js', () => ({
 	eventAttendeesFromRecord: () => ({ going: [], interested: [], goingCount: 0, interestedCount: 0 })
 }));
 import { load } from './+page.server';
+import { load as invitation } from '../../page/[rkey]/+page.server';
 import { flattenEventRecord, getHostProfile } from '#lib/contrail.js';
 const event = {
 	params: { actor: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', rkey: 'event' },
@@ -53,8 +54,8 @@ describe('event visibility fails closed', () => {
 					cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 				}
 			};
-			mocks.getRecord.mockResolvedValueOnce({ uri, did, rkey: 'event', value });
-			vi.mocked(flattenEventRecord).mockReturnValueOnce({
+			mocks.getRecord.mockResolvedValue({ uri, did, rkey: 'event', value });
+			vi.mocked(flattenEventRecord).mockReturnValue({
 				...value,
 				cid: value.atmoPage.cid,
 				uri,
@@ -63,7 +64,14 @@ describe('event visibility fails closed', () => {
 			} as never);
 			const result = await load({ ...event, params: { actor: 'flo-bit.dev', rkey: 'event' } });
 			expect(result.pageRecord).toEqual(expected ? value : undefined);
-			expect(result.eventViewport).toBe(expected);
+			expect(result.eventViewport).toBe(false);
+			expect(result.invitationPath).toBe(expected ? '/p/flo-bit.dev/page/event' : null);
+			const page = await invitation({
+				...event,
+				params: { actor: 'flo-bit.dev', rkey: 'event' }
+			} as never);
+			expect(page.eventViewport).toBe(expected);
+			expect(page.ogImage).toBe('https://atmo.rsvp/p/flo-bit.dev/e/event/og.png');
 			expect(result.pageTitle).toBe('Picnic');
 		}
 	});

@@ -11,6 +11,7 @@ import { DEV_PORT } from './src/lib/atproto/settings.ts';
 import { unwasm } from 'unwasm/plugin';
 
 const kitRoot = dirname(dirname(createRequire(import.meta.url).resolve('@atmo-dev/kit/theme.css')));
+const floBit = 'did:plc:257wekqxg4hyapkq6k47igmp';
 const webRoot = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig(({ command, mode }) => {
@@ -21,14 +22,22 @@ export default defineConfig(({ command, mode }) => {
 	// Keep the flo-bit.dev rollout in both production bundles. Explicit build
 	// settings, including an empty creator list for rollback, take precedence.
 	const tiles =
-		command === 'build' && mode === 'production' ? loadEnv(mode, webRoot, 'VITE_EVENT_') : null;
+		command === 'build' && mode === 'production'
+			? loadEnv(mode, webRoot, ['VITE_EVENT_', 'VITE_PRIVATE_EVENT_TILES', 'VITE_GUEST_RESPONSES'])
+			: null;
 	return {
 		define: tiles
 			? {
 					'import.meta.env.VITE_EVENT_TILES': JSON.stringify(tiles.VITE_EVENT_TILES ?? '1'),
 					'import.meta.env.VITE_EVENT_TILE_CREATORS': JSON.stringify(
-						tiles.VITE_EVENT_TILE_CREATORS ?? 'did:plc:257wekqxg4hyapkq6k47igmp'
-					)
+						tiles.VITE_EVENT_TILE_CREATORS ?? floBit
+					),
+					// Widening public authoring must never widen the private pilot.
+					'import.meta.env.VITE_PRIVATE_INVITATION_HOST': JSON.stringify(floBit),
+					'import.meta.env.VITE_PRIVATE_EVENT_TILES': JSON.stringify(
+						tiles.VITE_PRIVATE_EVENT_TILES ?? '1'
+					),
+					'import.meta.env.VITE_GUEST_RESPONSES': JSON.stringify(tiles.VITE_GUEST_RESPONSES ?? '1')
 				}
 			: {},
 		plugins: [
@@ -67,6 +76,7 @@ export default defineConfig(({ command, mode }) => {
 		},
 		test: {
 			setupFiles: ['./src/test/setup.ts'],
+			env: { VITE_PRIVATE_INVITATION_HOST: 'did:plc:hosthosthosthosthosthost' },
 			exclude: [...configDefaults.exclude, '**/*.browser.spec.ts']
 		},
 		// Transform the country helper's JSON datasets during SSR (including Vitest).

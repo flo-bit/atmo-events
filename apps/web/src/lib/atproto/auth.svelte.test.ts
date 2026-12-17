@@ -28,7 +28,12 @@ import { LOGOUT_PATH } from './settings';
 import { CONNECTION_SCOPE, connectionCapability } from '../meet/connection';
 import { PREFERRED_CLIENT_COLLECTION, PREFERRED_CLIENT_SCOPE } from '@atmo-dev/kit/social';
 import { blueskyPostingScope, requiredScopes } from './settings';
-import { HOST_SCOPES } from '../private-events/scopes';
+import {
+	GUEST_RESPONSE_SCOPE,
+	GUEST_SCOPE,
+	HOST_SCOPE,
+	HOST_SCOPES
+} from '../private-events/scopes';
 import { preferredClientCache } from './preferred-client.svelte';
 import { JOIN_SCOPES } from '../groups/scopes';
 import { groupAccess } from '../groups/permissions-asked';
@@ -279,9 +284,26 @@ describe('OAuth client integration', () => {
 			returnTo: '/events'
 		});
 	});
+	it('keeps reply access on ordinary sign-in with a saved hosting selection but not guest-only login', async () => {
+		const saved = [HOST_SCOPE, GUEST_SCOPE];
+		const expected =
+			import.meta.env.VITE_GUEST_RESPONSES === '1' ? [...saved, GUEST_RESPONSE_SCOPE] : saved;
+		await login('alice.test', { scopes: saved });
+		expect(mocks.login).toHaveBeenLastCalledWith(
+			'alice.test',
+			expect.objectContaining({ scope: [...requiredScopes, ...expected] })
+		);
+		await login('alice.test', { scopes: [GUEST_SCOPE, GUEST_RESPONSE_SCOPE] });
+		expect(mocks.login).toHaveBeenLastCalledWith(
+			'alice.test',
+			expect.objectContaining({ scope: [...requiredScopes, GUEST_SCOPE] })
+		);
+		expect(mocks.requestPermissions).not.toHaveBeenCalled();
+	});
 	it('never requests reporting at login or signup even if supplied as a selection', async () => {
 		const scopes = [
-			'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport'
+			'rpc?aud=did:web:mod.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport',
+			'space:tools.atmo.moderation.intake?authority=did:plc:yk5bfk7xzezvcoyfr36wv2r3&skey=self&collection=tools.atmo.moderation.appeal&collection=tools.atmo.moderation.report&action=create'
 		];
 		await login('alice.test', { scopes });
 		await signup({ scopes });

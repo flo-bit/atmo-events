@@ -1,3 +1,4 @@
+import type { ServerLoadEvent } from '@sveltejs/kit';
 import { spacesServer } from '#lib/private-events/server/spaces-server.js';
 
 /** What a link preview shows of any invite link: the same words and picture for every one. */
@@ -11,7 +12,7 @@ const INVITE_PREVIEW = {
  *  the address's fragment, which never reaches the server, and the page's script posts it. So the
  *  answer is the same for every id and every visitor, and nothing here is worth caching or
  *  indexing. Its link preview is a fixed one that says nothing of the event. */
-export function load({ url, setHeaders }) {
+export function load({ url, setHeaders }: Pick<ServerLoadEvent, 'url' | 'setHeaders'>) {
 	setHeaders({ 'cache-control': 'private, no-store' });
 	return {
 		pageTitle: 'Invitation',

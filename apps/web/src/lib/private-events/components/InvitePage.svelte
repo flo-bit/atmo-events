@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
-	import { onMount } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import { privatePresentation } from '#lib/event-pages/private.js';
+	import PrivatePage from '#lib/event-pages/PrivatePage.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { user } from '#lib/atproto/auth.svelte.js';
@@ -12,23 +14,46 @@
 	import { invitePictureUrl } from '../pictures';
 	import { takeAsked, type PrivateEventAccess } from '../permissions-asked';
 	import { GUEST_SCOPES } from '../scopes';
+	import GuestResponse from './GuestResponse.svelte';
+	import { guestResponsesAllowed } from '../guest-responses';
 	import type { InviteProblem, InviteView } from '../server/invites';
 	import PrivateEventAccessNotice from '#lib/components/SpacesAccessNotice.svelte';
 
 	// What an invite link shows: the event, without its guest list, and a way to answer, which is
 	// what puts someone on that list.
-	let { id, spacesServer }: { id: string; spacesServer: { url: string; host: string } | null } =
-		$props();
+	let {
+		id,
+		spacesServer,
+		custom = false
+	}: {
+		id: string;
+		custom?: boolean;
+		spacesServer: { url: string; host: string } | null;
+	} = $props();
 	holdPrivateEmbeds();
-
 	type Problem = InviteProblem | 'no-fragment';
 	let view: InviteView | { state: 'opening' | Problem } | { state: 'not-saved'; href: string } =
 		$state({ state: 'opening' });
+	const shell = getContext<{ viewport: boolean; fallback: () => void }>('event-shell');
+	const presentation = $derived.by(() =>
+		custom && shell?.viewport && view.state === 'event'
+			? privatePresentation(view.eventData, view.actorDid, view.rkey)
+			: null
+	);
+	$effect(() => {
+		if (custom && shell?.viewport && view.state !== 'opening' && !presentation) shell.fallback();
+	});
+	// The pending cookie now opens the native answer flow, including across OAuth.
+	// Never forward the fragment to a new address or use a click as an answer.
+	function nativeInvite() {
+		location.replace(`/invite/${encodeURIComponent(id)}`);
+	}
+
 	/** For someone signed in: whether they were just asked for private events, from this page. Kept
 	 *  in the tab, never in the address, where it would sit beside the link's id. */
 	let access: PrivateEventAccess = $state('ask');
 	/** The address's fragment. It never goes into an address again: only into a POST's body. */
-	let secret: string | null = null;
+	let secret: string | null = $state(null);
 
 	/** To the event's own page, at the address the server made for it (`privateEventPath`). */
 	function toEvent(href: string) {
@@ -40,13 +65,17 @@
 		view = { state: 'opening' };
 		let found: InviteView;
 		try {
-			found = await openInvite({ id, secret });
+			found = await openInvite({
+				id,
+				secret,
+				...(custom && shell?.viewport && { presentation: true })
+			});
 		} catch {
 			view = { state: 'unavailable' };
 			return;
 		}
 		if (found.state === 'member') {
-			await toEvent(found.href);
+			await toEvent(custom && shell?.viewport ? `${found.href}/page` : found.href);
 			return;
 		}
 		// Without the fragment only this browser's own recent visit opens it.
@@ -129,8 +158,11 @@
 	<meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-{#if view.state === 'event'}
+{#if presentation}
+	<PrivatePage {presentation} onexit={nativeInvite} />
+{:else if view.state === 'event'}
 	{@const granted = view.granted}
+	{@const offer = guestResponsesAllowed(view.actorDid) && view.guestOffer}
 	<EventView
 		data={{
 			eventData: granted === false ? { ...view.eventData, rsvpExpected: false } : view.eventData,
@@ -166,8 +198,13 @@
 				/>
 			{:else}
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="invite-note">
-					Private event. Answering adds you to its guest list.
+					{offer
+						? 'An RSVP with your account adds you to the guest list.'
+						: 'Private event. Answering adds you to its guest list.'}
 				</p>
+			{/if}
+			{#if offer}
+				{#key id}<GuestResponse {id} {secret} {offer} />{/key}
 			{/if}
 		{/snippet}
 	</EventView>

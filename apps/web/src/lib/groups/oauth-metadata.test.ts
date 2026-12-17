@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
 import { scopes } from '#lib/atproto/settings.js';
-import { HOST_SCOPES, LEGACY_BETA_SCOPE } from '#lib/private-events/scopes.js';
+import {
+	declaredHostScopes,
+	GUEST_RESPONSE_SCOPE,
+	LEGACY_BETA_SCOPE
+} from '#lib/private-events/scopes.js';
 
 const mocks = vi.hoisted(() => ({
 	create: vi.fn<(config: AtprotoAuthConfig) => unknown>(() => ({ api: {}, handlers: {} }))
@@ -42,6 +46,7 @@ const declared = async (settings: { groupHost?: string; groups?: string }) =>
 	(await configured(settings)).scope;
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	const { env } = await import('cloudflare:workers');
 	Reflect.deleteProperty(env, 'GROUP_HOST_URL');
 	Reflect.deleteProperty(env, 'GROUPS');
@@ -58,11 +63,14 @@ it('declares intake only on the personal client and keeps the retired RPC out of
 		'rpc?aud=did:web:old.example.com%23atmo_mod&lxm=tools.atmo.moderation.createReport';
 	const previous =
 		'https://old.example.com, https://old.example.com, rpc:other.example.method?aud=*, https://bad.example/xrpc';
+	vi.stubEnv('VITE_GUEST_RESPONSES', '1');
 	const enabled = await configured({ reports: true, previous });
+	expect(enabled.scope).toContain(GUEST_RESPONSE_SCOPE);
 	expect(enabled.replayGrantedRpc).toEqual([former]);
 	expect(enabled.replayGrantedScopes).toEqual([current]);
 	const both = await configured({ reports: true, groups: 'true', previous });
 	expect(both.delegated?.scope).not.toContain(current);
+	expect(both.delegated?.scope).not.toContain(GUEST_RESPONSE_SCOPE);
 	expect(both.delegated).not.toHaveProperty('replayGrantedScopes');
 	const off = await configured({ previous, groups: 'true' });
 	expect(off.scope).not.toContain(former);
@@ -70,12 +78,12 @@ it('declares intake only on the personal client and keeps the retired RPC out of
 	expect(off.replayGrantedRpc).toEqual([former]);
 	expect(off.delegated).not.toHaveProperty('replayGrantedRpc');
 	expect(off.delegated?.scope).not.toContain(former);
-	expect(enabled.scope).toEqual([...scopes, current, ...HOST_SCOPES, LEGACY_BETA_SCOPE]);
+	expect(enabled.scope).toEqual([...scopes, current, ...declaredHostScopes(), LEGACY_BETA_SCOPE]);
 });
 
 describe("a person's sign-in permissions, with groups", () => {
 	it("are exactly main's with groups off, as a blank group host leaves them", async () => {
-		const main = [...scopes, ...HOST_SCOPES, LEGACY_BETA_SCOPE];
+		const main = [...scopes, ...declaredHostScopes(), LEGACY_BETA_SCOPE];
 		expect(await declared({})).toEqual(main);
 		expect(await declared({ groupHost: '  ' })).toEqual(main);
 	});
@@ -93,14 +101,14 @@ describe("a person's sign-in permissions, with groups", () => {
 		// Private events declare the guest scope already, which groups ask for too: it is declared once.
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([
 			...scopes,
-			...HOST_SCOPES,
+			...declaredHostScopes(),
 			LEGACY_BETA_SCOPE,
 			...groups
 		]);
 		// The same with groups turned on and no group host named.
 		expect(await declared({ groups: 'true' })).toEqual([
 			...scopes,
-			...HOST_SCOPES,
+			...declaredHostScopes(),
 			LEGACY_BETA_SCOPE,
 			...groups
 		]);

@@ -1,5 +1,6 @@
 import { isRecordKey } from '@atcute/lexicons/syntax';
 import { isTileDid } from '@atmo-dev/kit/tiles-data';
+import { privateInvitationHost } from '../private-events/guest-responses';
 import { EVENT_COLLECTION } from '../private-events/ids';
 
 // Public build configuration, shared by the UI and the Worker. A typo must never
@@ -17,6 +18,14 @@ export function pagesEnabled() {
 
 export function creatorAllowed(did: string) {
 	return creators().includes(did);
+}
+
+export function privateCreatorAllowed(did: string) {
+	return (
+		import.meta.env.VITE_PRIVATE_EVENT_TILES === '1' &&
+		privateInvitationHost(did) &&
+		creatorAllowed(did)
+	);
 }
 
 // Only the resolved envelope identifies the repository, never a handle, viewer,

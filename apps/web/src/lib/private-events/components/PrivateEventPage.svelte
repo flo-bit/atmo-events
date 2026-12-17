@@ -4,7 +4,8 @@
 	import { page } from '$app/state';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-	import { singleEvent } from '../ids';
+	import InvitationLink from '#lib/event-pages/InvitationLink.svelte';
+	import { privateEventPath, singleEvent } from '../ids';
 	import { pictureUrl } from '../pictures';
 	import { createPrivateRsvpAdapter } from '../rsvp-adapter';
 	import { GUEST_SCOPES, HOST_SCOPES } from '../scopes';
@@ -34,6 +35,10 @@
 <svelte:head><meta name="robots" content="noindex" /></svelte:head>
 
 {#if data.view === 'event'}
+	{@const custom = data.customInvitation}
+	{#if custom && data.viewerRsvpStatus !== 'notgoing'}
+		<InvitationLink href={`${privateEventPath(data.actorDid, data.rkey)}/page`} />
+	{/if}
 	<!-- An event's space is its own, under the event's key. -->
 	{@const adapter = createPrivateRsvpAdapter(
 		singleEvent(data.actorDid, data.rkey),
@@ -63,6 +68,8 @@
 			{/if}
 			{#if data.guests}
 				<GuestList
+					hostDid={viewer.did === data.actorDid ? data.actorDid : null}
+					{custom}
 					rkey={data.rkey}
 					guests={data.guests}
 					capped={data.guestsCapped}
