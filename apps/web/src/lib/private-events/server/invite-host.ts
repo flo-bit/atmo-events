@@ -41,7 +41,7 @@ import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../i
 import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
 import { flatEvent, policyRefusal } from './events';
-import { guestResponsesAllowed, type GuestAction } from '../guest-responses';
+import { externalRsvpOnly, guestResponsesAllowed, type GuestAction } from '../guest-responses';
 import { holdsHostGrant, holdsResponseGrant } from '../scopes';
 import { enabledFor, reserve, slot, withSlot } from './guest-store';
 import { oneReply } from './guest-records';
@@ -225,6 +225,7 @@ export async function invitedReply(
 		const record = await eventRecord(invite, handle);
 		const event = flatEvent(invite.hostDid, record);
 		if (!event || record.cid !== cid || !acceptingReplies(event)) throw new InviteHostError('gone');
+		if (input.action === 'save' && externalRsvpOnly(event)) throw new InviteHostError('gone');
 		const recheck = async () => {
 			if (!acceptingReplies(event) || !(await stillValid()) || !(await enabledFor(db, invite, cid)))
 				throw new InviteHostError('gone');

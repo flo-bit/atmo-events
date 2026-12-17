@@ -167,6 +167,10 @@ try {
 						return `
 						<script>
 							import Layout from './src/routes/(app)/+layout.svelte';
+							import { page } from '$app/state';
+							let viewer = $state(page.data);
+							page.data = viewer;
+							window.switchAccount = did => { viewer.did = did; };
 							import Event from './src/routes/(app)/p/[actor]/page/[rkey]/+page.svelte';
 							import PrivatePage from './src/lib/event-pages/PrivatePage.svelte';
 							import InvitePage from './src/lib/private-events/components/InvitePage.svelte';
@@ -674,6 +678,13 @@ try {
 	await nameInput.waitFor();
 	assert(await nameInput.evaluate((el) => el === document.activeElement));
 	await nameInput.fill('Alex');
+	// The access request is already over. Losing visibility must not discard the host draft.
+	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor({ timeout: 2000 });
+	await hidden(true);
+	await hidden(false);
+	assert.equal(await nameInput.inputValue(), 'Alex');
+	assert.equal(await dialog.count(), 1);
+	assert.deepEqual(guestReplies, []);
 	await proof('form');
 	await button('Save RSVP').click();
 	await page.getByText('RSVP saved for Alex: Going').waitFor({ timeout: 5000 });
@@ -686,10 +697,7 @@ try {
 	await page.waitForFunction(() => document.activeElement?.tagName === 'IFRAME', undefined, {
 		timeout: 3000
 	});
-	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor();
-	await rsvp().click();
-	await invitation.locator('button[value=signin]:not([aria-disabled])').waitFor({ timeout: 2000 });
-	assert.equal(await dialog.count(), 0);
+	// The cooldown starts at the tile request, not when the host dialog closes.
 	await page.waitForTimeout(6200);
 	await rsvp().click();
 	await nameOnly.click({ timeout: 5000 });
@@ -739,9 +747,15 @@ try {
 	pendingFailure = null;
 	await button('Try again').click();
 	await nameOnly.waitFor({ timeout: 5000 });
-	await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-	await dialog.waitFor({ state: 'hidden', timeout: 5000 });
+	await nameOnly.click();
+	await nameInput.fill('Draft');
+	await hidden(true);
+	await hidden(false);
+	assert.equal(await nameInput.inputValue(), 'Draft');
 	await sameInvitation();
+	await page.evaluate(() => window.leave());
+	await dialog.waitFor({ state: 'detached', timeout: 5000 });
+	assert.equal(guestReplies.length, 4);
 	await page.reload();
 	invitation = await waitForInvitation();
 	await rsvp().click();
@@ -788,6 +802,12 @@ try {
 			await dialog.waitFor({ state: 'hidden' });
 			assert(await button('RSVP').evaluate((el) => el === document.activeElement));
 			assert.equal(page.url(), origin + invitePath);
+			await button('RSVP').click();
+			await nameOnly.click();
+			await nameInput.fill('Draft');
+			await page.evaluate((did) => window.switchAccount(did), account);
+			await dialog.waitFor({ state: 'detached', timeout: 5000 });
+			assert.equal(guestReplies.length, 4);
 		} else {
 			await button('Going').click();
 			await page.waitForFunction(() => window.arrival, undefined, { timeout: 5000 });
@@ -816,7 +836,7 @@ try {
 	assert.equal(writes.length, 3);
 	assert.equal(probedRestrictedProfile, false);
 	console.log(
-		'Passed: private invitation chooser, name-only save, edit, cancel, abort, stale and revoked prompts, native fallback, signed-in join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
+		'Passed: private invitation chooser, name-only save, edit, cancel, draft retention and teardown, stale and revoked prompts, native fallback, signed-in join and member RSVP, standard DASL, upload, guest sign-in dismissal, retry, teardown, mocked OAuth return without write, pinned edge-to-edge desktop and mobile, inner scroll, decline, create across hidden return, update, cancel, cleanup, ?native and stale pin fallback.'
 	);
 } finally {
 	await cleanup.disposeAsync();

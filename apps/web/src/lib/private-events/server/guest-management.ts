@@ -1,4 +1,4 @@
-import { guestResponsesAllowed, type HostReplies } from '../guest-responses';
+import { externalRsvpOnly, guestResponsesAllowed, type HostReplies } from '../guest-responses';
 import { holdsResponseGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { ownPrivateSpace, PrivateEventRefused, readPrivateEventForEdit } from './events';
@@ -48,7 +48,8 @@ export async function manageReplies(
 			new Set(rows.results.map((row) => row.rkey))
 		);
 		if (input.action === 'enable') {
-			if (!acceptingReplies(current)) throw new PrivateEventRefused('refused');
+			if (!acceptingReplies(current) || externalRsvpOnly(current))
+				throw new PrivateEventRefused('refused');
 			await setEnabled(db, event, current.cid);
 			enabled = true;
 		}

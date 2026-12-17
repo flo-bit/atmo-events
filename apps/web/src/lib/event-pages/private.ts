@@ -48,7 +48,9 @@ export function privatePresentation(event: FlatEventRecord, host: string, key: s
 				typeof place === 'object' && {
 					locations: [text(place, ['name', 'street', 'locality', 'region', 'country'])]
 				}),
-			...(!acceptsAnswers(event) && { rsvpExpected: false })
+			...((!acceptsAnswers(event) || (event.endsAt && Date.parse(event.endsAt) < Date.now())) && {
+				rsvpExpected: false
+			})
 		}
 	};
 }

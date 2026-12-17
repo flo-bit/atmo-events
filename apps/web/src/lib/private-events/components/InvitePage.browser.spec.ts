@@ -238,6 +238,54 @@ describe('an invite link’s page', () => {
 		expect(mocks.answer).not.toHaveBeenCalled();
 	});
 
+	function hiddenPanel(mode: string, hasReceipt: boolean) {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		const event = invited();
+		const extra =
+			mode === 'external'
+				? {
+						additionalData: {
+							externalSource: { rsvpMode: 'external_only', url: 'https://tickets.example' }
+						}
+					}
+				: { startsAt: '2020-01-01T00:00:00Z', endsAt: '2020-01-02T00:00:00Z' };
+		mocks.open.mockResolvedValue({
+			...event,
+			eventData: { ...event.eventData, ...extra },
+			guestOffer: { cid: 'bafyevent', hasReceipt }
+		});
+		show();
+	}
+
+	it.each(['external', 'past'])(
+		'does not offer an internal RSVP when Kit hides its panel (%s)',
+		async (mode) => {
+			hiddenPanel(mode, false);
+			await expect.element(page.getByRole('heading', { name: 'Secret dinner' })).toBeVisible();
+			expect(page.getByRole('button', { name: 'RSVP', exact: true }).elements()).toHaveLength(0);
+			expect(page.getByTestId('invite-note').elements()).toHaveLength(0);
+			expect(document.body.textContent).not.toContain('RSVP with a name');
+		}
+	);
+
+	it.each(['external', 'past'])(
+		'keeps existing receipt management when Kit hides the panel (%s)',
+		async (mode) => {
+			mocks.respond
+				.mockResolvedValueOnce({ state: 'ok', reply: { name: 'Alex', status: 'going' } })
+				.mockResolvedValueOnce({ state: 'ok', reply: null });
+			hiddenPanel(mode, true);
+			const button = (name: string) => page.getByRole('button', { name, exact: true });
+			await button('Manage my RSVP').click();
+			await expect.element(button('Cancel RSVP')).toBeVisible();
+			expect(button('Change').elements()).toHaveLength(mode === 'external' ? 0 : 1);
+			await button('Cancel RSVP').click();
+			await expect.element(page.getByText('RSVP cancelled.')).toBeVisible();
+			expect(button('RSVP with a name').elements()).toHaveLength(0);
+			expect(mocks.answer).not.toHaveBeenCalled();
+		}
+	);
+
 	it('keeps the normal account-only control when guest replies are disabled', async () => {
 		vi.stubEnv('VITE_GUEST_RESPONSES', '0');
 		mocks.open.mockResolvedValue({

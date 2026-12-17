@@ -43,6 +43,7 @@ let records: Map<string, unknown>;
 let granted: string;
 let policy: Record<string, unknown>;
 let eventCid: string;
+let eventValue: typeof value & { additionalData?: unknown };
 let beforeWrite: () => Promise<void>;
 let loseReply: boolean;
 const limit = vi.fn();
@@ -55,7 +56,7 @@ const handle = vi.fn(async (path: string, init: RequestInit) => {
 	expect(params.repo).toBe(hostDid);
 	if (params.collection === EVENT_COLLECTION) {
 		expect(params.rkey).toBe(eventKey);
-		return Response.json({ uri, cid: eventCid, value });
+		return Response.json({ uri, cid: eventCid, value: eventValue });
 	}
 	expect(params.collection).toBe(collection);
 	const key = params.rkey;
@@ -118,6 +119,7 @@ beforeEach(async () => {
 	records = new Map();
 	granted = scope;
 	eventCid = cid;
+	eventValue = value;
 	loseReply = false;
 	policy = { $type: 'com.atproto.memberspace.policy' };
 	beforeWrite = async () => {};
@@ -241,6 +243,34 @@ it('checks the reply permission independently and accepts the normalized issued 
 	expect(
 		holdsResponseGrant(GUEST_RESPONSE_SCOPE.split('&action')[0].replace('self', hostDid), hostDid)
 	).toBe(true);
+});
+
+it('offers no internal RSVP for external-only events but permits cancelling a legacy reply', async () => {
+	const holder = browser();
+	await openInvite(holder, link);
+	await save(holder);
+	// Simulate a reply accepted before the external-only check, on this same CID.
+	eventValue = {
+		...value,
+		additionalData: {
+			externalSource: { rsvpMode: 'external_only', url: 'https://tickets.example' }
+		}
+	};
+	mocks.readPrivateEventForEdit.mockResolvedValueOnce({ ...eventValue, cid });
+	await expect(manageReplies(host, { action: 'enable', rkey: eventKey })).rejects.toThrow();
+	const fresh = browser();
+	expect(await openInvite(fresh, link)).not.toHaveProperty('guestOffer');
+	expect(fresh.jar.has(RECEIPT_COOKIE)).toBe(false);
+	expect(await openInvite(holder, link)).toMatchObject({ guestOffer: { cid, hasReceipt: true } });
+	expect(await save(holder)).toEqual({ state: 'gone' });
+	expect(await guestResponse(holder, { ...link, cid, reply: { action: 'read' } })).toMatchObject({
+		state: 'ok',
+		reply: { name: 'Alex' }
+	});
+	expect(await guestResponse(holder, { ...link, cid, reply: { action: 'cancel' } })).toMatchObject({
+		state: 'ok'
+	});
+	expect(records.size).toBe(0);
 });
 
 it('keeps duplicate names separate, retries lost writes, and never returns another guest or a secret', async () => {

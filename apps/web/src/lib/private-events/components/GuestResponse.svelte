@@ -9,12 +9,14 @@
 		id,
 		secret,
 		offer,
+		management,
 		onback,
 		onsubmit
 	}: {
 		id: string;
 		secret: string | null;
 		offer: GuestOffer;
+		management?: 'existing' | 'cancel-only';
 		onback?: () => void;
 		onsubmit?: () => void;
 	} = $props();
@@ -63,7 +65,8 @@
 			saved = answer.reply;
 			name = saved?.name ?? '';
 			status = saved?.status ?? 'going';
-			editing = reply.action === 'read' && !saved;
+			editing = reply.action === 'read' && !saved && !management;
+			if (management && !saved) notice = 'No RSVP found.';
 			if (reply.action === 'cancel') notice = 'RSVP cancelled.';
 		} catch {
 			failure = 'Couldn’t update your RSVP. Try again.';
@@ -135,16 +138,18 @@
 		>
 			RSVP saved for <bdi>{saved.name}</bdi>: {ANSWER_WORDS[saved.status]}
 		</p>
-		<Button
-			size="sm"
-			variant="secondary"
-			disabled={busy}
-			onclick={() => {
-				name = saved?.name ?? '';
-				status = saved?.status ?? 'going';
-				editing = true;
-			}}>Change</Button
-		>
+		{#if management !== 'cancel-only'}
+			<Button
+				size="sm"
+				variant="secondary"
+				disabled={busy}
+				onclick={() => {
+					name = saved?.name ?? '';
+					status = saved?.status ?? 'going';
+					editing = true;
+				}}>Change</Button
+			>
+		{/if}
 		<Button size="sm" variant="ghost" disabled={busy} onclick={() => send({ action: 'cancel' })}
 			>Cancel RSVP</Button
 		>
@@ -166,7 +171,7 @@
 				{notice}
 			</p>{/if}
 		<Button variant="secondary" onclick={onback}>Back</Button>
-	{:else}
+	{:else if !management}
 		<Button
 			size="sm"
 			variant="secondary"
