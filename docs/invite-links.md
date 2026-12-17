@@ -1,12 +1,14 @@
 # Invite links
 
 A private event's host can copy an invite link. Whoever opens it sees the event, without its guest
-list, and is added to the event by answering. Spaces have nothing for invitations: only the host's
+list, and is added to the event by answering with an account. Spaces have nothing for invitations: only the host's
 own session can add a member. So atmo acts with the host's stored session when someone uses a link.
 
 ## Optional custom invitations
 
-With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template opens the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native answer joins the event. A missing or unsupported presentation falls back to native.
+With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template opens the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native account answer joins the event. A missing or unsupported presentation falls back to native.
+
+The host can enable [RSVPs by name](#optional-rsvps-by-name) independently of custom invitations. Opening a playable custom invitation establishes pending proof but skips guest receipt lookup and creation. The native page verifies that proof again before offering a name alongside account sign-in or a signed-in response. The template receives no offer, receipt, guest name, or guest response. Neither viewing it nor choosing RSVP in the template adds a member or writes an answer. If the proof expired, reopen the original link. Disabling private templates leaves the native choice available. Disabling replies by name leaves account RSVPs available on both kinds of link.
 
 Unlike the native preview, **opening the custom route allows network access** by a public, pinned template belonging to the allowlisted event host. Its code sees a limited presentation of the event, not the invite link, viewer identity or guest list. The network privacy description below applies to native pages and to the server's verification calls, not to that optional template. Use a template with private RSVP scope requests to offer the native join action.
 
@@ -55,16 +57,16 @@ Unlike the native preview, **opening the custom route allows network access** by
   event on atmo.rsvp." and `static/og-invite.png`, made with `og.png` by
   `pnpm --filter web generate:og`. Nothing in it comes from the event or the link, and the page
   has no `og:url` or canonical address.
-- **Signing in** loses the fragment. An open that shows the secret and ends in showing the event
+- **Signing in or switching from a custom invitation to the native page** loses the fragment. An open that shows the secret and ends in showing the event
   leaves a pending invitation in an HttpOnly cookie for 30 minutes: a MAC, under `COOKIE_SECRET`,
   over the link's id, an expiry and the stored verifier. It holds no secret, opens that one link
   only and stops with it. It is not left for a link over its limit or one that shows no event, it
-  is ended for the host or a guest who is sent on to the event's page and for anyone who answers,
+  is ended for the host or a guest who is sent on to the event's page and for anyone who answers with an account,
   and it is cleared at sign-out, so the next person at that browser does not come by it. Using it
   does not make it last longer. Nothing about the link goes into `returnTo` beyond the page's own
   path, and nothing about the person: that someone was just asked for the private events
   permission is kept in the tab's `sessionStorage`, not in the address as on an event's own page.
-- **Answering** re-checks the link, adds the signed-in person with the host's session
+- **Answering with an account** re-checks the link, adds the signed-in person with the host's session
   (`putMembers`, read and write), then writes the RSVP with the person's own session into their
   own repo. Any answer makes them a member. After that the event's own page is theirs, as for any
   guest. If they were added and the RSVP then failed, the page says so and points them at the
@@ -75,9 +77,70 @@ Unlike the native preview, **opening the custom route allows network access** by
 - **When the host's session is gone** the page says the host needs to sign in again, and only on
   proof: no stored grant, or their server names a missing scope. Anything else reads "try again".
 
+## Optional RSVPs by name
+
+`VITE_GUEST_RESPONSES=1` enables the option in the Worker and browser at build time. It is off
+by default. Apply `apps/web/migrations/invites/0002_guest_responses.sql` to `INVITES_DB` before
+enabling it. Development creates those tables on first use with the flag on. No new binding,
+public indexing or backfill is required. The draft Lexicon is in
+`apps/web/lexicons/custom/rsvp/atmo/guestResponse.json`. It has not been published.
+
+1. In the host's Guests section, **Allow access to guest replies** requests an additional
+   `space:community.lexicon.calendar.collection?authority=self&collection=rsvp.atmo.guestResponse&action=read&action=create&action=update&action=delete`
+   grant. It is not part of any login preset. Granting it does not enable any event.
+2. **Enable RSVPs by name** opts in for that event's current CID across all its invite links.
+   After editing the event, opt in again. Disabling stops guest reads, changes and cancellations
+   through links, not signed-in RSVPs. The host can still read and remove replies. A response
+   does not add a member or create a standard RSVP. Anyone who can read the Space can read
+   the names and responses, **including declines**. The host's list shows unverified replies
+   separately. They do not affect account counts. Signing in later does not merge them.
+3. **RSVP with a name** is an alternative to signing in. The host's own Space repo holds a
+   `rsvp.atmo.guestResponse` with the exact event URI and CID, a name, `going`, `interested`
+   or `notgoing`, and the timestamp of the last change. The guest sees only their own reply,
+   after an explicit action. Neither the guest list nor reply details are part of the preview.
+   A host may remove a reply, but a working link allows another submission. Revoke the link
+   to stop its use. A deletion cannot erase copies other readers already made.
+
+The native `GuestResponse.svelte` takes the invitation `id`, `secret` (or null for pending proof)
+and `offer` from `openInvite().guestOffer`. Keep all three in trusted host UI, never in a tile.
+On an eligible open, the browser gets a random HttpOnly receipt cookie (Secure and host-only in
+production, one year, cleared at sign-out). It is set **before** the first submission, so a lost
+write response is retryable. Every read/change/cancellation still requires the link secret or
+unexpired pending proof for the same event, both invite rate limits, a current grant, a private
+single-event policy and an enabled matching event. Cancelled events, events not expecting RSVPs,
+and events past their end (or 24 hours after start without an end) are closed. The server verifies
+the invitation and opt-in again before writing. A request already in flight at the PDS cannot be
+recalled. The guest cannot supply a Space, account or response key.
+
+`guest_settings` stores the host, event key and enabled CID. `guest_slots` associates an
+event-specific digest of the cookie with a random record key, never a name, answer or link ID.
+The Space contains neither the receipt nor its digest. There is one slot per browser per event,
+not per name. A shared browser shares edit access; losing the cookie loses that access. Ask the
+host to remove a reply if necessary. Up to 100 slots per event are reserved atomically before
+writes. An interrupted write still occupies its slot for retry. A one-minute per-slot lease
+serializes edits and deletions. Cancelling or removing frees the slot. Deleting the event also
+attempts to remove its settings and slots. Keep this database when changing builds: losing it
+loses receipt mappings, not the Space records.
+
+**Rollback:** unset the flag or set it to `0` and rebuild both bundles. This hides the controls
+and denies these commands, not the PDS records or previously issued grants. Disable opted-in
+events before rollback if they should stay off after reenabling. An account with the optional
+grant in its permission history may need a fresh ordinary login after rollback.
+
+**Local evidence:** a disposable Terrarium 0.15.0 probe with Chromium consent, DPoP, the same
+synthetic host and client, no published Lexicon and no external network exercised both Cirrus
+and reference PDS 0.6.6. The existing host grant refused the extra collection with 403
+`InsufficientScope` and `ScopeMissingError` respectively. Reauthorizing with the extra grant
+allowed the app's `oneReply` and `listReplies` helpers to save a decline, read, retry, edit,
+list and delete in the original member Space. This did not test a deployed Worker or production
+PDS. From `apps/web`, run `pnpm exec vitest run src/lib/private-events/ src/hooks.server.test.ts`
+for the SQLite-backed invitation and mocked PDS tests, and
+`pnpm exec vitest run --config vitest.browser.config.ts src/lib/private-events/ private-event-page.browser` for Chromium
+with mocked commands. The [disposable TLS harness](../README.md#experimental-event-pages) covers a real template opening the native choice with a synthetic HttpOnly pending cookie, followed by either a signed-out name or an explicit signed-in answer. The SQLite tests check real pending proof, opt-in and rollback against mocked PDS calls. Build with `VITE_GUEST_RESPONSES=1 pnpm build`.
+
 ## What the host's session is used for
 
-Four things, all in `src/lib/private-events/server/invite-host.ts`, and nowhere else. Each is a
+The entry points are in `src/lib/private-events/server/invite-host.ts`. Each is a
 call to the host's own server, as the host:
 
 1. Read the link's one event record (`getRecord`), to show the event.
@@ -87,6 +150,8 @@ call to the host's own server, as the host:
    policy (`getSpace`) to see it is still a single private event's. Only on an explicit answer.
 4. Read one picture from the host's own repo in that space (`getBlob`), after reading the event
    record again to see that it cites the picture in a way atmo would serve.
+5. Only when opted in, read or change the receipt's single guest response (`guest-records.ts`)
+   as described above. No visitor can use the host's list operation.
 
 The account, the repo and the space come from the link's row, which only a proven secret (or
 pending invitation) selects; nothing in a request names a DID, a space or a member. The one thing
@@ -137,9 +202,9 @@ Outside development a missing limiter refuses every use, before anything is coun
 
 ## The database
 
-Links are in the D1 database `atmo-events-invites`, bound as `INVITES_DB`, which holds nothing
-else: not in `DB`, a projection that gets replaced, and not with the sessions in `OAUTH_DB`. One
-table, `invite_links`: id, verifier, host DID, event key, created and revoked times. It does not
+Links are in the D1 database `atmo-events-invites`, bound as `INVITES_DB`, alongside the
+optional guest controls above: not in `DB`, a projection that gets replaced, and not with the sessions in `OAUTH_DB`. The
+`invite_links` table contains: id, verifier, host DID, event key, created and revoked times. It does not
 record who used a link.
 
 `apps/web/migrations/invites/0001_invite_links.sql` creates it; a unit test keeps it the same as

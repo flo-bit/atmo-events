@@ -11,6 +11,7 @@ const { HOST, GUEST, mocks } = vi.hoisted(() => ({
 	GUEST: 'did:plc:guestguestguestguestguest',
 	mocks: {
 		open: vi.fn(),
+		respond: vi.fn(),
 		answer: vi.fn(),
 		showLogin: vi.fn(),
 		ask: vi.fn(),
@@ -21,6 +22,7 @@ const { HOST, GUEST, mocks } = vi.hoisted(() => ({
 		}
 	}
 }));
+vi.mock('../guest-responses.remote', () => ({ respondAsGuest: mocks.respond }));
 vi.mock('../invites.remote', () => ({ openInvite: mocks.open, answerInvite: mocks.answer }));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: vi.fn(),
@@ -100,6 +102,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	history.replaceState(null, '', location.pathname);
 });
 
@@ -126,6 +129,45 @@ describe('an invite link’s page', () => {
 		expect(document.head.querySelector('meta[name=referrer]')?.getAttribute('content')).toBe(
 			'no-referrer'
 		);
+	});
+
+	it('offers a name alongside login, discloses declines, saves, edits and cancels without joining', async () => {
+		vi.stubEnv('VITE_GUEST_RESPONSES', '1');
+		mocks.open.mockResolvedValue({
+			...invited(),
+			guestOffer: { cid: 'bafyevent', hasReceipt: false }
+		});
+		mocks.respond.mockImplementation(({ reply }) => ({
+			state: 'ok',
+			reply: reply.action === 'save' ? { name: reply.name, status: reply.status } : null
+		}));
+		show();
+		const button = (name: string) => page.getByRole('button', { name, exact: true });
+		await expect.element(button('Log in to RSVP')).toBeVisible();
+		await button('RSVP with a name').click();
+		await expect
+			.element(
+				page.getByText(/Space members can read your name and response, including “Not going”/)
+			)
+			.toBeVisible();
+		await page.getByRole('textbox', { name: 'Your name' }).fill('Alex');
+		await page.getByRole('radio', { name: 'Not going' }).click();
+		await button('Save RSVP').click();
+		await expect.element(page.getByText('RSVP saved for Alex: Not going')).toBeVisible();
+		expect(mocks.respond).toHaveBeenCalledWith({
+			id: ID,
+			secret: SECRET,
+			cid: 'bafyevent',
+			reply: { action: 'save', name: 'Alex', status: 'notgoing' }
+		});
+		await button('Change').click();
+		await page.getByRole('radio', { name: 'Interested' }).click();
+		await button('Save RSVP').click();
+		await expect.element(page.getByText('RSVP saved for Alex: Interested')).toBeVisible();
+		await button('Cancel RSVP').click();
+		await expect.element(page.getByText('RSVP cancelled.')).toBeVisible();
+		expect(mocks.answer).not.toHaveBeenCalled();
+		expect(mocks.showLogin).not.toHaveBeenCalled();
 	});
 
 	it('offers a signed-out holder the sign-in', async () => {

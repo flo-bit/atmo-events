@@ -6,6 +6,8 @@
 	import type { Guest } from '../server/events';
 	import type { InviteLinkInfo } from '../server/invite-store';
 	import InviteLinks from './InviteLinks.svelte';
+	import GuestResponseSettings from './GuestResponseSettings.svelte';
+	import { guestResponsesEnabled } from '../guest-responses';
 
 	let {
 		rkey,
@@ -66,10 +68,13 @@
 		Guests
 	</h2>
 	<p class="text-base-600 dark:text-base-400 text-sm">
-		Anyone with an invite link can see this event and joins by answering. Revoking a link keeps the
-		people who already joined.
+		Anyone with an invite link can see this event and joins by answering with an account. Revoking a
+		link keeps the people who already joined.
 	</p>
 	<InviteLinks {rkey} links={inviteLinks} {custom} />
+	{#if guestResponsesEnabled()}
+		{#key rkey}<GuestResponseSettings {rkey} />{/key}
+	{/if}
 	<form class="mt-3 flex gap-2" onsubmit={add}>
 		<Input
 			name="guest-handle"

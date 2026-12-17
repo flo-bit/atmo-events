@@ -13,6 +13,7 @@ const { HOST, GUEST, mocks } = vi.hoisted(() => {
 		HOST: 'did:plc:hosthosthosthosthosthost',
 		GUEST,
 		mocks: {
+			manage: vi.fn(async () => ({ granted: true, enabled: false, replies: [] })),
 			rsvp: vi.fn(async () => ({})),
 			// Signed in as the guest unless a test signs in as the host.
 			user: { isLoggedIn: true, did: GUEST, profile: { handle: 'guest.example.com' } }
@@ -26,6 +27,7 @@ vi.mock('#lib/private-events/private-events.remote', () => ({
 	addGuest: vi.fn(),
 	removeGuest: vi.fn()
 }));
+vi.mock('#lib/private-events/guest-responses.remote', () => ({ manageGuestReplies: mocks.manage }));
 // The host's invite links are made and revoked by command too.
 vi.mock('#lib/private-events/invites.remote', () => ({
 	createInviteLink: vi.fn(),
@@ -108,6 +110,8 @@ const WITH_GIF = {
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
+	mocks.manage.mockClear();
 	mocks.user.did = GUEST;
 });
 
@@ -122,6 +126,28 @@ function hostView() {
 }
 
 describe('a private event’s page', () => {
+	it.each([
+		[false, false],
+		[false, true],
+		[true, false],
+		[true, true]
+	])(
+		'keeps template selection (%s) and guest opt-in (%s) independent',
+		async (customInvitation, guest) => {
+			vi.stubEnv('VITE_GUEST_RESPONSES', guest ? '1' : '0');
+			watchRequests();
+			mocks.user.did = HOST;
+			await render(EventPage, {
+				data: { ...hostView(), customInvitation, inviteLinks: [] }
+			} as never);
+			const option = page.getByRole('checkbox', { name: 'Use custom invitation' });
+			expect(option.elements().length).toBe(Number(customInvitation));
+			const enable = page.getByRole('button', { name: 'Enable RSVPs by name' });
+			if (guest) await expect.element(enable).toBeVisible();
+			else expect(enable.elements()).toHaveLength(0);
+			expect(mocks.manage).toHaveBeenCalledTimes(Number(guest));
+		}
+	);
 	it('opens the separate member invitation above the native content only with a valid pin', async () => {
 		watchRequests();
 		const data = guestView();
