@@ -81,11 +81,14 @@
 </script>
 
 {#if user.isLoggedIn}
-	<div class="relative z-10 mx-auto -mb-10 flex max-w-3xl justify-end px-6 pt-4 sm:-mb-8">
-		<Button variant="ghost" size="sm" onclick={() => (importing = true)}>
-			<Icon img={Link} size={16} />
-			Import event
-		</Button>
+	<!-- Laid out as the editor is, so it lines up with the editor's right edge, without its padding. -->
+	<div class="relative z-10 -mb-10 px-6 pt-4 sm:-mb-8">
+		<div class="mx-auto flex max-w-3xl justify-end">
+			<Button variant="ghost" size="sm" class="-mr-3" onclick={() => (importing = true)}>
+				<Icon img={Link} size={16} />
+				Import event
+			</Button>
+		</div>
 	</div>
 {/if}
 {#key draftKey}

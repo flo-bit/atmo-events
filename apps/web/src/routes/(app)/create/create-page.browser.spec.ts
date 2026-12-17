@@ -137,9 +137,12 @@ describe('the Import event button on /create', () => {
 			const button = importButton().element().getBoundingClientRect();
 			const name = page.getByRole('textbox', { name: 'Event name', exact: true }).element();
 			const form = name.closest('form')!.getBoundingClientRect();
-			// Above the event's name, flush with the editor's right edge, and on screen.
+			// Above the event's name, its label flush with the editor's right edge, and on screen.
 			expect(button.bottom).toBeLessThanOrEqual(name.getBoundingClientRect().top);
-			expect(Math.abs(button.right - form.right)).toBeLessThan(2);
+			const label = importButton().element().querySelector('svg')!.parentElement!;
+			const padding = parseFloat(getComputedStyle(label).paddingRight);
+			expect(Math.abs(button.right - padding - form.right)).toBeLessThan(2);
+			expect(button.left).toBeGreaterThanOrEqual(0);
 			expect(button.top).toBeGreaterThanOrEqual(0);
 			// Nothing of it overlaps the cover or the event's name.
 			const cover = page.getByRole('img').first().query()?.getBoundingClientRect();
