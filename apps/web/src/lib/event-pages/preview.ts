@@ -1,12 +1,10 @@
-import { resource, type Folder } from './folder';
+import { resource, screenshotPath, type Folder } from './folder';
 
 // A static proof, not a local tile runtime. Parse in an inert template and copy only
 // layout elements into a new document. Never attach the input nodes to this page.
 export function staticPreview(folder: Folder) {
 	const decode = new TextDecoder();
 	const assets = new Map(folder.files.map((file) => [file.path, file.bytes]));
-	const source = document.createElement('template');
-	source.innerHTML = decode.decode(assets.get('index.html'));
 	const output = document.implementation.createHTMLDocument('');
 	const csp = output.createElement('meta');
 	csp.httpEquiv = 'Content-Security-Policy';
@@ -26,6 +24,23 @@ export function staticPreview(folder: Folder) {
 			raw += String.fromCharCode(...bytes.subarray(i, i + 8192));
 		return `data:${resource(path).type};base64,${btoa(raw)}`;
 	}
+	// Scripted invitations often contain only an unavailable message until the host connects.
+	// Use declared local artwork before parsing that HTML or copying any of its styles.
+	for (const shot of folder.screenshots ?? []) {
+		const file = screenshotPath(shot.src);
+		if (!file) continue;
+		const src = image(decodeURIComponent(file.url.slice(1)));
+		if (!src) continue;
+		const img = output.createElement('img');
+		img.src = src;
+		img.alt = folder.name;
+		img.style.cssText = 'display:block;width:100%;height:100vh;object-fit:contain';
+		output.body.style.margin = '0';
+		output.body.append(img);
+		return '<!doctype html>' + output.documentElement.outerHTML;
+	}
+	const source = document.createElement('template');
+	source.innerHTML = decode.decode(assets.get('index.html'));
 	function copy(parent: HTMLElement, node: Node) {
 		if (node.nodeType === Node.TEXT_NODE) parent.append(node.textContent ?? '');
 		if (!(node instanceof Element)) return;

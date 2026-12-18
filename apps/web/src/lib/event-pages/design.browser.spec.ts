@@ -377,6 +377,24 @@ it('rejects untrusted replies before bitmap decoding', async () => {
 	}
 });
 
+it('prefers the declared local screenshot over scripted invitation fallback content', () => {
+	const result = staticPreview({
+		name: 'Bloom',
+		scopes: [],
+		screenshots: [{ src: '/art/link%20preview.webp' }],
+		files: [
+			{
+				path: 'index.html',
+				bytes: new TextEncoder().encode('<p>Invitation unavailable.</p><script>run()</script>')
+			},
+			{ path: 'art/link preview.webp', bytes: new Uint8Array([1, 2, 3]) }
+		]
+	});
+	expect(result).toContain('data:image/webp;base64,AQID');
+	expect(result).toContain("default-src 'none'");
+	expect(result).not.toMatch(/unavailable|run\(/);
+});
+
 it('copies static layout but not navigation, scripts or external image sources', () => {
 	const html =
 		'<meta http-equiv="refresh" content="0"><script>run()</script><a href="/test">Hello</a><img src="https://example.invalid/a" onerror="run()">';
