@@ -13,7 +13,7 @@ export const previewChange = v.variant('mode', [
 	v.strictObject({ mode: v.literal('default') }),
 	v.strictObject({
 		mode,
-		image: v.pipe(v.instance(Blob), v.mimeType(['image/png']), v.maxSize(previewLimit))
+		image: v.pipe(v.instance(File), v.mimeType(['image/png']), v.maxSize(previewLimit))
 	})
 ]);
 export type PreviewChange = v.InferOutput<typeof previewChange>;
@@ -58,6 +58,9 @@ async function source(
 	const pin = eventPage(value, did);
 	if (!pin || !publicEventValue(value)) return null;
 	const presentation = kind === 'generated' ? presentationText(value) : null;
+	// RSVP controls close with the clock. That flag isn't artwork; the actual
+	// status and event dates still participate in the fingerprint.
+	if (presentation) delete presentation.rsvpExpected;
 	const bytes = new TextEncoder().encode(JSON.stringify([did, rkey, pin, presentation]));
 	return toString(await create(CODEC_RAW, bytes));
 }

@@ -12,6 +12,7 @@ import { validPreviewPng } from './preview-png.server';
 import { presentationText } from './private';
 
 const mocks = vi.hoisted(() => ({
+	read: vi.fn(),
 	get: vi.fn(),
 	post: vi.fn(),
 	request: vi.fn(),
@@ -27,11 +28,15 @@ vi.mock('../private-events/server/events', () => ({ savePrivateDesign: vi.fn() }
 vi.mock('../private-events/server/command', () => ({ asCaller: vi.fn() }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail.js', () => ({ getEventRecordFromContrail: mocks.index }));
-vi.mock('@svelte-atproto/oauth/helper', () => ({ getPDS: () => 'https://host.test' }));
+vi.mock('@svelte-atproto/oauth/helper', () => ({
+	getPDS: () => 'https://host.test',
+	getRecord: mocks.read
+}));
 vi.mock('#lib/spaces/server/other-servers.js', () => ({
 	fetchOtherServer: mocks.send,
 	timeLimitedNetwork: vi.fn()
 }));
+import { setupConference } from '../conference-import/setup';
 import { saveDesign } from './pages.remote';
 import { createRecord, putRecord } from '../atproto/repo.remote';
 import { GET } from '../../routes/(app)/p/[actor]/page/[rkey]/og.png/+server';
@@ -112,6 +117,7 @@ beforeEach(() => {
 		return { ok: true, data: { cid: 'saved' } };
 	});
 	mocks.index.mockImplementation(envelope);
+	mocks.read.mockImplementation(envelope);
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -140,8 +146,9 @@ it('bounds and checks the entire normalized PNG, including CRC, filters and comp
 		{ ...generated, url: 'https://other.test' },
 		{ ...generated, image: blob },
 		{ mode: 'default', image },
-		{ ...generated, image: new Blob([bytes]) },
-		{ ...generated, image: new Blob([Buffer.alloc(2097153)], { type: image.type }) }
+		{ ...generated, image: new Blob([bytes], { type: image.type }) },
+		{ ...generated, image: new File([bytes], 'image.jpg', { type: 'image/jpeg' }) },
+		{ ...generated, image: new File([Buffer.alloc(2097153)], 'large.png', { type: image.type }) }
 	])
 		expect(v.safeParse(previewChange, bad).success).toBe(false);
 });
@@ -179,7 +186,9 @@ it('rejects unauthorized, private, stale, malformed and unpinned requests before
 		{ privateEvent: true },
 		{ pin: null },
 		{ cid: 'old' },
-		{ linkPreview: { ...generated, image: new Blob(['not a PNG'], { type: image.type }) } }
+		{
+			linkPreview: { ...generated, image: new File(['not a PNG'], 'bad.png', { type: image.type }) }
+		}
 	])
 		await expect(saveDesign({ ...request, ...patch })).rejects.toMatchObject({
 			status: expect.any(Number)
@@ -193,15 +202,101 @@ it('rejects unauthorized, private, stale, malformed and unpinned requests before
 	await expect(putRecord(forged)).rejects.toMatchObject({ status: 409 });
 	live.visibility = 'private';
 	await expect(saveDesign(request)).rejects.toMatchObject({ status: 404 });
-	for (const write of [createRecord, putRecord])
-		await expect(
-			write({
+	const injected = {
+		collection: EVENT_COLLECTION,
+		rkey,
+		record: { ...value, atmoPage: pin, atmoLinkPreview: blob }
+	} as const;
+	await expect(createRecord(injected)).rejects.toMatchObject({ status: 400 });
+	mocks.get.mockResolvedValueOnce({ ok: false, data: { error: 'RecordNotFound' } });
+	await expect(putRecord(injected)).rejects.toMatchObject({ status: 403 });
+	expect(mocks.post).not.toHaveBeenCalled();
+});
+
+it.each(['generated', 'uploaded'] as const)(
+	'guards the full talks setup echo of a %s preview',
+	async (mode) => {
+		live.timezone = 'UTC';
+		live.additionalData = { rooms: ['Garden'] };
+		const saved = await save(mode);
+		await setupConference(did, rkey, 'Europe/Berlin');
+		expect(mocks.post).toHaveBeenLastCalledWith('com.atproto.repo.putRecord', {
+			input: {
+				repo: did,
 				collection: EVENT_COLLECTION,
 				rkey,
-				record: { ...value, atmoPage: pin, atmoLinkPreview: blob }
-			})
-		).rejects.toMatchObject({ status: 400 });
+				swapRecord: input.cid,
+				record: {
+					...value,
+					timezone: 'UTC',
+					additionalData: { rooms: ['Garden'], type: 'conference' },
+					atmoPage: pin,
+					atmoLinkPreview: saved,
+					media: [item]
+				}
+			}
+		});
+		// Setup fills a missing timezone. This changes generated artwork only.
+		delete live.timezone;
+		await save(mode);
+		await setupConference(did, rkey, ' Europe/Berlin ');
+		expect(live.timezone).toBe('Europe/Berlin');
+		expect(live.atmoLinkPreview).toEqual(mode === 'uploaded' ? saved : undefined);
+		expect(live.media).toEqual(mode === 'uploaded' ? [item] : undefined);
+	}
+);
+
+it('rejects a stale setup read, changed OG media and a lost setup swap', async () => {
+	await save();
+	mocks.post.mockClear();
+	mocks.read.mockResolvedValueOnce({ ...envelope(), cid: 'older' });
+	await expect(setupConference(did, rkey, 'UTC')).rejects.toMatchObject({ status: 409 });
+	mocks.read.mockResolvedValueOnce({
+		...envelope(),
+		value: { ...live, media: [{ ...item, alt: 'modified' }] }
+	});
+	await expect(setupConference(did, rkey, 'UTC')).rejects.toMatchObject({ status: 409 });
 	expect(mocks.post).not.toHaveBeenCalled();
+	mocks.post.mockResolvedValueOnce({ ok: false, data: { error: 'InvalidSwap' } });
+	await expect(setupConference(did, rkey, 'UTC')).rejects.toMatchObject({ status: 409 });
+	expect(mocks.post).toHaveBeenCalledOnce();
+});
+
+it('ignores forged metadata on guarded edits even when an unowned image has the same CID', async () => {
+	const saved = await save('uploaded');
+	const edit = {
+		collection: EVENT_COLLECTION,
+		rkey,
+		record: { ...live, atmoLinkPreview: { mode: 'generated', source: 'forged', cid } }
+	} as const;
+	await putRecord(edit);
+	expect(live.atmoLinkPreview).toEqual(saved);
+	delete live.atmoLinkPreview;
+	await putRecord({ ...edit, record: { ...live, atmoLinkPreview: saved } });
+	expect(live.atmoLinkPreview).toBeUndefined();
+	expect(live.media).toEqual([item]);
+	expect(await linkPreview(did, rkey, live)).toBeNull();
+});
+
+it('keeps generated artwork after the event ends without ignoring date edits', async () => {
+	vi.useFakeTimers();
+	try {
+		vi.setSystemTime(new Date('2027-01-01T10:00:00Z'));
+		live.endsAt = '2027-01-01T12:00:00Z';
+		const saved = await save();
+		vi.setSystemTime(new Date('2027-01-01T13:00:00Z'));
+		expect(await linkPreview(did, rkey, live)).toMatchObject({ mode: 'generated' });
+		await putRecord({ collection: EVENT_COLLECTION, rkey, record: { ...live } });
+		expect(live.atmoLinkPreview).toEqual(saved);
+		await putRecord({
+			collection: EVENT_COLLECTION,
+			rkey,
+			record: { ...live, endsAt: '2027-01-01T14:00:00Z' }
+		});
+		expect(live.atmoLinkPreview).toBeUndefined();
+	} finally {
+		vi.useRealTimers();
+	}
 });
 
 it('does not publish unverified uploads or retry a lost CAS race', async () => {
