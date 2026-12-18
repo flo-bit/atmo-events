@@ -57,6 +57,8 @@ export function withPage(
 			if (input.collection !== EVENT_COLLECTION) return adapter.putRecord(input);
 			const record = { ...input.record };
 			delete record.atmoPage;
+			// The server restores eligible pixels from the live record, never the draft.
+			delete record.atmoLinkPreview;
 			const selected = page();
 			if (selected) {
 				if (!pinned(selected, did)) throw new Error('Choose a supported invitation.');

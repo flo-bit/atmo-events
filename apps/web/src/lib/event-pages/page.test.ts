@@ -90,7 +90,10 @@ describe('calendar event extension', () => {
 			{ ...input, record: { name: 'Edited', atmoPage: selected } }
 		]);
 		selected = null;
-		await adapter.putRecord({ ...input, record: value });
+		await adapter.putRecord({
+			...input,
+			record: { ...value, atmoLinkPreview: { mode: 'uploaded' } }
+		});
 		expect(putRecord.mock.calls[2]).toEqual([
 			{ ...input, record: { $type: EVENT_COLLECTION, name: 'Dinner' } }
 		]);

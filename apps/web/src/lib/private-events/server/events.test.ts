@@ -220,6 +220,7 @@ describe('savePrivateEvent', () => {
 	});
 
 	it.each([
+		['a public preview', { atmoLinkPreview: { mode: 'uploaded' } }],
 		['media that is not a list', { media: picture() }],
 		['an item with no blob', { media: [{ role: 'thumbnail', image: 'x' }] }],
 		['an item with no role', { media: [{ ...picture(), role: undefined }] }],
