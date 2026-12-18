@@ -68,14 +68,14 @@ beforeEach(() => {
 describe('group writes', () => {
 	it('does not accept custom pages through delegated writes', async () => {
 		for (const placement of ['everyone', 'members'] as const) {
-			await expect(
-				putGroupEvent({
-					groupDid: GROUP,
-					rkey: 'r',
-					placement,
-					record: { atmoPage: { uri: 'page', cid: 'pin' } }
-				})
-			).rejects.toMatchObject({ status: 403 });
+			for (const record of [
+				{ atmoPage: { uri: 'page', cid: 'pin' } },
+				{ atmoLinkPreview: { mode: 'uploaded' } }
+			]) {
+				await expect(
+					putGroupEvent({ groupDid: GROUP, rkey: 'r', placement, record })
+				).rejects.toMatchObject({ status: 403 });
+			}
 		}
 		expect(mocks.handle).not.toHaveBeenCalled();
 	});

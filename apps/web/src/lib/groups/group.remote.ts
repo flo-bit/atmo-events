@@ -65,7 +65,8 @@ export const putGroupEvent = command(
 	async ({ groupDid, rkey, record, placement }) => {
 		const writer = await requireGroupWriter(groupDid, callerDid());
 		// Delegated group writes are never personal creator writes.
-		if (record.atmoPage !== undefined) error(403, 'Group events use the standard view.');
+		if (record.atmoPage !== undefined || record.atmoLinkPreview !== undefined)
+			error(403, 'Group events use the standard view.');
 		if (placement === 'members') {
 			// Into the group's calendar space: never the public repo, and nothing to the index.
 			return putMembersOnlyEvent(writer, { rkey, record }).catch(

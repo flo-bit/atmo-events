@@ -5,8 +5,9 @@ import { isRecordKey } from '@atcute/lexicons/syntax';
 import { EVENT_COLLECTION } from '../private-events/ids';
 import { creatorAllowed } from './creators';
 import { pinned, type PageRef } from './page';
+import { publicEventValue, updatePreview, type PreviewChange } from './link-preview.server';
 
-// Read from the account, not the index. Only the pin may change, never other event fields.
+// Read from the account, not the index. Patch only the invitation and its preview.
 export async function publicDesignEvent(client: Client, repo: Did, rkey: string) {
 	if (!creatorAllowed(repo) || !isRecordKey(rkey)) error(404, 'Event unavailable.');
 	const key = { repo, collection: EVENT_COLLECTION, rkey } as const;
@@ -15,7 +16,7 @@ export async function publicDesignEvent(client: Client, repo: Did, rkey: string)
 		!found.ok ||
 		!found.data.cid ||
 		found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${rkey}` ||
-		found.data.value.$type !== EVENT_COLLECTION
+		!publicEventValue(found.data.value)
 	)
 		error(404, 'Event unavailable.');
 	return { key, cid: found.data.cid, value: found.data.value };
@@ -26,7 +27,8 @@ export async function savePublicDesign(
 	repo: Did,
 	rkey: string,
 	cid: string,
-	pin: PageRef | null
+	pin: PageRef | null,
+	change?: PreviewChange
 ) {
 	if (pin && !pinned(pin, repo)) error(400, 'Choose your own template.');
 	const { key, value, cid: current } = await publicDesignEvent(client, repo, rkey);
@@ -34,6 +36,7 @@ export async function savePublicDesign(
 	const record = { ...value };
 	if (pin) record.atmoPage = { uri: pin.uri, cid: pin.cid };
 	else delete record.atmoPage;
+	await updatePreview(client, repo, rkey, record, change);
 	const result = await client.post('com.atproto.repo.putRecord', {
 		input: { ...key, record, swapRecord: current }
 	});

@@ -9,7 +9,12 @@ const pin = {
 	cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
 };
 const post = vi.fn(async () => ({ ok: true, data: { cid: 'updated' } }));
-const value = { $type: EVENT_COLLECTION, name: 'Garden', extension: { note: 'preserve' } };
+const value = {
+	$type: EVENT_COLLECTION,
+	name: 'Garden',
+	startsAt: '2027-01-01T12:00:00Z',
+	extension: { note: 'preserve' }
+};
 const client = {
 	get: async () => ({
 		ok: true,
