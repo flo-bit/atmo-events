@@ -349,7 +349,7 @@ export async function readInvitedPicture(
 		const picture =
 			eventCid === undefined
 				? citedPicture(event.value.media, cid)
-				: currentCover(event.value.media, cid, event.cid, eventCid);
+				: currentCover(flatEvent(invite.hostDid, event)?.media, cid, event.cid, eventCid);
 		if (!picture) return null;
 		// The CID as the record has it, which `citedPicture` matched and checked.
 		const query = new URLSearchParams({

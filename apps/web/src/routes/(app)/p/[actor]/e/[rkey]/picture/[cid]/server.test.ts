@@ -83,6 +83,16 @@ it('does not fetch an arbitrary actor or a stale, non-cover or private record, e
 	expect((await read(host, true)).status).toBe(304);
 	expect(send).toHaveBeenCalledTimes(5);
 });
+it('refuses another cited picture when a thumbnail is selected, even if the flyer is listed first', async () => {
+	const other = toString(createSync(CODEC_RAW, new Uint8Array([5, 6, 7, 8])));
+	const pictures = [
+		{ ...media[0], role: 'flyer' },
+		{ ...media[0], content: { ...media[0].content, ref: { $link: other } } }
+	];
+	send.mockResolvedValueOnce(Response.json({ ...record, value: { ...value, media: pictures } }));
+	expect((await read()).status).toBe(404);
+	expect(send).toHaveBeenCalledOnce();
+});
 it('rejects redirects, transformed data and too many bytes', async () => {
 	for (const response of [
 		Response.redirect('https://other.invalid'),

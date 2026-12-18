@@ -8,7 +8,6 @@
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { bridge, publicHost } from './player';
 	import { coverPolicy } from './cover';
-	import { presentationText } from './private';
 	import { pinned, type PageRef, type AnswerState, type Counts } from './page';
 
 	let {
@@ -27,7 +26,7 @@
 		did: string;
 		selection: PageRef;
 		event: PageRef;
-		value: Record<string, unknown> & { name: string; startsAt?: string };
+		value: Record<string, unknown>;
 		account?: string;
 		profile?: { did: string; handle: string } | null;
 		initial: AnswerState;
@@ -69,12 +68,12 @@
 			signal.addEventListener('abort', abort, { once: true });
 		});
 	}
-	const projected = $derived(presentationText({ ...value, startsAt: value.startsAt ?? '' }));
-	const cover = $derived(coverPolicy(did, event, projected, 'public'));
+	// Keep public playback on the original record. Only the blob grant is narrowed to the cover.
+	const cover = $derived(coverPolicy(did, event, value, 'public'));
 	const atproto = $derived.by(() => {
 		const context = {
 			event,
-			value: projected,
+			value,
 			account,
 			profile,
 			structuredConfirmation: runtime?.structuredConfirmation,
