@@ -39,7 +39,7 @@ it('separates host permissions from opt-in and discloses who sees declines', asy
 	await expect.element(disclosure).toBeVisible();
 	const text = disclosure.element().textContent?.replace(/\s+/g, ' ');
 	expect(text).toContain('Space members can see names and replies, including “Not going”');
-	expect(text).toContain('Re-enable after event or design edits.');
+	expect(text).not.toContain('Re-enable');
 	await expect.element(toggle()).toBeDisabled();
 	expect(mocks.ask).not.toHaveBeenCalled();
 	await button('Update private event permissions').click();

@@ -50,14 +50,3 @@ export async function manageReplies(
 		throw new PrivateEventRefused('unchecked');
 	}
 }
-
-/** Only after the host deleted the entire Space. Revoking a link alone keeps replies. */
-export async function forgetReplies(caller: CallerSession, rkey: string) {
-	if (!guestResponsesAllowed(caller.did)) return;
-	const db = await invitesDb();
-	await db.batch(
-		['guest_settings', 'guest_slots'].map((table) =>
-			db.prepare(`DELETE FROM ${table} WHERE host_did=? AND event_key=?`).bind(caller.did, rkey)
-		)
-	);
-}

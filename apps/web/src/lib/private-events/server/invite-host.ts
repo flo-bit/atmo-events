@@ -227,6 +227,9 @@ export async function invitedReply(
 		if (!event || record.cid !== cid || !acceptingReplies(event)) throw new InviteHostError('gone');
 		if (input.action === 'save' && externalRsvpOnly(event)) throw new InviteHostError('gone');
 		const recheck = async () => {
+			// The event may have changed during receipt lookup, even outside this app.
+			if (input.action !== 'read' && (await eventRecord(invite, handle)).cid !== cid)
+				throw new InviteHostError('gone');
 			if (!acceptingReplies(event) || !(await stillValid()) || !(await enabledFor(db, invite, cid)))
 				throw new InviteHostError('gone');
 		};

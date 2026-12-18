@@ -44,6 +44,9 @@ import {
 import { citedPicture, isPicture, MAX_PICTURE_BYTES } from '../pictures';
 import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import type { CallerSession } from './caller';
+import { guestResponsesAllowed, privateInvitationHost } from '../guest-responses';
+import { forgetReplies, prepareReplyEdit } from './guest-store';
+import { invitesDb } from './invites-db';
 import { publicProfiles, verifiedHandle } from './people';
 import { readPrivateEventPageFromProjection } from './event-page-projection';
 import { isEventImage, MAX_MEDIA, shownPicture } from './projection-record';
@@ -189,6 +192,35 @@ function arePictures(media: unknown): boolean {
 	return media === undefined || (Array.isArray(media) && media.every(isPicture));
 }
 
+// A successful write may already be committed even if the PDS omitted its CID.
+// Return no usable version rather than coercing it or adopting a later reader's edit.
+function savedEventCid(saved: Record<string, unknown>, address: EventAddress) {
+	if (saved.uri !== undefined && saved.uri !== eventUri(address)) return '';
+	return typeof saved.cid === 'string' ? saved.cid : '';
+}
+
+function settingNotUpdated() {
+	console.info('[private-events] guest setting unavailable');
+}
+
+/** Only an authenticated edit of a live host record establishes continuity. */
+async function prepareReplySetting(host: string, key: string, stored: SpaceRecord | null) {
+	if (!privateInvitationHost(host)) return;
+	if (!stored) {
+		// Do not reuse an address until even an identical recreation is safe.
+		const cleanup = invitesDb().then((db) => forgetReplies(db, host, key));
+		await (guestResponsesAllowed(host) ? cleanup : cleanup.catch(settingNotUpdated));
+		return;
+	}
+	if (!guestResponsesAllowed(host)) return;
+	if (!stored.cid || stored.uri !== eventUri(singleEvent(host, key)) || !flatEvent(host, stored))
+		throw new PrivateEventRefused('unchecked');
+	// An unavailable optional database must not prevent editing an existing event.
+	return invitesDb()
+		.then((db) => prepareReplyEdit(db, host, key, stored.cid))
+		.catch(settingNotUpdated);
+}
+
 /** The event, with the pictures the page sends; an edit keeps the outside image stored. It gets a
  *  space of its own. */
 export async function savePrivateEvent(
@@ -231,6 +263,7 @@ export async function savePrivateEvent(
 		}
 		keepUnshown(record, stored?.value);
 		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
+		const advance = await prepareReplySetting(caller.did, address.rkey, stored);
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -240,8 +273,10 @@ export async function savePrivateEvent(
 				record
 			}
 		});
+		const cid = savedEventCid(saved, address);
+		await advance?.(cid).catch(settingNotUpdated);
 		await afterWrite('an event save', () => syncOwnWrite(caller, space));
-		return { uri: eventUri(address), cid: String(saved.cid) };
+		return { uri: eventUri(address), cid };
 	} catch (e) {
 		if (e instanceof PrivateEventRefused) throw e;
 		console.error(`[private-events] event not saved: ${errorKind(e)}`);
@@ -279,14 +314,17 @@ export async function savePrivateDesign(
 	const record = { ...stored.value };
 	if (pin) record.atmoPage = { uri: pin.uri, cid: pin.cid };
 	else delete record.atmoPage;
+	const advance = await prepareReplySetting(caller.did, rkey, stored);
 	const saved = await write(
 		caller,
 		'com.atproto.space.putRecord',
 		{ ...key, record },
 		'design not saved'
 	);
+	const version = savedEventCid(saved, address);
+	await advance?.(version).catch(settingNotUpdated);
 	await afterWrite('a design save', () => syncOwnWrite(caller, space));
-	return String(saved.cid);
+	return version;
 }
 
 /** Deleting its space ends every guest's access. Their answers stay in their own repos, unreadable.
@@ -295,6 +333,10 @@ export async function cancelPrivateEvent(caller: CallerSession, rkey: string): P
 	requireHost(caller);
 	const space = await ownPrivateSpace(caller, rkey, 'no-event');
 	await write(caller, 'com.atproto.space.deleteSpace', { space }, 'event not cancelled');
+	if (privateInvitationHost(caller.did))
+		await invitesDb()
+			.then((db) => forgetReplies(db, caller.did, rkey))
+			.catch(settingNotUpdated);
 	await afterWrite('a cancel', () => forgetSpace(space));
 }
 

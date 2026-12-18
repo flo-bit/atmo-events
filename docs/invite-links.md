@@ -148,8 +148,9 @@ public indexing or backfill is required. The draft Lexicon is in
    for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
    requests the current host permissions. This resumes previously enabled replies if the grant
    was missing. It never opts in a new event.
-2. **Allow RSVPs by name** opts in for that event's current CID across all its invite links.
-   After changing the event or its invitation design, opt in again. Disabling stops guest reads, changes and cancellations
+2. **Allow RSVPs by name** opts in for one event across all its invite links. Editing the event
+   in atmo.rsvp or attaching, changing or removing a design (including a preset) keeps that choice.
+   Disabling stops guest reads, changes and cancellations
    through links, not signed-in RSVPs. The host can still read and remove replies. A response
    does not add a member or create a standard RSVP. Anyone who can read the Space can read
    the names and responses, **including declines**. Only the host's Guests page lists declines.
@@ -175,12 +176,26 @@ On an eligible open, the browser gets a random HttpOnly receipt cookie (Secure a
 production, one year, cleared at sign-out). It is set **before** the first submission, so a lost
 write response is retryable. Every read/change/cancellation still requires the link secret or
 unexpired pending proof for the same event, both invite rate limits, a current grant, a private
-single-event policy and an enabled matching event. External-only events cannot accept new name-only responses or changes. Existing replies on the same enabled CID can still be read and cancelled. A browser clock ahead of the server can hide the RSVP panel; the native page still offers management when the server verifies an existing receipt. Cancelled events, events not expecting RSVPs,
+single-event policy and an enabled matching event. External-only events cannot accept new name-only responses or changes. Existing replies can still be read and cancelled while the event remains enabled and open. A browser clock ahead of the server can hide the RSVP panel; the native page still offers management when the server verifies an existing receipt. Cancelled events, events not expecting RSVPs,
 and events past their end (or 24 hours after start without an end) are closed. The server verifies
 the invitation and opt-in again before writing. A request already in flight at the PDS cannot be
 recalled. The guest cannot supply a Space, account or response key.
 
-`guest_settings` stores the host, event key and enabled CID. `guest_slots` associates an
+`guest_settings` stores the host, event key and enabled CID. Before an in-app edit the server
+retires mismatched settings, since restoring a previous design can reproduce an old CID. After
+saving, it advances only a row matching the live pre-edit CID to the CID returned by the host's
+PDS. This never inserts a setting or reverses a concurrent disable. Existing replies keep their
+original subject until changed. Reopen a stale invitation to answer the new version: a fresh
+offer uses the current CID, and a change updates the same record with that CID.
+
+There is no transaction across D1 and Spaces or conditional Space write. Overlapping edits,
+a missing write CID or a database failure can leave replies unavailable without undoing a
+successful event save. An edit outside this app gives no proof of continuity, so a different
+CID does not inherit the setting. The same address and byte-identical content cannot be
+distinguished by CID alone. Deletion attempts cleanup, and before creating at an empty address
+with the feature enabled, cleanup must succeed. No migration or backfill is needed.
+
+`guest_slots` associates an
 event-specific digest of the cookie with a random record key, never a name, answer or link ID.
 The Space contains neither the receipt nor its digest. There is one slot per browser per event,
 not per name. A shared browser shares edit access; losing the cookie loses that access. Ask the
