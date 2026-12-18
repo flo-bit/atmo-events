@@ -4,19 +4,25 @@ A private event's host can copy an invite link. Whoever opens it sees the event,
 list, and is added to the event by answering with an account. Spaces have nothing for invitations: only the host's
 own session can add a member. So atmo acts with the host's stored session when someone uses a link.
 
+Choose **Invite guests** on the private event to open `/p/{actor}/private/{rkey}/guests`.
+Only the host can open it. Copy or share a link, manage existing links, or invite an account by
+handle or DID. Search and filter the guest list locally. **Remove access** removes a member;
+**Remove reply** deletes a name-only response without changing membership.
+
 ## Optional custom invitations
 
 With the separate [private invitation flag](../README.md#experimental-event-pages) enabled and a valid template attached, the host's copy action defaults to `/invite/{id}/page#{secret}`. Uncheck **Use custom invitation** to copy the standard URL. Switching versions reuses the same link and secret, so revoking either version stops both. The ordinary `/invite/{id}#{secret}` always stays native. Both routes use the same fixed preview, POST verification, pending cookie and rate limits. A member goes to the corresponding event route, using their own access. A nonmember gets no write slot, even if signed in. Choosing RSVP in the template requests a trusted host prompt. Signed-in nonmembers and invitations without a guest offer still use the ordinary native invitation via the pending cookie, without transferring the fragment. Only an explicit native account answer joins the event. A missing or unsupported presentation falls back to native.
 
 The host can enable [RSVPs by name](#optional-rsvps-by-name) independently of custom invitations. Opening a playable custom invitation establishes pending proof but skips guest receipt lookup and creation. On RSVP, the host reopens the invitation using pending proof, checks that the same event and template are still current, and shows the same choice as on a normal signed-out invitation: **Sign in to RSVP** or **RSVP with name only**. The name form and receipt management stay over the running template. The host returns `deferred` to the template when it opens the dialog, before the visitor chooses anything. Kit’s six-second cooldown starts then. Switching tabs or a tile request timing out does not discard the form. It closes on dismissal, a change of invitation or account, or leaving the page. A signed-in visitor can still answer with an account on the native page. The template receives no offer, receipt, guest name, or guest response. Neither viewing it nor choosing RSVP in the template adds a member or writes an answer. If the proof expired, reopen the original link. Disabling private templates leaves the native choice available. Disabling replies by name leaves account RSVPs available on both kinds of link.
 
-Unlike the native preview, **opening the custom route allows network access** by a public, pinned template belonging to the allowlisted event host. Its code sees a limited presentation of the event, not the invite link, viewer identity or guest list. The network privacy description below applies to native pages and to the server's verification calls, not to that optional template. Use a template with private RSVP scope requests to offer the native join action.
+Unlike the native preview, **opening the custom route allows network access** by a public, pinned template belonging to the allowlisted event host or the approved atmo.rsvp preset publisher. The host remains the event and Space authority. Its code sees a limited presentation of the event, not the invite link, viewer identity or guest list. The network privacy description below applies to native pages and to the server's verification calls, not to that optional template. Use a template with private RSVP scope requests to offer the native join action.
 
 ## How it works
 
 - **A link** is `https://atmo.rsvp/invite/{id}#{secret}`: 128 random bits of id and 256 of secret.
-  The secret is in the fragment, so it reaches no server log, referrer or link preview. Only a
-  SHA-256 verifier of it is stored, and the host sees the link once, when it is made. Links are
+  The secret is in the fragment, so it reaches no request URL, referrer or link preview. Every
+  link has a SHA-256 verifier. New links can also have an [encrypted copy](#host-link-recovery).
+  Without one, the host sees the URL only at creation. Links are
   reusable and have no use limit; a host has at most 10 working ones per event.
 - **Before making one**, the space is checked as before any change to its guest list: it must be
   a single private event's own (a member space that nobody else can read and that does not publish
@@ -71,11 +77,56 @@ Unlike the native preview, **opening the custom route allows network access** by
   own repo. Any answer makes them a member. After that the event's own page is theirs, as for any
   guest. If they were added and the RSVP then failed, the page says so and points them at the
   event's page to answer there.
-- **Revoking** stops a link for new people. People already added stay; "Remove" on the guest list
+- **Revoking** stops a link for new people. People already added stay; **Remove access** on the guest list
   removes them. Someone removed can come back through a link that still works. Cancelling an event
   revokes its links.
 - **When the host's session is gone** the page says the host needs to sign in again, and only on
   proof: no stored grant, or their server names a missing scope. Anything else reads "try again".
+
+## Host link recovery
+
+The host can copy a retained link on another device. `copyInviteLink({rkey,id})` is an explicit
+same-origin POST, like creation, with a `private, no-store` response. It uses the requesting
+session, not a restored grant or a pending invitation. It checks host scope, reads the caller's
+own event and checks its private single-event policy again. It selects a live link by host DID,
+event key and id, authenticates the ciphertext, then checks the original verifier, ownership and
+revocation again before returning the same URL with its secret in the fragment. The native and
+custom paths still share one secret. Keep it in memory only, apart from the user's explicit
+copy. Never log command bodies, responses or keys, including in tracing and error reports.
+
+Listings and page loads get only id, creation time and recovery status. `saved` means a copy
+and its key version are present, not that decryption has been attempted. `legacy` means no copy;
+`unavailable` includes disabled recovery and missing keys. Copy failure never creates a new link.
+Verifier-only links remain usable and revocable but cannot be recovered. Neither recovery nor
+key rotation changes admission, pending proof, guest permissions or the per-event cap.
+
+**Storage and threat model.** `invite_copies` in `INVITES_DB` holds the link id, key version,
+random 96-bit IV and AES-256-GCM ciphertext including a 128-bit tag. Authenticated data binds the
+format and key version, host DID, event key and link id. A read-only database leak discloses
+metadata but not the random fragment. This is not end-to-end encryption: the running Worker can
+recover links, as can an attacker with both ciphertext and the corresponding key. A compromised
+host session can call Copy. Database write access can subvert the verifier store itself. Revoking
+one link or all links deletes their copies via a trigger, even on an older Worker. It cannot recall
+copies already shared or erase backups. Never restore an old snapshot without reconciling revocations.
+
+**Rollout and rotation:**
+
+1. Apply `migrations/invites/0003_invite_copies.sql` after 0001 and 0002, before enabling recovery.
+   No backfill. Keep the table and trigger through rollback. Local development creates both on first use.
+2. Set `INVITE_COPY_KEYS` as a Worker secret, not a `VITE_` variable or a Wrangler plaintext var.
+   Use a JSON array of independent, cryptographically random 32-byte keys in padded standard base64,
+   newest first. Generate in a secret manager, separately per environment and unrelated to
+   `COOKIE_SECRET` or OAuth keys. Store an access-controlled backup outside D1, and verify restore
+   with a synthetic link in isolation. For local testing use disposable keys in untracked `.dev.vars`.
+3. Version IDs are `v1:` plus the base64 SHA-256 digest of each key. Prepend a new key to rotate;
+   keep previous keys for reads. There is no automatic re-encryption. Check counts grouped by
+   `invite_copies.key_version` before retiring a key. Losing it permanently loses those copies, not
+   the links. Rotation alone does not secure already exposed links: revoke affected links explicitly.
+4. Unset the secret to disable recovery, or roll back the Worker. Missing or malformed configuration,
+   a missing migration or a failed copy write leaves creation available with a once-visible URL.
+   A copy is saved only after the verifier insert, conditional on the link still being live. Interruption
+   can leave a verifier-only link; it still counts and can be revoked. Restore the keyring to recover
+   existing encrypted links. No plaintext fallback is stored.
 
 ## Optional RSVPs by name
 
@@ -84,7 +135,7 @@ by flo-bit.dev (`did:plc:257wekqxg4hyapkq6k47igmp`) only. Guests need no particu
 Development defaults off; set the flag and `VITE_PRIVATE_INVITATION_HOST` to a fixture DID for tests.
 Before release, from `apps/web`, check `pnpm exec wrangler d1 migrations list atmo-events-invites --remote`
 and apply `pnpm exec wrangler d1 migrations apply atmo-events-invites --remote` after confirming only
-the expected `migrations/invites/0002_guest_responses.sql` is pending on `INVITES_DB`. Development creates those tables on first use with the flag on. No new binding,
+expected migrations are pending on `INVITES_DB`, including `0002_guest_responses.sql` for this feature. Development creates those tables on first use with the flag on. No new binding,
 public indexing or backfill is required. The draft Lexicon is in
 `apps/web/lexicons/custom/rsvp/atmo/guestResponse.json`. It has not been published.
 
@@ -97,12 +148,20 @@ public indexing or backfill is required. The draft Lexicon is in
    for events, links, pictures and account RSVPs. In Guests, **Update private event permissions**
    requests the current host permissions. This resumes previously enabled replies if the grant
    was missing. It never opts in a new event.
-2. **Enable RSVPs by name** opts in for that event's current CID across all its invite links.
-   After editing the event, opt in again. Disabling stops guest reads, changes and cancellations
+2. **Allow RSVPs by name** opts in for that event's current CID across all its invite links.
+   After changing the event or its invitation design, opt in again. Disabling stops guest reads, changes and cancellations
    through links, not signed-in RSVPs. The host can still read and remove replies. A response
    does not add a member or create a standard RSVP. Anyone who can read the Space can read
-   the names and responses, **including declines**. The host's list shows unverified replies
-   separately. They do not affect account counts. Signing in later does not merge them.
+   the names and responses, **including declines**. Only the host's Guests page lists declines.
+   The native event combines Going and Interested counts and lists for members. Names are
+   unverified, have no profile link and stay separate even if an account has the same name.
+   Signing in later does not merge responses.
+
+   The native event reads name-only responses from the host's Space repo using a fresh credential
+   for the viewer, even when account RSVPs come from the projection. It checks record CIDs,
+   the event URI and the event's reserved `guest_slots` keys, counting each key once. Missing
+   permissions or a failed read mark the list incomplete. No names or combined counts are added
+   to public indexes, the projection, link previews, guest offers or templates.
 3. **RSVP with name only** is an alternative to signing in. The host's own Space repo holds a
    `rsvp.atmo.guestResponse` with the exact event URI and CID, a name, `going`, `interested`
    or `notgoing`, and the timestamp of the last change. The guest sees only their own reply,

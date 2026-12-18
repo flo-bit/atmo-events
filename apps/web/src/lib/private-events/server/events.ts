@@ -196,18 +196,11 @@ export async function savePrivateEvent(
 	input: {
 		rkey: string;
 		record: Record<string, unknown>;
-		pageChange?: { from: string | null; to: PageRef | null };
 	}
 ): Promise<{ uri: string; cid: string }> {
 	requireHost(caller);
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
-	// Only an explicit change can replace or remove a pin. Omission always preserves it.
-	const change = input.pageChange;
-	if (
-		change &&
-		(!privateCreatorAllowed(caller.did) || (change.to && !pinned(change.to, caller.did)))
-	)
-		throw new PrivateEventRefused('not-an-event');
+	// Ordinary event edits cannot change the invitation.
 	const echoed = record.atmoPage !== undefined;
 	delete record.atmoPage;
 	// A PDS doesn't validate a space record at all.
@@ -219,10 +212,9 @@ export async function savePrivateEvent(
 	try {
 		// Kit carries extension fields through edits. An echo can only refer to an
 		// existing event: never create a new Space for a proposed page.
-		const space =
-			echoed || change?.from
-				? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
-				: await ensurePrivateSpace(caller, address.spaceKey);
+		const space = echoed
+			? await checkPrivateSpace(caller, address.spaceKey, 'not-an-event')
+			: await ensurePrivateSpace(caller, address.spaceKey);
 		// From the PDS even with the projection on: its copy can be behind, and what an edit keeps
 		// must be what is stored now.
 		const stored = await reader.get({
@@ -238,10 +230,7 @@ export async function savePrivateEvent(
 				throw new PrivateEventRefused('not-an-event');
 		}
 		keepUnshown(record, stored?.value);
-		if (change) {
-			if ((stored?.cid ?? null) !== change.from) throw new PrivateEventRefused('changed');
-			if (change.to) record.atmoPage = { uri: change.to.uri, cid: change.to.cid };
-		} else if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
+		if (stored?.value.atmoPage !== undefined) record.atmoPage = stored.value.atmoPage;
 		const saved = await xrpc(caller.handle, 'com.atproto.space.putRecord', {
 			body: {
 				space,
@@ -258,6 +247,46 @@ export async function savePrivateEvent(
 		console.error(`[private-events] event not saved: ${errorKind(e)}`);
 		throw new PrivateEventRefused('refused');
 	}
+}
+
+/** Spaces have no swapRecord. Check the version immediately before writing the original
+ * record, not the editor's filtered copy. Never create a Space for a design change. */
+export async function savePrivateDesign(
+	caller: CallerSession,
+	rkey: string,
+	cid: string,
+	pin: PageRef | null
+) {
+	requireHost(caller);
+	if (!privateCreatorAllowed(caller.did) || (pin && !pinned(pin, caller.did)))
+		throw new PrivateEventRefused('not-an-event');
+	const address = singleEvent(caller.did, rkey);
+	const space = await ownPrivateSpace(caller, address.spaceKey, 'no-event');
+	const key = { space, repo: caller.did, collection: EVENT_COLLECTION, rkey: address.rkey };
+	const stored = await credentialSpaceReader(caller)
+		.get(key)
+		.catch(() => {
+			throw new PrivateEventRefused('unchecked');
+		});
+	if (
+		!stored ||
+		stored.uri !== eventUri(address) ||
+		!cid ||
+		stored.cid !== cid ||
+		!flatEvent(caller.did, stored)
+	)
+		throw new PrivateEventRefused('changed');
+	const record = { ...stored.value };
+	if (pin) record.atmoPage = { uri: pin.uri, cid: pin.cid };
+	else delete record.atmoPage;
+	const saved = await write(
+		caller,
+		'com.atproto.space.putRecord',
+		{ ...key, record },
+		'design not saved'
+	);
+	await afterWrite('a design save', () => syncOwnWrite(caller, space));
+	return String(saved.cid);
 }
 
 /** Deleting its space ends every guest's access. Their answers stay in their own repos, unreadable.
@@ -457,11 +486,12 @@ async function memberPages(
 /** Null when the caller may not see it. From the projection when it is on, else live. */
 export async function readPrivateEventPage(
 	caller: CallerSession,
-	address: EventAddress
+	address: EventAddress,
+	includeGuests = true
 ): Promise<PrivateEventPage | null> {
 	return projectionOn()
-		? readPrivateEventPageFromProjection(caller, address)
-		: readLivePage(caller, address);
+		? readPrivateEventPageFromProjection(caller, address, includeGuests)
+		: readLivePage(caller, address, includeGuests);
 }
 
 /** Live from each PDS. An answer counts only from someone the PDS tracks as a writer: a person
@@ -469,7 +499,8 @@ export async function readPrivateEventPage(
  *  so they see no answer of theirs until they do. */
 async function readLivePage(
 	caller: CallerSession,
-	address: EventAddress
+	address: EventAddress,
+	includeGuests: boolean
 ): Promise<PrivateEventPage | null> {
 	const { host, rkey } = address;
 	const reader = credentialSpaceReader(caller);
@@ -478,7 +509,7 @@ async function readLivePage(
 
 	const space = eventSpace(address);
 	const writers = await reader.writers(space).then(
-		(listed) => listed.map(({ did }) => did),
+		(listed) => [...new Set(listed.map(({ did }) => did))],
 		(e) => {
 			console.error(`[private-events] writers unread: ${errorKind(e)}`);
 			return null;
@@ -505,7 +536,7 @@ async function readLivePage(
 		})
 	);
 	// The host's guests are named in the same lookup, including those who haven't answered.
-	const members = caller.did === host ? await memberPages(caller, space) : null;
+	const members = includeGuests && caller.did === host ? await memberPages(caller, space) : null;
 	const people = await namePeople([host, ...shown.map(({ did }) => did), ...(members?.dids ?? [])]);
 	const going: AttendeeInfo[] = [];
 	const interested: AttendeeInfo[] = [];
@@ -518,7 +549,7 @@ async function readLivePage(
 	let guestsCapped = false;
 	if (members) {
 		guestsCapped = members.capped;
-		guests = members.dids.map((did) => {
+		guests = [...new Set(members.dids)].map((did) => {
 			const person = people.get(did) ?? { did };
 			const avatar = getProfileBlobUrl(did, person.value?.avatar);
 			return {

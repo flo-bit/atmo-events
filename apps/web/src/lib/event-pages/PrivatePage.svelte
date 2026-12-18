@@ -77,7 +77,8 @@
 				.catch(() => null)
 				.then((result) => {
 					if (closed) return;
-					if (result) runtime = result;
+					if (result && (pointer?.did === presentation.did || result.trustedPublisher))
+						runtime = result;
 					else exit();
 				});
 		return () => {

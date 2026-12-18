@@ -38,7 +38,9 @@ describe('the invite links’ database', () => {
 		expect(batch).toHaveBeenCalledOnce();
 		expect(prepare.mock.calls.map(([sql]) => sql.slice(0, 26))).toEqual([
 			'CREATE TABLE IF NOT EXISTS',
-			'CREATE INDEX IF NOT EXISTS'
+			'CREATE INDEX IF NOT EXISTS',
+			'CREATE TABLE IF NOT EXISTS',
+			'CREATE TRIGGER IF NOT EXIS'
 		]);
 	});
 

@@ -117,7 +117,42 @@ describe('drafts of an edit to your own event', () => {
 			.toHaveBeenCalledWith(
 				expect.objectContaining({
 					rkey: '3kdinner',
+					editing: { did: ALICE, rkey: '3kdinner', cid: 'cid' },
 					record: expect.objectContaining({ name: 'Dinner with a band', atmoPage })
+				})
+			);
+		await expect.poll(storedDraftKeys).toEqual([]);
+	});
+
+	it('explains a concurrent edit and reapplies only the draft patch to the next version', async () => {
+		const view = await render(EditPage, { data: editView() } as never);
+		await rename('Dinner with a band');
+		await expect.poll(() => storedDraft(keyFor(ALICE))?.patch.name).toBe('Dinner with a band');
+		mocks.putRecord.mockRejectedValueOnce({ status: 409, body: { message: 'conflict' } });
+		await save().click();
+		await expect
+			.element(page.getByText('This event changed. Reload before editing.'))
+			.toBeVisible();
+		expect(storedDraft(keyFor(ALICE))?.patch.name).toBe('Dinner with a band');
+		const atmoPage = {
+			uri: `at://${ALICE}/ing.dasl.masl/page`,
+			cid: 'bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku'
+		};
+		await view.rerender({
+			data: editView(ALICE, '3kdinner', { cid: 'fresh', description: 'New description', atmoPage })
+		} as never);
+		await expect.element(stale()).toBeVisible();
+		await save().click();
+		await expect
+			.poll(() => mocks.putRecord)
+			.toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					editing: { did: ALICE, rkey: '3kdinner', cid: 'fresh' },
+					record: expect.objectContaining({
+						name: 'Dinner with a band',
+						description: 'New description',
+						atmoPage
+					})
 				})
 			);
 		await expect.poll(storedDraftKeys).toEqual([]);

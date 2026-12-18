@@ -49,6 +49,7 @@ import {
 	type VerifiedInvite
 } from './invite-store';
 import { invitesDb } from './invites-db';
+import { recoverInvite, recoveryStatus, retainNewInvite } from './invite-copies';
 import { PENDING_COOKIE, PENDING_COOKIE_FLAGS, RECEIPT_COOKIE } from './pending-cookie';
 import {
 	externalRsvpOnly,
@@ -96,25 +97,42 @@ export type MadeInvite =
 	| { state: 'sign-in' | 'too-far' }
 	| { state: 'too-many' };
 
-/** A new link to one of the caller's own events. Its address is returned once: the secret in its
- *  fragment is kept nowhere, so the same link cannot be shown again. */
+async function hostEvent(caller: CallerSession, rkey: string) {
+	// With their own access, so the event is theirs and is there.
+	const event = await readPrivateEventForEdit(caller, rkey).catch((e) => {
+		if (e instanceof PrivateEventRefused) throw e;
+		console.error(`[invites] event unread for a link: ${errorKind(e)}`);
+		throw new PrivateEventRefused('unchecked');
+	});
+	if (!event || event.did !== caller.did || event.rkey !== rkey)
+		throw new PrivateEventRefused('no-event');
+	// As before any change to its list: a link lets people onto the whole space, so the space must
+	// be a single private event's own.
+	await ownPrivateSpace(caller, rkey, 'no-event');
+	return event;
+}
+
+/** An existing link, never a replacement. No restored session, pending proof or client-supplied host. */
+export async function copyInviteLink(
+	caller: CallerSession,
+	{ rkey, id }: { rkey: string; id: string },
+	origin: string
+): Promise<{ url: string }> {
+	await hostEvent(caller, rkey);
+	const secret = await invitesDb()
+		.then((db) => recoverInvite(db, { hostDid: caller.did, eventKey: rkey, id }))
+		.catch(() => null);
+	if (!secret) throw new PrivateEventRefused('unchecked');
+	return { url: `${origin}/invite/${id}#${secret}` };
+}
+
 export async function createInviteLink(
 	caller: CallerSession,
 	rkey: string,
 	origin: string,
 	now = Date.now()
 ): Promise<MadeInvite> {
-	// With their own access, so the event is theirs and is there.
-	const event = await readPrivateEventForEdit(caller, rkey).catch((e) => {
-		if (e instanceof PrivateEventRefused) throw e;
-		console.error(`[invites] event unread for a new link: ${errorKind(e)}`);
-		throw new PrivateEventRefused('unchecked');
-	});
-	if (!event) throw new PrivateEventRefused('no-event');
-	// As before any change to its list: a link lets people onto the whole space, so the space must
-	// be a single private event's own.
-	await ownPrivateSpace(caller, rkey, 'no-event');
-
+	const event = await hostEvent(caller, rkey);
 	const ends = Date.parse(event.endsAt ?? '');
 	const until = Number.isFinite(ends) ? ends : Date.parse(event.startsAt) + ASSUMED_LENGTH_MS;
 	const grant = await getAuth()
@@ -127,15 +145,14 @@ export async function createInviteLink(
 	if (lasts !== 'probably') return { state: lasts };
 
 	try {
-		const made = await createInvite(
-			await invitesDb(),
-			{ hostDid: caller.did, eventKey: rkey },
-			now
-		);
+		const db = await invitesDb();
+		const address = { hostDid: caller.did, eventKey: rkey };
+		const made = await createInvite(db, address, now);
+		const recovery = await retainNewInvite(db, { ...address, id: made.id }, made.secret);
 		return {
 			state: 'made',
 			url: `${origin}/invite/${made.id}#${made.secret}`,
-			link: { id: made.id, createdAt: made.createdAt }
+			link: { id: made.id, createdAt: made.createdAt, recovery }
 		};
 	} catch (e) {
 		if (e instanceof TooManyInviteLinks) return { state: 'too-many' };
@@ -150,7 +167,9 @@ export async function inviteLinksOf(
 	rkey: string
 ): Promise<InviteLinkInfo[] | null> {
 	try {
-		return await listInvites(await invitesDb(), { hostDid: caller.did, eventKey: rkey });
+		const db = await invitesDb();
+		const links = await listInvites(db, { hostDid: caller.did, eventKey: rkey });
+		return await recoveryStatus(db, links);
 	} catch (e) {
 		console.error(`[invites] links unread: ${errorKind(e)}`);
 		return null;

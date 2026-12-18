@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
 	open: vi.fn(),
 	answer: vi.fn(),
 	create: vi.fn(),
+	copy: vi.fn(),
+	session: vi.fn(),
 	revoke: vi.fn(),
 	event: { url: new URL('https://atmo.example/x'), locals: {} }
 }));
@@ -17,17 +19,17 @@ vi.mock('$app/server', () => ({
 	getRequestEvent: () => mocks.event
 }));
 const caller = { did: 'did:plc:hosthosthosthosthosthost', scope: '', handle: vi.fn() };
-vi.mock('./server/command', () => ({
-	asCaller: (run: (c: typeof caller) => unknown) => run(caller)
-}));
+vi.mock('./server/caller', () => ({ callerSession: mocks.session }));
+vi.mock('./server/events', () => ({ PrivateEventRefused: class extends Error {} }));
 vi.mock('./server/invites', () => ({
 	openInvite: mocks.open,
 	answerInvite: mocks.answer,
 	createInviteLink: mocks.create,
+	copyInviteLink: mocks.copy,
 	revokeInviteLinks: mocks.revoke
 }));
 
-const { answerInvite, createInviteLink, openInvite, revokeInviteLink } =
+const { answerInvite, copyInviteLink, createInviteLink, openInvite, revokeInviteLink } =
 	await import('./invites.remote');
 
 const ID = 'a'.repeat(22);
@@ -37,6 +39,8 @@ beforeEach(() => {
 	mocks.open.mockReset();
 	mocks.answer.mockReset();
 	mocks.create.mockReset();
+	mocks.copy.mockReset();
+	mocks.session.mockResolvedValue(caller);
 	mocks.revoke.mockReset();
 });
 
@@ -96,6 +100,19 @@ describe('the invite link commands', () => {
 			expect(() => createInviteLink({ rkey })).toThrow();
 		}
 		expect(mocks.create).toHaveBeenCalledOnce();
+	});
+
+	it('requires a valid session to copy and never accepts a host or origin from the request', async () => {
+		const input = { rkey: '3kabc', id: ID, host: 'did:plc:x', origin: 'https://other.example' };
+		mocks.session.mockResolvedValueOnce(null);
+		await expect(copyInviteLink(input)).rejects.toMatchObject({ status: 401 });
+		expect(mocks.copy).not.toHaveBeenCalled();
+		await copyInviteLink(input);
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith(
+			caller,
+			{ rkey: '3kabc', id: ID },
+			'https://atmo.example'
+		);
 	});
 
 	it('revokes one named link of the caller’s, never all of them by leaving the id out', async () => {

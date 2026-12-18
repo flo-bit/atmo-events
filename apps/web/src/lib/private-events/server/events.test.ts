@@ -89,6 +89,7 @@ const {
 	readPrivateEventPicture,
 	removeGuest,
 	savePrivateEvent,
+	savePrivateDesign,
 	withoutSelfLoading
 } = await import('./events');
 
@@ -463,21 +464,27 @@ describe('private custom pages', () => {
 	}
 	it('only changes pins explicitly and refuses stale or cross-author changes', async () => {
 		const host = caller(HOST, HOST_SCOPE, { 'com.atproto.space.getSpace': privateSpace });
-		const input = { rkey: RKEY, record: RECORD, pageChange: { from: null, to: page } };
-		await expect(savePrivateEvent(host, input)).rejects.toThrow();
+		const version = `cid-of-${HOST}`;
+		const original = { ...RECORD, poster: { extra: 'unshown' }, extension: 1 };
+		theSpaceHolds({}, original);
+		await expect(savePrivateDesign(host, RKEY, version, page)).rejects.toThrow();
 		enable();
-		await savePrivateEvent(host, input);
-		expect(host.sent.at(-1)?.body).toMatchObject({ space: SPACE, record: event });
+		await savePrivateDesign(host, RKEY, version, page);
+		expect(host.sent.at(-1)?.body).toMatchObject({
+			space: SPACE,
+			record: { ...original, atmoPage: page }
+		});
 		theSpaceHolds({}, event);
 		expect(await readPrivateEventForEdit(host, RKEY)).toMatchObject({ atmoPage: page });
-		await expect(savePrivateEvent(host, input)).rejects.toMatchObject({ reason: 'changed' });
+		await expect(savePrivateDesign(host, RKEY, version, null)).rejects.toMatchObject({
+			reason: 'changed'
+		});
 		await expect(
-			savePrivateEvent(host, {
-				...input,
-				pageChange: { from: page.cid, to: { ...page, uri: page.uri.replace(HOST, GUEST) } }
-			})
+			savePrivateDesign(host, RKEY, page.cid, { ...page, uri: page.uri.replace(HOST, GUEST) })
 		).rejects.toThrow();
-		await savePrivateEvent(host, { ...input, pageChange: { from: page.cid, to: null } });
+		expect(host.nsids().filter((nsid) => nsid === 'com.atproto.space.putRecord')).toHaveLength(1);
+		expect(host.nsids()).not.toContain('com.atproto.space.createSpace');
+		await savePrivateDesign(host, RKEY, page.cid, null);
 		expect(host.sent.at(-1)?.body?.record).not.toHaveProperty('atmoPage');
 	});
 	it('reads just a live event and the viewer slot, with no writes or guest list', async () => {
@@ -1378,7 +1385,9 @@ describe('with the projection on', () => {
 	it('reads a page and a picture from it, and the edit page’s copy from the PDS', async () => {
 		const guest = caller(GUEST, GUEST_SCOPE);
 		await readPrivateEventPage(guest, EVENT);
-		expect(projected.page).toHaveBeenCalledWith(guest, EVENT);
+		expect(projected.page).toHaveBeenCalledWith(guest, EVENT, true);
+		await readPrivateEventPage(guest, EVENT, false);
+		expect(projected.page).toHaveBeenLastCalledWith(guest, EVENT, false);
 		await readPrivateEventPicture(guest, EVENT, CID);
 		expect(projected.picture).toHaveBeenCalledWith(guest, EVENT, CID);
 		expect(credentialSpaceReader).not.toHaveBeenCalled();

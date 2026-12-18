@@ -5,7 +5,12 @@ import { atprotoNetwork } from '#lib/atproto/network.js';
 import { putRecord, createRecord, deleteRecord, uploadBlob } from '#lib/atproto/repo.remote.js';
 import { notifyContrailOfUpdate } from '#lib/contrail.js';
 import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-import type { EditorAdapter, EditorBlobRef, EditorViewer } from '@atmo-dev/kit/events-data';
+import {
+	EventSaveError,
+	type EditorAdapter,
+	type EditorBlobRef,
+	type EditorViewer
+} from '@atmo-dev/kit/events-data';
 import { createLinkedRecordsClient } from './linked-records.js';
 
 export type { EditorAdapter, EditorBlobRef, EditorViewer };
@@ -15,16 +20,28 @@ export function handleOrDid(viewer: EditorViewer): string {
 	return viewer.did ?? '';
 }
 
-export function createInAppAdapter(opts: { viewer: EditorViewer }): EditorAdapter {
+export function createInAppAdapter(opts: {
+	viewer: EditorViewer;
+	editing?: { did: string; rkey: string; cid: string };
+}): EditorAdapter {
 	const { viewer } = opts;
 	return {
 		features: { delete: true, recurring: true },
 		linkedRecords: createLinkedRecordsClient(),
 		async putRecord({ collection, rkey, record }) {
+			const editing =
+				collection === 'community.lexicon.calendar.event' && rkey === opts.editing?.rkey
+					? opts.editing
+					: undefined;
 			const response = await putRecord({
+				...(editing && { editing }),
 				collection: collection as Parameters<typeof putRecord>[0]['collection'],
 				rkey,
 				record
+			}).catch((cause) => {
+				if (editing && cause?.status === 409)
+					throw new EventSaveError('This event changed. Reload before editing.');
+				throw cause;
 			});
 			return { uri: response.uri };
 		},

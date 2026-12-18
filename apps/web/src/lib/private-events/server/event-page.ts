@@ -6,10 +6,14 @@ import { parseEventDescription } from '#lib/server/event-description.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
 import { privateEventAccess } from '../permissions-asked';
-import { holdsGuestGrant, holdsHostGrant } from '../scopes';
+import { holdsGuestGrant, holdsHostGrant, holdsResponseGrant } from '../scopes';
+import { guestResponsesAllowed, type GuestReply } from '../guest-responses';
+import { singleEvent } from '../ids';
+import { memberReplies } from './guest-records';
+import { isSpaceAccessDenied } from '#lib/spaces/server/space-read.js';
 import { callerSession, type CallerSession } from './caller';
 import { spacesServer } from './spaces-server';
-import { readPrivateEventForEdit, type PrivateEventPage } from './events';
+import { readPrivateEventForEdit, readPrivateEventPage, type PrivateEventPage } from './events';
 import { inviteLinksOf } from './invites';
 
 interface EventPageRequest {
@@ -52,6 +56,35 @@ export async function eventAccess(
 	return { view: 'authorized' as const, caller, host, isHost };
 }
 
+async function hasCustomInvitation({ event }: PrivateEventPage, host: string, rkey: string) {
+	return (
+		!!privatePresentation(event, host, rkey) &&
+		Reflect.get(await import('@atmo-dev/kit/tiles'), 'TILE_TRUSTED_EVENT_VERSION') === 1
+	);
+}
+
+export async function loadGuestsPage(request: EventPageRequest) {
+	const access = await eventAccess(request, NOT_EDITABLE);
+	if (access.view !== 'authorized' || !access.isHost) error(404, NOT_EDITABLE);
+	const { caller, host } = access;
+	const { rkey } = request.params;
+	const found = await readPrivateEventPage(caller, singleEvent(host, rkey)).catch(() => {
+		error(503, 'The guest list could not be read. Try again shortly.');
+	});
+	if (!found?.guests) error(404, NOT_EDITABLE);
+	return {
+		pageTitle: 'Guests',
+		actorDid: host,
+		rkey,
+		eventName: found.event.name,
+		guests: found.guests,
+		guestsCapped: found.guestsCapped,
+		answersUnread: found.answersUnread,
+		customInvitation: await hasCustomInvitation(found, host, rkey),
+		inviteLinks: await inviteLinksOf(caller, rkey)
+	};
+}
+
 export async function loadEventPage(
 	request: EventPageRequest,
 	notAvailable: string,
@@ -66,16 +99,24 @@ export async function loadEventPage(
 		error(503, 'This event could not be read right now. Try again shortly.');
 	});
 	if (!found) error(404, notAvailable);
-	// The host's own links that still work; null when they couldn't be read.
-	const inviteLinks = isHost ? await inviteLinksOf(caller, params.rkey) : null;
+	let named: GuestReply[] = [];
+	const allowNames = guestResponsesAllowed(host);
+	const needsReplyGrant = allowNames && isHost && !holdsResponseGrant(caller.scope, host);
+	let answersUnread = found.answersUnread || needsReplyGrant;
+	if (allowNames && !needsReplyGrant) {
+		try {
+			named = await memberReplies(caller, host, params.rkey);
+		} catch (e) {
+			if (isSpaceAccessDenied(e)) error(404, notAvailable);
+			answersUnread = true;
+		}
+	}
 
-	const { event, host: hostPerson, viewerStatus, ...rest } = found;
+	const { event, host: hostPerson, viewerStatus } = found;
 	return {
 		view: 'event' as const,
 		pageTitle: event.name,
-		customInvitation:
-			!!privatePresentation(event, host, params.rkey) &&
-			Reflect.get(await import('@atmo-dev/kit/tiles'), 'TILE_TRUSTED_EVENT_VERSION') === 1,
+		customInvitation: await hasCustomInvitation(found, host, params.rkey),
 		eventData: event,
 		description: parseEventDescription(event),
 		actorDid: host,
@@ -90,9 +131,11 @@ export async function loadEventPage(
 		viewerRsvpRkey: viewerStatus ? params.rkey : null,
 		loggedIn: true,
 		isHost,
-		inviteLinks,
-		// Its answers and guests, as read.
-		...rest
+		viewerDid: caller.did,
+		attendees: found.attendees,
+		needsReplyGrant,
+		named,
+		answersUnread
 	};
 }
 

@@ -49,7 +49,11 @@ type EventGetOutput = RsvpAtmoEventGetRecord.$output;
 type EventGetProfileEntry = RsvpAtmoEventGetRecord.ProfileEntry;
 type RsvpListRecord = RsvpAtmoRsvpListRecords.Record;
 type HydratedEventRecord = RsvpAtmoRsvpListRecords.RefEventRecord;
-type FlattenableEventRecord = EventListRecord | EventGetOutput | HydratedEventRecord;
+type FlattenableEventRecord =
+	| EventListRecord
+	| EventGetOutput
+	| HydratedEventRecord
+	| Pick<EventGetOutput, 'uri' | 'cid' | 'did' | 'rkey' | 'value'>;
 type EventProfiles = EventProfileEntry[] | EventGetProfileEntry[] | undefined;
 type EventRsvps = EventListRecord['rsvps'] | EventGetOutput['rsvps'];
 

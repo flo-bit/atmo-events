@@ -6,7 +6,10 @@ import { eventUri, privateEventSpace, singleEvent } from '../ids';
 import { GUEST_RESPONSE_COLLECTION as collection } from '../scopes';
 import type { GuestAction, GuestReply, HostReplies } from '../guest-responses';
 import type { VerifiedInvite } from './invite-store';
-import { MAX_RESPONSES } from './guest-store';
+import { MAX_RESPONSES, replyKeys } from './guest-store';
+import { invitesDb } from './invites-db';
+import { credentialSpaceReader } from '#lib/spaces/server/space-read.js';
+import type { CallerSession } from './caller';
 
 const cap = { maxBytes: 2 * 1024 * 1024 };
 function target({ hostDid: repo, eventKey }: VerifiedInvite) {
@@ -64,6 +67,33 @@ export async function oneReply(
 	const saved = reply(validate(record, uri));
 	await xrpc(handle, 'com.atproto.space.putRecord', { body: { ...query, record } }, cap);
 	return saved;
+}
+
+/** Native event only. Even when account RSVPs come from the projection, acquire a fresh
+ * credential as this viewer. No host session, record keys or declines on the member page. */
+export async function memberReplies(caller: CallerSession, hostDid: string, eventKey: string) {
+	const event = { hostDid, eventKey };
+	const query = target(event);
+	const { records, cutOff } = await credentialSpaceReader(caller).list({
+		...query,
+		max: MAX_RESPONSES
+	});
+	if (cutOff) throw new Error('Incomplete guest list');
+	const replies: GuestReply[] = [];
+	if (!records.length) return replies;
+	const keys = await replyKeys(await invitesDb(), event);
+	const uri = eventUri(singleEvent(hostDid, eventKey));
+	for (const row of records) {
+		if (
+			row.collection !== collection ||
+			row.uri !== spaceRecordUri(query.space, hostDid, collection, row.rkey) ||
+			!keys.delete(row.rkey)
+		)
+			continue;
+		const answer = validate(row.value, uri);
+		if (answer.status !== 'notgoing') replies.push(reply(answer));
+	}
+	return replies;
 }
 
 export async function listReplies(handle: XrpcHandle, event: VerifiedInvite, keys: Set<string>) {

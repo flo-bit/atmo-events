@@ -4,6 +4,7 @@ import { RSVP_STATUSES } from './ids';
 import { asCaller } from './server/command';
 import {
 	answerInvite as answer,
+	copyInviteLink as copy,
 	createInviteLink as create,
 	openInvite as open,
 	revokeInviteLinks
@@ -20,6 +21,11 @@ const secretSchema = v.nullable(v.pipe(v.string(), v.maxLength(128)));
 /** For the host: a new link to their own event. */
 export const createInviteLink = command(v.object({ rkey: rkeySchema }), ({ rkey }) =>
 	asCaller((caller) => create(caller, rkey, getRequestEvent().url.origin))
+);
+
+/** Explicit host action only. Never return the fragment from a page load or query. */
+export const copyInviteLink = command(v.object({ rkey: rkeySchema, id: idSchema }), (input) =>
+	asCaller((caller) => copy(caller, input, getRequestEvent().url.origin))
 );
 
 /** For the host: one of their own links stops working for anyone new. */

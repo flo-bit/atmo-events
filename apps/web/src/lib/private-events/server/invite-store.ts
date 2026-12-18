@@ -1,7 +1,7 @@
 // Invite links to private events, as atmo keeps them: in a D1 database of their own (INVITES_DB),
 // one row per link. A link is `/invite/{id}#{secret}`. The secret is 256 random bits, made here and
-// handed to the host once; only a SHA-256 verifier of it is stored, so the database cannot open a
-// link, and neither can anyone who reads it. Nothing here logs an id, a secret or a verifier.
+// verified only by SHA-256. Optional encrypted copies for the host live separately in invite-copies.ts.
+// Nothing here logs an id, a secret or a verifier.
 
 /** The table, as migrations/invites creates it in the deployed database (a test keeps the two the
  *  same). The Worker creates it itself only in local development (./invites-db.ts). */
@@ -189,7 +189,7 @@ export class TooManyInviteLinks extends Error {
 	}
 }
 
-/** A new link to the host's event. The secret is returned once and kept nowhere. The caller has
+/** A new link to the host's event. Only its verifier is kept in this table. The caller has
  *  decided that `hostDid` is the person asking and that the event is theirs. */
 export async function createInvite(
 	db: D1Database,
@@ -224,6 +224,7 @@ export async function createInvite(
 export interface InviteLinkInfo {
 	id: string;
 	createdAt: number;
+	recovery?: 'saved' | 'legacy' | 'unavailable';
 }
 
 /** The links to one of the host's events that still work, newest first. For the host alone. */

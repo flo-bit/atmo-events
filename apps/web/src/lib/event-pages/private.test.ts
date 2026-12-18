@@ -3,6 +3,7 @@ import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-
 import { pageScopes } from './folder';
 import { privatePresentation } from './private';
 import { privateBridge, publicHost } from './player';
+import { presetPublisher } from './page';
 
 vi.mock('@atmo-dev/kit/tiles', () => ({
 	TILE_ATPROTO_VERSION: 1,
@@ -44,6 +45,20 @@ describe('trusted private invitation', () => {
 		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', account);
 		expect(read()).toBeNull();
 	});
+	it('binds a preset separately without changing event, Space or RSVP authority', () => {
+		const page = read({ atmoPage: { ...ref, uri: ref.uri.replace(host, presetPublisher) } })!;
+		const policy = privateBridge(page, { account, profile: null, rsvp: null }, vi.fn(), vi.fn());
+		expect(policy).toMatchObject({
+			trustedEventAuthor: host,
+			trustedTilePublisher: presetPublisher,
+			params: { record: event.uri, space: page.space }
+		});
+		expect(policy.write).toMatchObject({ space: page.space });
+		expect(privateBridge(read()!, null, vi.fn(), vi.fn())).not.toHaveProperty(
+			'trustedTilePublisher'
+		);
+	});
+
 	it('refuses disabled rollout, unsupported Kit and mismatched records or pins', async () => {
 		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.plus.localhost:12345');
 		expect(await publicHost(host, true)).toBeNull();

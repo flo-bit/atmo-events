@@ -148,7 +148,8 @@ async function rsvpRows(
  *  someone the projection still holds: a person taken off the list leaves it at the next sync. */
 export async function readPrivateEventPageFromProjection(
 	caller: CallerSession,
-	address: EventAddress
+	address: EventAddress,
+	includeGuests = true
 ): Promise<PrivateEventPage | null> {
 	const { host } = address;
 	const space = eventSpace(address);
@@ -179,7 +180,7 @@ export async function readPrivateEventPageFromProjection(
 	let viewerStatus: RsvpStatus | null = null;
 	for (const row of read.rows) {
 		// One answer per guest: the record under the event's own key, in their own repo.
-		if (row.rkey !== address.rkey) continue;
+		if (row.rkey !== address.rkey || answers.has(row.did)) continue;
 		const status = rsvpStatus(address, row.value);
 		if (!status) continue;
 		answers.set(row.did, status);
@@ -190,8 +191,10 @@ export async function readPrivateEventPageFromProjection(
 	// The host's guests, including those who haven't answered: the member list, read with the host's
 	// own session and kept beside the projection for a minute.
 	const members =
-		caller.did === host ? await runtime.listSpaceMembers({ session: caller, space }) : null;
-	const memberDids = members?.members.map((m) => m.did) ?? [];
+		includeGuests && caller.did === host
+			? await runtime.listSpaceMembers({ session: caller, space })
+			: null;
+	const memberDids = [...new Set(members?.members.map((m) => m.did))];
 	const people = await namePeople(runtime, [host, ...shown.map(({ did }) => did), ...memberDids]);
 
 	const going: AttendeeInfo[] = [];
