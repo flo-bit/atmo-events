@@ -5,6 +5,7 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
 	import { refreshAll } from '$app/navigation';
+	import { setupConference as saveConference } from '#lib/conference-import/setup.js';
 	import { parseFile, type ParsedFile } from '#lib/conference-import/parse.js';
 	import {
 		buildTalk,
@@ -71,18 +72,7 @@
 	async function setupConference() {
 		setupBusy = true;
 		try {
-			const { value } = await adapter.getRecord({
-				did: data.did,
-				collection: EVENT_COLLECTION,
-				rkey: data.rkey
-			});
-			const ad = {
-				...((value.additionalData as Record<string, unknown>) ?? {}),
-				type: 'conference'
-			};
-			const record: Record<string, unknown> = { ...value, additionalData: ad };
-			if (!record.timezone) record.timezone = tzInput.trim();
-			await adapter.putRecord({ collection: EVENT_COLLECTION, rkey: data.rkey, record });
+			await saveConference(data.did, data.rkey, tzInput);
 			await adapter.notifyUpdate?.(data.uri);
 			await refreshAll();
 		} catch (e) {

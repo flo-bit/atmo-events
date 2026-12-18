@@ -56,12 +56,13 @@ async function checkedPut(
 	const submitted = Array.isArray(input.record.media) ? input.record.media.filter(isOpenGraph) : [];
 	if (!submitted.length && input.record.atmoPage === undefined)
 		return { record: checkedRecord(input, repo) };
-	if (input.record.atmoLinkPreview !== undefined) error(400, 'Use the invitation design page.');
 	const publisher = pinned(input.record.atmoPage, repo)?.did;
 	const own =
 		input.record.atmoPage === undefined ||
 		(creatorAllowed(repo) && (!publisher || publisher === repo));
 	const record = { ...input.record };
+	// Full-record editors can echo this field. Only restore it from the live record below.
+	delete record.atmoLinkPreview;
 	if (own && record.atmoPage !== undefined) {
 		const page = eventPage(record, repo);
 		if (!page) error(400, 'Choose a supported invitation.');
@@ -71,7 +72,8 @@ async function checkedPut(
 	const found = await client.get('com.atproto.repo.getRecord', { params: key });
 	if (!found.ok) {
 		if (found.data.error === 'RecordNotFound') {
-			if (own && !input.editing && !submitted.length) return { record, swapRecord: null };
+			if (own && !input.editing && !submitted.length && input.record.atmoLinkPreview === undefined)
+				return { record, swapRecord: null };
 			error(403, 'Custom pages are unavailable.');
 		}
 		error(502, 'Could not verify the current event.');
