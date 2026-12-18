@@ -11,6 +11,16 @@ function check(valid: unknown): asserts valid {
 	if (!valid) throw new Error('Invalid preview image.');
 }
 
+// CRC covers the four-byte chunk name and content, not the length.
+function checkChunk(view: DataView, start: number, end: number) {
+	let crc = -1;
+	for (let i = start + 4; i < end - 4; i++) {
+		crc ^= view.getUint8(i);
+		for (let j = 0; j < 8; j++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+	}
+	check(~crc === view.getInt32(end - 4));
+}
+
 // Only the static RGB(A) subset emitted by canvas. Never feed compressed
 // metadata, animated frames, alternate profiles or trailing bytes to the decoder.
 async function canvasPng(image: Blob) {
@@ -24,12 +34,14 @@ async function canvasPng(image: Blob) {
 	);
 	check(view.getUint32(16) === width && view.getUint32(20) === height);
 	check(bytes[24] === 8 && [2, 6].includes(bytes[25]) && !bytes[26] && !bytes[27] && !bytes[28]);
+	checkChunk(view, 8, 33);
 	const parts = [bytes.subarray(0, 33)];
 	let data = 0;
 	for (let offset = 33, chunks = 0; offset + 12 <= bytes.length; chunks++) {
 		const size = view.getUint32(offset);
 		const end = offset + size + 12;
 		check(end <= bytes.length && chunks < 2048);
+		checkChunk(view, offset, end);
 		const tag = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
 		if (tag === 'IDAT') {
 			data += size;

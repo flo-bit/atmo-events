@@ -382,8 +382,11 @@
 								<Icon img={same(item, selected) ? Check : Mail} size={16} />
 								<span class="truncate">{item.name}</span>
 							</button>
-							<Button variant="ghost" size="sm" disabled={!!busy} onclick={() => showPreview(item)}
-								><Icon img={Eye} size={16} /> Preview</Button
+							<Button
+								variant="ghost"
+								size="sm"
+								disabled={!!busy || preparing}
+								onclick={() => showPreview(item)}><Icon img={Eye} size={16} /> Preview</Button
 							>
 						</div>
 					{/each}

@@ -220,12 +220,16 @@ try {
 			errors.push(e.message);
 			console.error(e.message);
 		});
-		body = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${css}<body class="atmo zinc pink light"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`;
+		const documentBody = () =>
+			`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${css}<body class="atmo zinc pink light"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`;
+		body = documentBody();
 		await page.route('**/*', async (route) => {
 			const url = new URL(route.request().url());
 			const headers = { 'access-control-allow-origin': '*' };
 			if (url.href === origin) return route.continue();
 			if (url.origin + '/' === origin) {
+				if (store && url.pathname + url.search === fixture.linkPreview?.url)
+					return route.fulfill({ contentType: 'image/png', body: store.uploads.at(-1) });
 				if (covers && url.pathname.includes('/picture/')) {
 					if (
 						!privateEvent &&
@@ -371,13 +375,51 @@ try {
 				assert.deepEqual(errors, []);
 				assert(await saved.isVisible(), await page.locator('body').innerText());
 			}
+			async function capture(stage) {
+				if (!proof) return;
+				for (const [width, height] of [
+					[1152, 1024],
+					[390, 844]
+				]) {
+					await page.setViewportSize({ width, height });
+					await preview.evaluate((img) => img.scrollIntoView({ block: 'center' }));
+					await page.waitForTimeout(300);
+					await page.screenshot({ path: resolve(proof, `${renderer}-${stage}-${width}.png`) });
+				}
+			}
 			for (const mode of ['generated', 'uploaded']) {
 				const before = store.writes.length;
-				if (mode === 'generated') await button('Generate').click();
-				else
-					await page
-						.locator('input[accept="image/jpeg,image/png"]')
-						.setInputFiles({ name: 'manual.png', mimeType: 'image/png', buffer: store.uploads[0] });
+				if (mode === 'generated') {
+					await button('Generate').click();
+					await preview.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
+					assert(await preview.isVisible(), await page.locator('body').innerText());
+					const previous = await preview.getAttribute('src');
+					await button('Generate').press('Enter');
+					await page.waitForFunction(
+						(old) =>
+							document.querySelector('img[alt="Invitation link preview"]')?.src !== old ||
+							document.querySelector('[role=alert]'),
+						previous
+					);
+					assert.notEqual(
+						await preview.getAttribute('src'),
+						previous,
+						await page.locator('body').innerText()
+					);
+				} else {
+					const portrait = await preview.evaluate((img) => {
+						const canvas = document.createElement('canvas');
+						canvas.width = 700;
+						canvas.height = 900;
+						canvas.getContext('2d').drawImage(img, 0, 265, 700, 370);
+						return canvas.toDataURL('image/jpeg').split(',')[1];
+					});
+					await page.locator('input[accept="image/jpeg,image/png"]').setInputFiles({
+						name: 'manual.jpg',
+						mimeType: 'image/jpeg',
+						buffer: Buffer.from(portrait, 'base64')
+					});
+				}
 				await page
 					.getByText('Saving makes this image public.')
 					.or(page.getByRole('alert'))
@@ -392,30 +434,37 @@ try {
 				});
 				assert.equal(store.uploads.length, before);
 				assert.equal(store.writes.length, before);
-				if (proof && mode === 'generated') {
-					await preview.scrollIntoViewIfNeeded();
-					await page.screenshot({ path: resolve(proof, `${renderer}-review.png`) });
-				}
+				if (mode === 'generated') await capture('review');
 				await save(before ? 'Save preview' : 'Save design');
 				assert.equal(store.writes.length, before + 1);
 				assert.equal(store.uploads.length, before + 1);
 				assert(store.uploads[before].equals(Buffer.from(reviewed, 'base64')));
+				assert.equal(fixture.linkPreview.mode, mode);
+				if (mode === 'generated') {
+					body = documentBody();
+					await page.reload();
+					await preview.evaluate((img) => img.decode());
+					assert.equal(await preview.getAttribute('src'), fixture.linkPreview.url);
+					await capture('saved');
+				}
 				console.log(
 					`${renderer} ${mode}: reviewed and saved ${store.uploads[before].length} PNG bytes`
 				);
 			}
-			await button('Use default').click();
+			await button('Use default').press('Enter');
 			assert.equal(store.writes.length, 2);
 			await save('Save preview');
 			assert.equal(store.writes.length, 3);
 			assert.equal(store.uploads.length, 2);
-			assert.equal(requests.length, 1);
-			assert.deepEqual(requests[0], {
-				type: 'render-preview',
-				requestId: requests[0].requestId,
-				width: 1200,
-				height: 630
-			});
+			assert.equal(requests.length, 2);
+			assert.notEqual(requests[0].requestId, requests[1].requestId);
+			for (const request of requests)
+				assert.deepEqual(request, {
+					type: 'render-preview',
+					requestId: request.requestId,
+					width: 1200,
+					height: 630
+				});
 		}
 		await page.close();
 	}

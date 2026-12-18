@@ -57,6 +57,8 @@ export async function designPreviewFixture(server, fixture, tile, hash) {
 			const change = parse(previewChange, input.linkPreview);
 			const cid = await savePublicDesign(client, did, rkey, input.cid, input.pin, change);
 			const preview = await linkPreview(did, rkey, record);
+			fixture.pin = record.atmoPage;
+			fixture.linkPreview = preview;
 			if (change.mode === 'default') {
 				assert.equal(preview, null);
 				assert.deepEqual(record.media, value.media);
