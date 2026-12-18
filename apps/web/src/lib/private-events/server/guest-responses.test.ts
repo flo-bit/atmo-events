@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { encode } from '@atcute/cbor';
+import { CODEC_DCBOR, create, toString } from '@atcute/cid';
 import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
 import {
 	GUEST_RESPONSE_COLLECTION as collection,
@@ -13,6 +15,8 @@ import { inviteTestDb } from './invite-test-db';
 import { GUEST_SCHEMA, MAX_RESPONSES, reserve, setEnabled, withSlot } from './guest-store';
 import { RECEIPT_COOKIE, PENDING_COOKIE } from './pending-cookie';
 import { manageReplies } from './guest-management';
+import { cancelPrivateEvent, savePrivateDesign, savePrivateEvent } from './events';
+import { presetPublisher } from '#lib/event-pages/page.js';
 import { memberReplies } from './guest-records';
 import {
 	guestResponse,
@@ -65,16 +69,20 @@ let eventCid: string;
 let eventValue: typeof value & { additionalData?: unknown };
 let beforeWrite: () => Promise<void>;
 let loseReply: boolean;
+let putEvent: (record: typeof value) => Promise<Response>;
 const limit = vi.fn();
 const handle = vi.fn(async (path: string, init: RequestInit) => {
 	const url = new URL(path, 'https://pds.example');
 	const params = init.body ? JSON.parse(String(init.body)) : Object.fromEntries(url.searchParams);
+	if (url.pathname.endsWith('.createSpace')) return Response.json({});
 	expect(params.space).toBe(space);
+	if (url.pathname.endsWith('.deleteSpace')) return Response.json({});
 	if (url.pathname.endsWith('.listMembers')) return Response.json({ members: [] });
 	if (url.pathname.endsWith('.getSpace')) return Response.json({ space, policy });
 	expect(params.repo).toBe(hostDid);
 	if (params.collection === EVENT_COLLECTION) {
 		expect(params.rkey).toBe(eventKey);
+		if (url.pathname.endsWith('.putRecord')) return putEvent(params.record);
 		return Response.json({ uri, cid: eventCid, value: eventValue });
 	}
 	expect(params.collection).toBe(collection);
@@ -140,13 +148,21 @@ beforeEach(async () => {
 	granted = scope;
 	eventCid = cid;
 	eventValue = value;
+	mocks.reader.mockReturnValue({
+		get: async () => ({ uri, rkey: eventKey, cid: eventCid, value: eventValue })
+	});
+	putEvent = async (record) => {
+		eventValue = record;
+		eventCid = toString(await create(CODEC_DCBOR, encode(record)));
+		return Response.json({ uri, cid: eventCid });
+	};
 	loseReply = false;
 	policy = { $type: 'com.atproto.memberspace.policy' };
 	beforeWrite = async () => {};
 	mocks.restoreSession.mockResolvedValue({
 		session: { did: hostDid, handle, getTokenInfo: async () => ({ scope: granted }) }
 	});
-	mocks.readPrivateEventForEdit.mockResolvedValue({ ...value, cid });
+	mocks.readPrivateEventForEdit.mockImplementation(async () => ({ ...eventValue, cid: eventCid }));
 	await manageReplies(host, { action: 'enable', rkey: eventKey });
 });
 afterEach(() => {
@@ -154,6 +170,139 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();
 	vi.clearAllMocks();
+});
+
+const edit = () => savePrivateEvent(host, { rkey: eventKey, record: { ...value, name: 'Lunch' } });
+
+it('keeps one receipt through edits, removal, attachment and a trusted preset change', async () => {
+	vi.stubEnv('VITE_EVENT_TILES', '1');
+	vi.stubEnv('VITE_EVENT_TILE_CREATORS', hostDid);
+	vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+	const a = browser();
+	await openInvite(a, link);
+	expect(await save(a)).toMatchObject({ state: 'ok' });
+	const [key] = records.keys();
+	await edit();
+	expect(await save(a)).toEqual({ state: 'gone' });
+	expect(await openInvite(a, link)).toMatchObject({
+		guestOffer: { cid: eventCid, hasReceipt: true }
+	});
+	expect(
+		await guestResponse(a, { ...link, cid: eventCid, reply: { action: 'read' } })
+	).toMatchObject({ state: 'ok', reply: { name: 'Alex' } });
+	const preset = { ...value.atmoPage, uri: value.atmoPage.uri.replace(hostDid, presetPublisher) };
+	for (const pin of [null, value.atmoPage, preset]) {
+		const stale = eventCid;
+		await savePrivateDesign(host, eventKey, stale, pin);
+		expect(eventCid).not.toBe(stale);
+		expect(await guestResponse(a, { ...link, cid: stale, reply })).toEqual({ state: 'gone' });
+		expect(await manageReplies(host, { action: 'list', rkey: eventKey })).toMatchObject({
+			enabled: true
+		});
+		expect(await openInvite(a, link)).toMatchObject({
+			guestOffer: { cid: eventCid, hasReceipt: true }
+		});
+	}
+	expect(
+		await guestResponse(a, { ...link, cid: eventCid, reply: { ...reply, status: 'going' } })
+	).toMatchObject({ state: 'ok' });
+	expect([...records.keys()]).toEqual([key]);
+	expect(records.get(key)).toMatchObject({ subject: { uri, cid: eventCid }, status: 'going' });
+	await savePrivateDesign(host, eventKey, eventCid, null);
+	expect(await guestResponse(a, { ...link, cid: eventCid, reply: { action: 'cancel' } })).toEqual({
+		state: 'ok',
+		reply: null
+	});
+	expect(records.size).toBe(0);
+});
+
+it('does not restore a disabled setting, including a disable while the PDS saves', async () => {
+	const put = putEvent;
+	putEvent = async (record) => {
+		await manageReplies(host, { action: 'disable', rkey: eventKey });
+		return put(record);
+	};
+	await edit();
+	putEvent = put;
+	await edit();
+	expect(await openInvite(browser(), link)).not.toHaveProperty('guestOffer');
+});
+
+it('does not restore a stale opt-in even if the edit reproduces its exact CID', async () => {
+	eventCid = value.atmoPage.cid;
+	putEvent = async () => {
+		eventCid = cid;
+		return Response.json({ uri, cid });
+	};
+	await edit();
+	expect(await openInvite(browser(), link)).not.toHaveProperty('guestOffer');
+});
+
+it('clears settings and slots on deletion and before reusing an empty address', async () => {
+	const a = browser();
+	await openInvite(a, link);
+	await save(a);
+	await cancelPrivateEvent(host, eventKey);
+	expect(await openInvite(a, link)).not.toHaveProperty('guestOffer');
+	expect(data.sqlite.prepare('SELECT * FROM guest_slots').all()).toEqual([]);
+	// Simulate missed deletion cleanup and an identical recreation.
+	await setEnabled(data.db, event, cid);
+	mocks.reader.mockReturnValue({ get: async () => null });
+	putEvent = async () => Response.json({ uri, cid });
+	const record = { ...value, atmoPage: undefined };
+	await savePrivateEvent(host, { rkey: eventKey, record });
+	expect(await openInvite(a, link)).not.toHaveProperty('guestOffer');
+});
+
+it('does not advance on failure or manufacture an enabled CID from a missing write result', async () => {
+	putEvent = async () => Response.json({ error: 'BadRequest' }, { status: 400 });
+	await expect(edit()).rejects.toThrow();
+	expect(await openInvite(browser(), link)).toHaveProperty('guestOffer.cid', cid);
+	putEvent = async () => {
+		eventCid = value.atmoPage.cid;
+		return Response.json({ uri });
+	};
+	await edit();
+	expect(await openInvite(browser(), link)).not.toHaveProperty('guestOffer');
+	expect(data.sqlite.prepare('SELECT event_cid FROM guest_settings').get()).toEqual({
+		event_cid: cid
+	});
+});
+
+it('allows edits without D1 but refuses to reuse an empty address without cleanup', async () => {
+	Object.assign(env, { INVITES_DB: undefined });
+	try {
+		const result = await edit();
+		expect(result.cid).toBe(eventCid);
+		mocks.reader.mockReturnValue({ get: async () => null });
+		await expect(
+			savePrivateEvent(host, { rkey: eventKey, record: { ...value, atmoPage: undefined } })
+		).rejects.toThrow();
+	} finally {
+		Object.assign(env, { INVITES_DB: data.db });
+	}
+	expect(await openInvite(browser(), link)).not.toHaveProperty('guestOffer');
+});
+
+it('does not fail a committed edit when the setting update fails', async () => {
+	const put = putEvent;
+	putEvent = async (record) => {
+		data.sqlite.exec('DROP TABLE guest_settings');
+		return put(record);
+	};
+	const result = await edit();
+	expect(result.cid).toBe(eventCid);
+	expect(eventCid).not.toBe(cid);
+});
+
+it('rejects a version change during the guest record lookup', async () => {
+	const a = browser();
+	await openInvite(a, link);
+	beforeWrite = async () => {
+		eventCid = value.atmoPage.cid;
+	};
+	expect(await save(a)).toEqual({ state: 'gone' });
+	expect(records.size).toBe(0);
 });
 
 it('opens a recovered link for a name-only RSVP and keeps the response after revocation', async () => {

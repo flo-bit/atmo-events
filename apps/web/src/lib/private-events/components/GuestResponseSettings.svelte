@@ -56,7 +56,7 @@
 		</label>
 		<p id="name-rsvp-privacy" class="text-base-600 dark:text-base-400">
 			No account needed. Names are unverified. Space members can see names and replies, including
-			“Not going”. Re-enable after event or design edits.
+			“Not going”.
 		</p>
 		{#if !data.granted}
 			{#if data.enabled}

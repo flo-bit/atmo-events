@@ -275,7 +275,7 @@
 				</p>
 			{/if}
 			{#if offer && !choose}
-				{#key id}<GuestResponse {id} {secret} {offer} {management} />{/key}
+				{#key `${id}:${offer.cid}`}<GuestResponse {id} {secret} {offer} {management} />{/key}
 			{/if}
 		{/snippet}
 	</EventView>

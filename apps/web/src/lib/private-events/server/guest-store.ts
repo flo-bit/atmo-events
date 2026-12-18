@@ -7,8 +7,7 @@ export const GUEST_SCHEMA = migration
 	.filter(Boolean);
 export const MAX_RESPONSES = 100;
 
-// A fresh opt-in is required after an event edit. Neither a different event at the same
-// address nor a stale invitation tab should inherit permission to record a reply.
+// Offers and guest operations always require the current version, even across host edits.
 export async function enabledFor(
 	db: D1Database,
 	{ hostDid, eventKey }: VerifiedInvite,
@@ -35,6 +34,38 @@ export async function setEnabled(
 			.prepare('DELETE FROM guest_settings WHERE host_did=? AND event_key=?')
 			.bind(hostDid, eventKey)
 			.run();
+}
+
+/** Reverting a design can reproduce an old CID exactly. Retire a mismatched opt-in
+ * before writing. After success, never upsert: a disable or deletion can race the save. */
+export async function prepareReplyEdit(
+	db: D1Database,
+	host: string,
+	key: string,
+	previous: string
+) {
+	await db
+		.prepare('DELETE FROM guest_settings WHERE host_did=? AND event_key=? AND event_cid<>?')
+		.bind(host, key, previous)
+		.run();
+	return async (cid: unknown) => {
+		if (typeof cid !== 'string' || !cid || cid === previous) return;
+		await db
+			.prepare(
+				'UPDATE guest_settings SET event_cid=? WHERE host_did=? AND event_key=? AND event_cid=?'
+			)
+			.bind(cid, host, key, previous)
+			.run();
+	};
+}
+
+/** Forget a previous generation at this address, including any receipt reservations. */
+export async function forgetReplies(db: D1Database, host: string, key: string) {
+	await db.batch(
+		['guest_settings', 'guest_slots'].map((table) =>
+			db.prepare(`DELETE FROM ${table} WHERE host_did=? AND event_key=?`).bind(host, key)
+		)
+	);
 }
 
 // One random browser secret. Its digest is different for each event and never leaves

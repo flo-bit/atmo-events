@@ -5,7 +5,6 @@
 	import { requestPermissions } from '@svelte-atproto/oauth/client';
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { privateEventPath } from '../private-events/ids';
-	import { guestResponsesAllowed } from '../private-events/guest-responses';
 	import { pinned, presetPublisher, publishScopes, type Choice, type PageRef } from './page';
 	import { droppedFolder, readFolder, type Folder } from './folder';
 	import { ownPages, presetPages, saveDesign, uploadPage } from './pages.remote';
@@ -31,7 +30,6 @@
 		pin: PageRef | null;
 	} = $props();
 	const back = $derived(privateEvent ? privateEventPath(did, rkey) : `/p/${did}/e/${rkey}`);
-	const guestWarning = $derived(privateEvent && guestResponsesAllowed(did));
 	let current = $derived(pin);
 	let version = $derived(cid);
 	let selected = $derived(pin);
@@ -405,9 +403,6 @@
 							{isPreset(selected) ? 'This atmo.rsvp preset' : 'This template'} can share private details
 							and each viewer’s RSVP. Only use designs you trust.
 						</p>{/if}
-					{#if changed && guestWarning}<p class="text-sm">
-							If you accept RSVPs by name, turn them back on in Guests after saving.
-						</p>{/if}
 					<div class="flex flex-wrap gap-2">
 						{#if showSelectedPreview}<Button
 								variant="secondary"
@@ -441,9 +436,6 @@
 	{#if failure}<p class="mt-3 text-sm" role="alert">{failure}</p>{/if}
 	{#if busy || message}<p class="mt-3 text-sm" role="status">
 			{busy || message}
-			{#if guestWarning && message && !changed}<a href={`${back}/guests`} class="underline"
-					>Manage RSVPs in Guests</a
-				>{/if}
 		</p>{/if}
 </div>
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
