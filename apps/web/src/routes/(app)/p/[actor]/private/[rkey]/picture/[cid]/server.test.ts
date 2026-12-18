@@ -30,11 +30,13 @@ const { GET } = await import('./+server');
 function request(
 	did: string | null,
 	scope: string,
-	params: { actor?: string; rkey?: string; cid?: string } = {}
+	params: { actor?: string; rkey?: string; cid?: string } = {},
+	headers: Record<string, string> = {}
 ) {
 	const session = did && { did, getTokenInfo: async () => ({ scope }) };
 	return {
 		params: { actor: HOST, rkey: RKEY, cid: CID, ...params },
+		request: new Request('https://app.test/', { headers }),
 		locals: { session }
 	} as never;
 }
@@ -89,6 +91,18 @@ describe('a picture the event cites', () => {
 			{ space: privateEventSpace(HOST, RKEY), repo: HOST, cid: CID },
 			expect.any(Number)
 		);
+	});
+
+	it('requires live membership and the current event CID for a non-cacheable tile read', async () => {
+		const tile = (version: string) =>
+			GET(request(GUEST, GUEST_SCOPE, {}, { 'x-atmo-event-cid': version }));
+		expect((await tile('stale')).status).toBe(404);
+		const served = await tile('cid');
+		expect(served.status).toBe(200);
+		expect(served.headers.get('cache-control')).toBe('private, no-store');
+		reader.get.mockRejectedValue(notLetIn());
+		expect((await tile('cid')).status).toBe(404);
+		expect(reader.blob).toHaveBeenCalledOnce();
 	});
 
 	it('is served to the host', async () => {

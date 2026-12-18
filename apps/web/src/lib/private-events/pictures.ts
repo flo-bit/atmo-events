@@ -1,7 +1,8 @@
 // A private event's pictures: images uploaded through atmo and cited by the event's own `media`.
 // Kept in the event's space, so only atmo can show them, to the people who can see the event; never
 // a public CDN. Values only, so the server and the pages can both import them.
-import type { EventMediaUrl } from '@atmo-dev/kit/events-data';
+import { getEventThumbnail, type EventMediaUrl } from '@atmo-dev/kit/events-data';
+import { CODEC_RAW, fromString, toString } from '@atcute/cid';
 
 /** Image types a browser shows as an image and never runs; SVG, which can carry a script, is not
  *  one. A picture's response says its type from this list, never what a PDS sent. */
@@ -62,6 +63,37 @@ export function isPicture(item: unknown): item is Picture {
 		typeof picture.role === 'string' &&
 		isPictureBlob(picture.content)
 	);
+}
+
+/** EventView's native cover only. Never copy other fields, even inside the blob reference. */
+export function eventCover(media: unknown) {
+	if (!Array.isArray(media)) return;
+	const items = media.filter((item) => item && typeof item === 'object');
+	const image = getEventThumbnail(items) ?? items.find((item) => item.role === 'header');
+	if (!isPicture(image)) return;
+	const { mimeType, size, ref } = image.content;
+	try {
+		const cid = fromString(ref.$link);
+		if (cid.codec !== CODEC_RAW || toString(cid) !== ref.$link) return;
+	} catch {
+		return;
+	}
+	return {
+		role: image.role,
+		content: { $type: 'blob' as const, ref: { $link: ref.$link }, mimeType, size }
+	};
+}
+
+/** A tile request is bound to the exact event version, not just any cited picture. */
+export function currentCover(
+	media: unknown,
+	cid: string,
+	version: string | null | undefined,
+	expected: string
+) {
+	if (!expected || version !== expected) return null;
+	const cover = eventCover(media);
+	return cover?.content.ref.$link === cid ? cover : null;
 }
 
 /** The picture `media` cites under this CID, if it does. */

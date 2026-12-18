@@ -1142,6 +1142,16 @@ describe('a picture on a link’s page', () => {
 		return request(caller, first.jar);
 	}
 
+	it('requires live pending proof for the exact tile event, even with an ETag', async () => {
+		const input = { id: link.id, cid: CID, held: true, eventCid: 'version', uri: URI };
+		expect(await readInvitePicture(request(null), input)).toEqual({ state: 'none' });
+		const req = await opened();
+		expect(await readInvitePicture(req, { ...input, uri: URI + 'x' })).toEqual({ state: 'none' });
+		expect(mocks.readInvitedPicture).not.toHaveBeenCalled();
+		expect((await readInvitePicture(req, input)).state).toBe('picture');
+		expect(mocks.readInvitedPicture).toHaveBeenCalledWith(expect.anything(), CID, 'version');
+	});
+
 	it('is read with the host’s session for a browser that showed the link’s secret', async () => {
 		const req = await opened();
 		expect(await readInvitePicture(req, { id: link.id, ...ask })).toEqual({

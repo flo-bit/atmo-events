@@ -8,11 +8,13 @@
 
 	let {
 		presentation,
+		inviteId,
 		member,
 		onprompt,
 		onexit
 	}: {
 		presentation: PrivatePresentation;
+		inviteId?: string;
 		member?: { account: string; initial: AnswerState };
 		onprompt?: (signal: AbortSignal) => Promise<'deferred'>;
 		onexit: () => void;
@@ -67,7 +69,8 @@
 				} finally {
 					busy = false;
 				}
-			}
+			},
+			inviteId
 		) as TileAtproto;
 	});
 	onMount(() => {

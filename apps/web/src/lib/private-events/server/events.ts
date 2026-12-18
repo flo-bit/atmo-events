@@ -41,7 +41,7 @@ import {
 	type EventAddress,
 	type RsvpStatus
 } from '../ids';
-import { citedPicture, isPicture, MAX_PICTURE_BYTES } from '../pictures';
+import { citedPicture, currentCover, isPicture, MAX_PICTURE_BYTES } from '../pictures';
 import { holdsGuestGrant, holdsHostGrant } from '../scopes';
 import type { CallerSession } from './caller';
 import { guestResponsesAllowed, privateInvitationHost } from '../guest-responses';
@@ -662,12 +662,19 @@ function requireAccess(caller: CallerSession, host: string): void {
 export async function readPrivateEventPicture(
 	caller: CallerSession,
 	address: EventAddress,
-	cid: string
+	cid: string,
+	eventCid?: string
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null> {
 	requireAccess(caller, address.host);
-	if (projectionOn()) return eventPictureFromProjection(caller, address, cid);
+	// Never authorize a tile from a potentially stale projection.
+	if (eventCid === undefined && projectionOn())
+		return eventPictureFromProjection(caller, address, cid);
 	const reader = credentialSpaceReader(caller);
-	const picture = citedPicture((await readEvent(reader, address))?.media, cid);
+	const event = await readEvent(reader, address);
+	const picture =
+		eventCid === undefined
+			? citedPicture(event?.media, cid)
+			: currentCover(event?.media, cid, event?.cid, eventCid);
 	if (!picture) return null;
 	const query = { space: eventSpace(address), repo: address.host, cid };
 	// One past the limit is not served, as one that is not there.

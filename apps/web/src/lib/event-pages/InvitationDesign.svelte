@@ -400,8 +400,8 @@
 							Switch to the standard invitation?
 						</p>{/if}
 					{#if privateEvent && selected}<p class="text-sm">
-							{isPreset(selected) ? 'This atmo.rsvp preset' : 'This template'} can share private details
-							and each viewer’s RSVP. Only use designs you trust.
+							{isPreset(selected) ? 'This atmo.rsvp preset' : 'This template'} can share private details,
+							including the original cover image and each viewer’s RSVP. Only use designs you trust.
 						</p>{/if}
 					<div class="flex flex-wrap gap-2">
 						{#if showSelectedPreview}<Button
@@ -448,7 +448,8 @@
 		{#if privateEvent && !consent}
 			<p class="mb-4 text-sm">
 				{isPreset(previewRef) ? 'This atmo.rsvp preset' : 'This template'} can send your private event
-				details, including the location, to other services. Preview only if you trust it.
+				details, including the location and original cover image, to other services. Preview only if you
+				trust it.
 			</p>
 			<Button onclick={() => (consent = true)}>Preview with private details</Button>
 		{:else}

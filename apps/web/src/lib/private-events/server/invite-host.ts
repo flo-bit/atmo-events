@@ -38,7 +38,7 @@ import {
 	type XrpcHandle
 } from '#lib/spaces/server/xrpc.js';
 import { EVENT_COLLECTION, eventUri, privateEventSpace, singleEvent } from '../ids';
-import { citedPicture, MAX_PICTURE_BYTES } from '../pictures';
+import { citedPicture, currentCover, MAX_PICTURE_BYTES } from '../pictures';
 import type { CallerSession } from './caller';
 import { flatEvent, policyRefusal } from './events';
 import { externalRsvpOnly, guestResponsesAllowed, type GuestAction } from '../guest-responses';
@@ -340,12 +340,16 @@ const GET_BLOB = 'com.atproto.space.getBlob';
  *  `InviteHostError`. */
 export async function readInvitedPicture(
 	invite: VerifiedInvite,
-	cid: string
+	cid: string,
+	eventCid?: string
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null> {
 	const space = privateEventSpace(invite.hostDid, invite.eventKey);
 	return asHost(invite, 'picture read', async (handle) => {
 		const event = await eventRecord(invite, handle);
-		const picture = citedPicture(event.value.media, cid);
+		const picture =
+			eventCid === undefined
+				? citedPicture(event.value.media, cid)
+				: currentCover(flatEvent(invite.hostDid, event)?.media, cid, event.cid, eventCid);
 		if (!picture) return null;
 		// The CID as the record has it, which `citedPicture` matched and checked.
 		const query = new URLSearchParams({

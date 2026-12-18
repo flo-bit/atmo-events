@@ -23,15 +23,21 @@ function notFound(): Response {
 	});
 }
 
-export async function GET({ params, locals }) {
+export async function GET({ params, locals, request }) {
 	if (!isPictureCid(params.cid)) return notFound();
 	const host = await getActor(params.actor, timeLimitedNetwork());
 	const caller = await callerSession(locals.session ?? null);
 	if (!host || !caller) return notFound();
 
+	const eventCid = request.headers.get('x-atmo-event-cid') ?? undefined;
 	let found;
 	try {
-		found = await readPrivateEventPicture(caller, singleEvent(host, params.rkey), params.cid);
+		found = await readPrivateEventPicture(
+			caller,
+			singleEvent(host, params.rkey),
+			params.cid,
+			eventCid
+		);
 	} catch (e) {
 		if (e instanceof PrivateEventRefused) return notFound();
 		// Its kind only: a message can name the space, the person or the picture.
@@ -47,7 +53,7 @@ export async function GET({ params, locals }) {
 		headers: {
 			'content-type': found.type,
 			// The viewer's own copy only: a shared cache would hand it to anyone at this address.
-			'cache-control': 'private, max-age=300',
+			'cache-control': eventCid === undefined ? 'private, max-age=300' : 'private, no-store',
 			'x-content-type-options': 'nosniff',
 			// Bytes the host's server chose, so nothing in them may run if opened on their own.
 			'content-security-policy': "default-src 'none'; sandbox"

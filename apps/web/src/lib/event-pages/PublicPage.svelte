@@ -7,6 +7,7 @@
 	import { RSVP_COLLECTION } from '../private-events/ids';
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { bridge, publicHost } from './player';
+	import { coverPolicy } from './cover';
 	import { pinned, type PageRef, type AnswerState, type Counts } from './page';
 
 	let {
@@ -67,6 +68,8 @@
 			signal.addEventListener('abort', abort, { once: true });
 		});
 	}
+	// Keep public playback on the original record. Only the blob grant is narrowed to the cover.
+	const cover = $derived(coverPolicy(did, event, value, 'public'));
 	const atproto = $derived.by(() => {
 		const context = {
 			event,
@@ -80,7 +83,7 @@
 			prompt: onanswer ? prompt : undefined
 		};
 		const page = selection;
-		return bridge(context, async (status, signal) => {
+		const policy = bridge(context, async (status, signal) => {
 			if (
 				busy ||
 				!onanswer ||
@@ -124,6 +127,7 @@
 				busy = false;
 			}
 		});
+		return { ...policy, ...cover };
 	});
 	// Kit 0.52 types only allow text. publicHost checks support before enabling objects.
 	const policy = $derived((pending?.policy ?? atproto) as TileAtproto);
@@ -141,7 +145,11 @@
 		finish(onfailure);
 	}
 	onMount(() => {
-		if (!pointer || !event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`))
+		if (
+			!pointer ||
+			value.visibility === 'private' ||
+			!event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`)
+		)
 			failed();
 		else
 			void publicHost(did)
