@@ -20,13 +20,16 @@ import {
 // so they must never be mounted here, even on a host with the experiment enabled.
 export async function publicHost(did: string, privateEvent = false, gallery = false) {
 	if (privateEvent ? !privateCreatorAllowed(did) : !creatorAllowed(did)) return null;
-	// Never take a loader from the event or visitor. Dev and the disposable fixture
-	// use loopback only; production always uses the trusted standard DASL service.
-	const local = import.meta.env.DEV || import.meta.env.MODE === 'event-page-fixture';
-	const loadDomain = local ? import.meta.env.VITE_EVENT_TILE_DOMAIN : 'load.atmotiles.party';
+	// Fixtures stay on loopback. Normal dev browsers can explicitly opt into the
+	// same trusted service as production instead of the test harness's TLS origin.
+	const fixture = import.meta.env.MODE === 'event-page-fixture';
+	const local = import.meta.env.DEV || fixture;
+	const standard = 'load.atmotiles.party';
+	const loadDomain = local ? import.meta.env.VITE_EVENT_TILE_DOMAIN : standard;
 	if (
 		local &&
-		(typeof loadDomain !== 'string' || !/^load\.plus\.localhost:\d{1,5}$/.test(loadDomain))
+		!(typeof loadDomain === 'string' && /^load\.plus\.localhost:\d{1,5}$/.test(loadDomain)) &&
+		(fixture || loadDomain !== standard)
 	)
 		return null;
 	const options = {

@@ -58,6 +58,13 @@ describe('public runtime', () => {
 			loadDomain: 'load.plus.localhost:12345',
 			network: 'standard'
 		});
+		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', '');
+		expect(await publicHost(did)).toBeNull();
+		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.atmotiles.party');
+		expect((await publicHost(did))?.loadDomain).toBe('load.atmotiles.party');
+		vi.stubEnv('MODE', 'event-page-fixture');
+		expect(await publicHost(did)).toBeNull();
+		vi.stubEnv('MODE', 'development');
 		vi.stubEnv('VITE_EVENT_TILE_DOMAIN', 'load.untrusted.example');
 		expect(await publicHost(did)).toBeNull();
 	});
