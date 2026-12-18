@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { staticPreview } from './preview';
+import { generatedImage } from './preview-image';
 import InvitationDesign from './InvitationDesign.svelte';
 import '../../app.css';
 
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	bridge: vi.fn()
 }));
 vi.mock('./pages.remote', () => mocks);
+vi.mock('./creators', () => ({ creatorAllowed: (id: string) => id === did }));
 vi.mock('../contrail', () => ({ notifyContrailOfUpdate: mocks.notify }));
 vi.mock('./player', () => ({ publicHost: mocks.runtime, bridge: mocks.bridge }));
 vi.mock('../components/LoginModal.svelte', () => ({ default: vi.fn() }));
@@ -73,6 +75,7 @@ it('previews only after consent with real private details, then saves and remove
 	await button('Close preview').click();
 	expect(button('Save design').query()).toBeNull();
 	await button('Orchard').click();
+	expect(button('Generate').query()).toBeNull();
 	await button('Save design').click();
 	expect(mocks.saveDesign).toHaveBeenCalledWith({
 		did,
@@ -145,6 +148,156 @@ it('shows a static proof and public warning without sending event data or publis
 	]);
 	await expect.element(button('Save design')).toBeVisible();
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
+});
+
+const publicData = {
+	...data,
+	privateEvent: false,
+	details: {
+		uri: `at://${did}/community.lexicon.calendar.event/event`,
+		value: { ...data.details.value, name: 'Public dinner' }
+	}
+};
+function fakePlayer() {
+	const requests: { payload: { requestId: string }; onPayload: (reply: unknown) => void }[] = [];
+	mocks.runtime.mockResolvedValue({
+		dataRequest: true,
+		Player: (
+			_anchor: unknown,
+			props: { atproto: unknown; dataRequest?: (typeof requests)[number] }
+		) => {
+			if (props.dataRequest) {
+				mocks.bridge(props.atproto);
+				requests.push(props.dataRequest);
+			}
+		},
+		host: { stopAll: vi.fn() }
+	});
+	return requests;
+}
+const preview = page.getByRole('img', { name: 'Invitation link preview' });
+function png(width = 1200) {
+	const canvas = new OffscreenCanvas(width, 630);
+	canvas.getContext('2d');
+	return canvas.convertToBlob();
+}
+
+it('only generates on request, then saves reviewed PNG bytes and resets explicitly', async () => {
+	const requests = fakePlayer();
+	await render(InvitationDesign, publicData);
+	await expect.element(button('Orchard')).toBeVisible();
+	expect(button('Generate').query()).toBeNull();
+	await button('Orchard').click();
+	expect(requests).toHaveLength(0);
+	await button('Generate').click();
+	await expect.poll(() => requests.length).toBe(1);
+	await expect.element(button('Save design')).toBeDisabled();
+	const { payload, onPayload } = requests[0];
+	expect(payload).toEqual({
+		type: 'render-preview',
+		requestId: expect.any(String),
+		width: 1200,
+		height: 630
+	});
+	expect(mocks.bridge.mock.calls[0][0]).toEqual({
+		network: 'standard',
+		access: 'context',
+		params: { record: publicData.details.uri, value: publicData.details.value, cid: 'old' }
+	});
+	onPayload({ type: 'preview-image', requestId: payload.requestId, image: await png() });
+	await expect.element(preview).toBeVisible();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	const url = (preview.element() as HTMLImageElement).src;
+	const pixels = await (await fetch(url)).arrayBuffer();
+	await button('Save design').click();
+	const { linkPreview } = mocks.saveDesign.mock.calls[0][0];
+	expect(linkPreview.mode).toBe('generated');
+	expect(linkPreview.image).toBeInstanceOf(File);
+	expect(await linkPreview.image.arrayBuffer()).toEqual(pixels);
+	await button('Use default').click();
+	expect(mocks.saveDesign).toHaveBeenCalledTimes(1);
+	await button('Save preview').click();
+	expect(mocks.saveDesign).toHaveBeenLastCalledWith({
+		...{ did, pin, rkey: 'event', cid: 'new', privateEvent: false },
+		linkPreview: { mode: 'default' }
+	});
+});
+
+it('discards late replies, handles failed players and cancels unsaved changes', async () => {
+	const requests = fakePlayer();
+	await render(InvitationDesign, { ...publicData, pin });
+	await button('Generate').click();
+	await expect.poll(() => requests.length).toBe(1);
+	await button('Remove').click();
+	await button('Cancel').click();
+	await button('Generate').click();
+	await expect.poll(() => requests.length).toBe(2);
+	requests[0].onPayload({
+		type: 'preview-image',
+		requestId: requests[0].payload.requestId,
+		image: await png()
+	});
+	requests[1].onPayload({ type: 'preview-error', requestId: requests[1].payload.requestId });
+	await expect
+		.element(page.getByText('This template could not generate', { exact: false }))
+		.toBeVisible();
+	expect(preview.query()).toBeNull();
+	expect(button('Save preview').query()).toBeNull();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+});
+
+it('allows a center-cropped upload without player support and keeps the draft on save failure', async () => {
+	await render(InvitationDesign, { ...publicData, pin });
+	await button('Generate').click();
+	await expect
+		.element(page.getByText('This template could not generate', { exact: false }))
+		.toBeVisible();
+	const canvas = new OffscreenCanvas(100, 100);
+	const ctx = canvas.getContext('2d')!;
+	ctx.fillStyle = 'red';
+	ctx.fillRect(0, 20, 100, 60);
+	const input = document.querySelector<HTMLInputElement>('input[accept="image/jpeg,image/png"]')!;
+	Object.defineProperty(input, 'files', {
+		value: [new File([await canvas.convertToBlob()], 'original.png', { type: 'image/png' })]
+	});
+	input.dispatchEvent(new Event('change', { bubbles: true }));
+	await expect.element(preview).toBeVisible();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	mocks.saveDesign.mockRejectedValueOnce(Error());
+	await button('Save preview').click();
+	await expect.element(page.getByText('Could not save.', { exact: false })).toBeVisible();
+	const { mode, image } = mocks.saveDesign.mock.calls[0][0].linkPreview;
+	expect(mode).toBe('uploaded');
+	expect(image.name).toBe('preview.png');
+	const bitmap = await createImageBitmap(image);
+	expect([bitmap.width, bitmap.height]).toEqual([1200, 630]);
+	ctx.drawImage(bitmap, 0, 0);
+	bitmap.close();
+	expect([...ctx.getImageData(0, 0, 1, 1).data]).toEqual([255, 0, 0, 255]);
+	await button('Cancel').click();
+	expect(preview.query()).toBeNull();
+});
+
+it('rejects untrusted replies before bitmap decoding', async () => {
+	const image = await png();
+	const valid = { type: 'preview-image', requestId: 'id', image };
+	const decode = vi.spyOn(globalThis, 'createImageBitmap');
+	try {
+		for (const fields of [
+			{ requestId: 'old' },
+			{ type: 'other' },
+			{ extra: true },
+			{ image: new Blob([image]) },
+			{ image: new Blob([new Uint8Array(2 * 1024 * 1024 + 1)], { type: 'image/png' }) },
+			{ image: new Blob([image, 'bad'], { type: 'image/png' }) },
+			{ image: await png(10) }
+		]) {
+			await expect(generatedImage({ ...valid, ...fields }, 'id')).rejects.toThrow();
+		}
+		expect(decode).not.toHaveBeenCalled();
+	} finally {
+		decode.mockRestore();
+	}
 });
 
 it('copies static layout but not navigation, scripts or external image sources', () => {

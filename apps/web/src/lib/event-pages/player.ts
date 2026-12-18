@@ -40,6 +40,7 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 	return {
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
+		dataRequest: Reflect.get(tiles, 'TILE_DATA_REQUEST_VERSION') === 1,
 		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1,
 		trustedPublisher: Reflect.get(tiles, 'TILE_TRUSTED_PUBLISHER_VERSION') === 1
 	};

@@ -10,6 +10,7 @@
 		policy,
 		start,
 		small = false,
+		dataRequest,
 		onfailure
 	}: {
 		did: string;
@@ -17,6 +18,7 @@
 		policy: TileAtproto | null;
 		start: () => ReturnType<typeof publicHost>;
 		small?: boolean;
+		dataRequest?: { payload: unknown; onPayload: (payload: unknown) => void };
 		onfailure: () => void;
 	} = $props();
 	let runtime = $state.raw<Awaited<ReturnType<typeof publicHost>>>(null);
@@ -34,11 +36,17 @@
 		});
 	}
 	onMount(() => {
-		if (!pointer || !policy) failed();
+		if (!pointer || !policy || (dataRequest && policy.trustedEventAuthor)) failed();
 		else
 			void start()
 				.then((result) => {
-					if (!closed && result && (!externalPrivate || result.trustedPublisher)) runtime = result;
+					if (
+						!closed &&
+						result &&
+						(!dataRequest || result.dataRequest) &&
+						(!externalPrivate || result.trustedPublisher)
+					)
+						runtime = result;
 					else failed();
 				})
 				.catch(failed);
@@ -50,11 +58,19 @@
 
 <!-- The transformed ancestor contains Kit's fixed viewport. This blocks input,
      not networking: private mounts always require a separate host decision. -->
-<div inert aria-hidden="true" class="stage" bind:clientWidth={width} class:small>
+<div
+	inert
+	aria-hidden="true"
+	class="stage"
+	bind:clientWidth={width}
+	class:small
+	class:exporting={!!dataRequest}
+>
 	{#if runtime && boundPolicy && pointer && width}
 		<div class="screen" style:transform={`scale(${small ? width / 1080 : 1})`}>
 			<runtime.Player
 				{pointer}
+				{...dataRequest ? { dataRequest, theme: false as const } : {}}
 				host={runtime.host}
 				pin
 				allowFullscreen={false}
@@ -75,6 +91,14 @@
 		pointer-events: none;
 		overflow: hidden;
 		contain: strict;
+	}
+	.exporting {
+		position: fixed;
+		left: 0;
+		top: 0;
+		width: 1200px;
+		height: 630px;
+		opacity: 0;
 	}
 	.small {
 		position: absolute;

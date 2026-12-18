@@ -10,8 +10,11 @@ import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 
 import { checkCover, picture, visuals } from './cover-fixture.mjs';
+import { designPreviewFixture } from './design-preview-fixture.mjs';
 
 const covers = process.env.TEST_COVER === '1';
+const renderer = process.env.TEST_LINK_PREVIEW;
+if (renderer) assert.match(renderer, /^[a-z0-9-]+$/);
 const [runtime, dist, proof] = process.argv.slice(2);
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
@@ -59,8 +62,8 @@ try {
 		'/src/lib/event-pages/publish.server.ts'
 	);
 	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
-	for (const key of ['orchard', 'phase', 'wish', 'cipher']) {
-		const author = ['orchard', 'phase'].includes(key) ? publisher : host;
+	for (const key of ['orchard', renderer || 'phase', 'wish', 'cipher']) {
+		const author = ['orchard', renderer || 'phase'].includes(key) ? publisher : host;
 		const path = resolve(dist, key);
 		const files = await Promise.all(
 			(await readdir(path)).map(
@@ -124,7 +127,13 @@ try {
 				},
 				load(id) {
 					if (id === '\0services')
-						return `export const presetPages=async()=>${JSON.stringify(choices.slice(0, 2))};export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});export const saveDesign=()=>{throw Error('Unexpected save')}; export {saveDesign as uploadPage,saveDesign as requestPermissions,saveDesign as notifyContrailOfUpdate};`;
+						return `import {stringify_command_arg} from '/node_modules/@sveltejs/kit/src/runtime/shared.js';
+							export const presetPages=async()=>${JSON.stringify(choices.slice(0, 2))};
+							export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});
+							export const saveDesign=async input=>window.saveFixture(await stringify_command_arg(input));
+							export const notifyContrailOfUpdate=()=>{};
+							export const uploadPage=()=>{throw Error('Unexpected publish')};
+							export {uploadPage as requestPermissions};`;
 					if (id === resolve('entry.js'))
 						return `import {mount} from 'svelte';import './src/app.css';import Design from './src/lib/event-pages/InvitationDesign.svelte';mount(Design,{target:document.body,props:window.fixture});`;
 				}
@@ -174,8 +183,32 @@ try {
 			pin: null,
 			details: { uri, value, ...(privateEvent && { space }) }
 		};
+		const store =
+			renderer && !privateEvent
+				? await designPreviewFixture(server, fixture, tiles.get(renderer), hash)
+				: null;
+		const requests = [];
+		const errors = [];
+		await page.exposeBinding('saveFixture', async ({ frame }, payload) => {
+			try {
+				assert(frame === page.mainFrame() && store);
+				return await store.save(payload);
+			} catch (e) {
+				errors.push(String(e));
+				throw e;
+			}
+		});
+		await page.exposeFunction('observeRequest', (payload) => requests.push(payload));
 		await page.addInitScript(() => {
 			window.contexts = [];
+			addEventListener('message', ({ data }) => {
+				if (
+					data?.action === 'tiles-protocol-down-data-payload' &&
+					data.payload?.type === 'render-preview' &&
+					document.querySelector('main')
+				)
+					void window.observeRequest(data.payload);
+			});
 			addEventListener('message', ({ data }) => {
 				if (data?.action === 'tiles-protocol-down-atproto-context')
 					window.contexts.push(data.payload);
@@ -183,7 +216,6 @@ try {
 		});
 		let loads = 0;
 		let transfers = 0;
-		const errors = [];
 		page.on('pageerror', (e) => {
 			errors.push(e.message);
 			console.error(e.message);
@@ -322,8 +354,70 @@ try {
 		}
 		assert.deepEqual(errors, []);
 		assert.equal(await page.locator('[inert] iframe').count(), target);
-		await page.close();
+		assert.deepEqual(requests, []);
+		assert.equal(store?.writes.length ?? 0, 0);
 		console.log(`${label}: ${target} pinned live previews, no writes`);
+		const button = (name) => page.getByRole('button', { name, exact: true });
+		if (privateEvent) {
+			assert.equal(await button('Generate').count(), 0);
+			assert.equal(await button('Upload image').count(), 0);
+		} else if (store) {
+			await button(choices[1].name).click();
+			const preview = page.getByRole('img', { name: 'Invitation link preview' });
+			const saved = page.getByText('Invitation saved.');
+			async function save(name) {
+				await button(name).press('Enter');
+				await saved.or(page.getByRole('alert')).first().waitFor({ timeout: 10000 });
+				assert.deepEqual(errors, []);
+				assert(await saved.isVisible(), await page.locator('body').innerText());
+			}
+			for (const mode of ['generated', 'uploaded']) {
+				const before = store.writes.length;
+				if (mode === 'generated') await button('Generate').click();
+				else
+					await page
+						.locator('input[accept="image/jpeg,image/png"]')
+						.setInputFiles({ name: 'manual.png', mimeType: 'image/png', buffer: store.uploads[0] });
+				await page
+					.getByText('Saving makes this image public.')
+					.or(page.getByRole('alert'))
+					.first()
+					.waitFor({ timeout: 20000 });
+				assert(await preview.isVisible(), await page.locator('body').innerText());
+				const reviewed = await preview.evaluate(async (img) => {
+					await img.decode();
+					if (img.naturalWidth !== 1200 || img.naturalHeight !== 630)
+						throw Error('Wrong preview size');
+					return new Uint8Array(await (await fetch(img.src)).arrayBuffer()).toBase64();
+				});
+				assert.equal(store.uploads.length, before);
+				assert.equal(store.writes.length, before);
+				if (proof && mode === 'generated') {
+					await preview.scrollIntoViewIfNeeded();
+					await page.screenshot({ path: resolve(proof, `${renderer}-review.png`) });
+				}
+				await save(before ? 'Save preview' : 'Save design');
+				assert.equal(store.writes.length, before + 1);
+				assert.equal(store.uploads.length, before + 1);
+				assert(store.uploads[before].equals(Buffer.from(reviewed, 'base64')));
+				console.log(
+					`${renderer} ${mode}: reviewed and saved ${store.uploads[before].length} PNG bytes`
+				);
+			}
+			await button('Use default').click();
+			assert.equal(store.writes.length, 2);
+			await save('Save preview');
+			assert.equal(store.writes.length, 3);
+			assert.equal(store.uploads.length, 2);
+			assert.equal(requests.length, 1);
+			assert.deepEqual(requests[0], {
+				type: 'render-preview',
+				requestId: requests[0].requestId,
+				width: 1200,
+				height: 630
+			});
+		}
+		await page.close();
 	}
 } finally {
 	await cleanup.disposeAsync();

@@ -49,6 +49,21 @@ describe('invitation presentation', () => {
 		for (const accentColor of ['Sky', 'red;background:url()', '__proto__', ['blue'], 1])
 			expect(presentationText({ ...value, theme: { accentColor } })).not.toHaveProperty('theme');
 	});
+	it('never grants an opengraph output as the next preview input', () => {
+		const og = {
+			role: 'opengraph',
+			content: { ...content, ref: { $link: cid.replace('hdwd', 'adwd') } }
+		};
+		for (const media of [[og], [og, item('thumbnail')]]) {
+			const projected = presentationText({ ...value, media });
+			const policy = previewPolicy(host, key, version, false, { uri: event.uri, value: projected });
+			expect(projected.media).toEqual(media.length === 1 ? undefined : value.media);
+			expect(policy?.blob?.cid).toBe(media.length === 1 ? undefined : cid);
+			expect(coverPolicy(host, event, { ...value, media }, 'public').blob?.cid).toBe(
+				media.length === 1 ? undefined : cid
+			);
+		}
+	});
 	it('omits unsupported, noncanonical and oversized images', () => {
 		for (const media of [
 			[null, item('other')],

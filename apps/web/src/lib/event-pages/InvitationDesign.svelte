@@ -11,6 +11,9 @@
 	import { staticPreview } from './preview';
 	import { SvelteSet } from 'svelte/reactivity';
 	import LivePreview from './LivePreview.svelte';
+	import LinkPreview from './LinkPreview.svelte';
+	import { creatorAllowed } from './creators';
+	import type { PreviewChange, PreviewImage, SavedPreview } from './preview-image';
 	import { publicHost } from './player';
 	import { previewPolicy, type PreviewDetails } from './preview-policy';
 
@@ -20,7 +23,8 @@
 		privateEvent,
 		details,
 		cid,
-		pin
+		pin,
+		linkPreview = null
 	}: {
 		did: string;
 		rkey: string;
@@ -28,11 +32,15 @@
 		details: PreviewDetails;
 		cid: string;
 		pin: PageRef | null;
+		linkPreview?: SavedPreview | null;
 	} = $props();
 	const back = $derived(privateEvent ? privateEventPath(did, rkey) : `/p/${did}/e/${rkey}`);
 	let current = $derived(pin);
 	let version = $derived(cid);
 	let selected = $derived(pin);
+	let saved: SavedPreview | PreviewImage | null = $derived(linkPreview);
+	let draft = $state.raw<PreviewChange>();
+	let preparing = $state(false);
 	let choices = $state<Choice[]>([]);
 	let presets = $state<Choice[]>([]);
 	const all = $derived([...presets, ...choices]);
@@ -68,7 +76,7 @@
 			: gallery
 					.filter((item) => visible.has(item) && !failed.has(item))
 					.sort((a, b) => Number(same(b, selected)) - Number(same(a, selected)))
-					.slice(0, 4)
+					.slice(0, preparing ? 3 : 4)
 	);
 	function observe(node: HTMLElement, item: Choice) {
 		if (privateEvent) return;
@@ -96,7 +104,10 @@
 	}
 	let unavailable = $state(false);
 	const proof = $derived(folder && staticPreview(folder));
-	const changed = $derived(!same(current, selected));
+	const changed = $derived(!same(current, selected) || !!draft);
+	const canPreview = $derived(
+		!privateEvent && creatorAllowed(did) && pinned(selected, did) && policy
+	);
 	function same(a: PageRef | null, b: PageRef | null) {
 		return a?.uri === b?.uri && a?.cid === b?.cid;
 	}
@@ -104,7 +115,10 @@
 		if (!ref) return 'Standard invitation';
 		return all.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
 	}
-	function choose(item: PageRef | null) {
+	function choose(item: PageRef | null, cancel = false) {
+		if (!cancel && same(item, selected)) return;
+		draft = undefined;
+		preparing = false;
 		selected = item ? { uri: item.uri, cid: item.cid } : null;
 		message = failure = '';
 	}
@@ -140,7 +154,7 @@
 		};
 	});
 	async function openFolder(read: () => Promise<Folder>) {
-		if (busy) return;
+		if (busy || preparing) return;
 		busy = 'Reading folder…';
 		message = failure = '';
 		try {
@@ -169,11 +183,29 @@
 		}
 	}
 	async function save() {
-		if (!changed || busy || folder) return;
+		if (!changed || busy || folder || preparing) return;
 		busy = 'Saving…';
 		failure = message = '';
 		try {
-			version = await saveDesign({ did, rkey, privateEvent, cid: version, pin: selected });
+			const change = canPreview ? draft : undefined;
+			// SvelteKit commands serialize File, not a bare Blob. Never send the source file.
+			const update =
+				change && 'image' in change
+					? {
+							mode: change.mode,
+							image: new File([change.image], 'preview.png', { type: 'image/png' })
+						}
+					: change;
+			version = await saveDesign({
+				did,
+				rkey,
+				privateEvent,
+				cid: version,
+				pin: selected,
+				...(update && { linkPreview: update })
+			});
+			if (change || !same(selected, current)) saved = change && 'image' in change ? change : null;
+			draft = undefined;
 			current = selected;
 			message = 'Invitation saved.';
 			if (!privateEvent) void notifyContrailOfUpdate(details.uri);
@@ -368,7 +400,7 @@
 		{@render selectionActions()}
 		<button
 			type="button"
-			disabled={!!busy}
+			disabled={!!busy || preparing}
 			class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
 			class:dragging
 			onclick={() => picker.click()}
@@ -394,8 +426,29 @@
 			<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
 		</button>
 		{#snippet selectionActions()}
-			{#if changed || showSelectedPreview || (selected && privateEvent)}
+			{#if changed || showSelectedPreview || selected}
 				<div class="mt-4 space-y-3">
+					{#if selected && canPreview}
+						{#key selected}
+							<LinkPreview
+								{did}
+								selection={selected}
+								policy={canPreview}
+								{start}
+								disabled={!!busy}
+								saved={same(current, selected) ? saved : null}
+								{draft}
+								onpending={(pending) => {
+									preparing = pending;
+									if (pending) failure = message = '';
+								}}
+								onchange={(change) => {
+									draft = change;
+									failure = message = '';
+								}}
+							/>
+						{/key}
+					{/if}
 					{#if changed && !selected}<p class="font-medium">
 							Switch to the standard invitation?
 						</p>{/if}
@@ -406,15 +459,21 @@
 					<div class="flex flex-wrap gap-2">
 						{#if showSelectedPreview}<Button
 								variant="secondary"
-								disabled={!!busy}
+								disabled={!!busy || preparing}
 								onclick={() => selected && showPreview(selected)}
 								><Icon img={Eye} size={16} /> Preview</Button
 							>{/if}
 						{#if changed}
-							<Button disabled={!!busy} onclick={save}
-								>{!selected ? 'Save removal' : current ? 'Replace design' : 'Save design'}</Button
+							<Button disabled={!!busy || preparing} onclick={save}
+								>{!selected
+									? 'Save removal'
+									: same(current, selected)
+										? 'Save preview'
+										: current
+											? 'Replace design'
+											: 'Save design'}</Button
 							>
-							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current)}
+							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current, true)}
 								>Cancel</Button
 							>
 						{/if}

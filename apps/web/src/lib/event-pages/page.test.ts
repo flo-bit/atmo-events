@@ -14,6 +14,7 @@ import { bridge, publicHost } from './player';
 
 vi.mock('@atmo-dev/kit/tiles', () => ({
 	TILE_ATPROTO_VERSION: 1,
+	TILE_DATA_REQUEST_VERSION: undefined,
 	TILE_WRITE_CONFIRMATION_VERSION: undefined,
 	TILE_TRUSTED_PUBLISHER_VERSION: undefined,
 	TilePlayer: {},
@@ -50,6 +51,7 @@ describe('public runtime', () => {
 			network: 'standard'
 		});
 		expect((await publicHost(did))?.structuredConfirmation).toBe(false);
+		expect((await publicHost(did))?.dataRequest).toBe(false);
 		expect(await publicHost(account)).toBeNull();
 		vi.stubEnv('DEV', true);
 		expect((await publicHost(did))?.host).toEqual({
