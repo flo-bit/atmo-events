@@ -26,7 +26,7 @@ D1 runs locally by default. Sign-in sessions are kept in a D1 database of their 
 Run `pnpm check`, `pnpm test`, and `pnpm build` to validate changes.
 Shared event UI, types and helpers live in `@atmo-dev/kit/events` and `@atmo-dev/kit/events-data`, maintained in `00-atmo-kit/kit`. This repo owns the web app, adapters, routes and backend integrations; it no longer publishes a UI package.
 
-Installs use the published `@atmo-dev/kit@0.54.0`, `@svelte-atproto/oauth@0.12.0` and `@atmo-dev/contrail@0.41.0` releases without local patches. Event pages render the hydrated attendee preview and load the larger lists only when a list is opened. For local changes, build Kit with `pnpm prepack`, then run `pnpm kit:local` here. `pnpm kit:registry` restores the published version from the lockfile. Restart the dev server after switching modes.
+Installs use the published `@atmo-dev/kit@0.55.0`, `@svelte-atproto/oauth@0.12.0` and `@atmo-dev/contrail@0.41.0` releases without local patches. Event pages render the hydrated attendee preview and load the larger lists only when a list is opened. For local changes, build Kit with `pnpm prepack`, then run `pnpm kit:local` here. `pnpm kit:registry` restores the published version from the lockfile. Restart the dev server after switching modes.
 
 The production Worker is configured for private reports to @moderation.atmo.foundation and public decisions from the group and @atmo.rsvp. Local development uses the local inbox with the supplied `.env.example` overrides. See [group reporting](docs/group-reporting.md) for rollout, rollback and isolated tests.
 
@@ -36,7 +36,7 @@ Production builds enable `VITE_GUEST_RESPONSES=1` for flo-bit.dev as host only, 
 
 ### Experimental event pages
 
-Off in development and tests by default. Kit 0.54.0 provides the `EventEditor` page slot, standard tile playback and `TileAtproto.signIn` for guest RSVP. Public events use standard DASL on `load.atmotiles.party`, which must serve `atproto.js`. No special runtime profile or capability endpoint is required. `pnpm build` runs the web app's production Vite build, then wraps its Worker entrypoint. `apps/web/vite.config.ts` defaults both Worker and browser to flo-bit.dev only. Explicit **build-time** variables override these defaults:
+Off in development and tests by default. Kit 0.55.0 supports trusted preset publishers for private invitations, standard tile playback and `TileAtproto.signIn` for guest RSVP. Public events use standard DASL on `load.atmotiles.party`, which must serve `atproto.js`. No special runtime profile or capability endpoint is required. `pnpm build` runs the web app's production Vite build, then wraps its Worker entrypoint. `apps/web/vite.config.ts` defaults both Worker and browser to flo-bit.dev only. Explicit **build-time** variables override these defaults:
 
 ```sh
 VITE_EVENT_TILES=1
