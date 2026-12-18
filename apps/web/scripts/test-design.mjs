@@ -13,6 +13,8 @@ import { checkCover, picture, visuals } from './cover-fixture.mjs';
 import { designPreviewFixture } from './design-preview-fixture.mjs';
 
 const covers = process.env.TEST_COVER === '1';
+const folderPreview = process.env.TEST_FOLDER_PREVIEW;
+if (folderPreview) assert.match(folderPreview, /^[a-z0-9-]+$/);
 const renderer = process.env.TEST_LINK_PREVIEW;
 if (renderer) assert.match(renderer, /^[a-z0-9-]+$/);
 const [runtime, dist, proof] = process.argv.slice(2);
@@ -62,7 +64,8 @@ try {
 		'/src/lib/event-pages/publish.server.ts'
 	);
 	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
-	for (const key of ['orchard', renderer || 'phase', 'wish', 'cipher']) {
+	const gallery = folderPreview ? [] : ['orchard', renderer || 'phase', 'wish', 'cipher'];
+	for (const key of gallery) {
 		const author = ['orchard', renderer || 'phase'].includes(key) ? publisher : host;
 		const path = resolve(dist, key);
 		const files = await Promise.all(
@@ -132,7 +135,7 @@ try {
 							export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});
 							export const saveDesign=async input=>window.saveFixture(await stringify_command_arg(input));
 							export const notifyContrailOfUpdate=()=>{};
-							export const uploadPage=()=>{throw Error('Unexpected publish')};
+							export const uploadPage=()=>{window.unexpectedPublish=true;throw Error('Unexpected publish')};
 							export {uploadPage as requestPermissions};`;
 					if (id === resolve('entry.js'))
 						return `import {mount} from 'svelte';import './src/app.css';import Design from './src/lib/event-pages/InvitationDesign.svelte';mount(Design,{target:document.body,props:window.fixture});`;
@@ -184,7 +187,7 @@ try {
 			details: { uri, value, ...(privateEvent && { space }) }
 		};
 		const store =
-			renderer && !privateEvent
+			!folderPreview && renderer && !privateEvent
 				? await designPreviewFixture(server, fixture, tiles.get(renderer), hash)
 				: null;
 		const requests = [];
@@ -286,6 +289,102 @@ try {
 			return route.abort();
 		});
 		await page.goto(origin);
+		if (folderPreview) {
+			const label = privateEvent ? 'private' : 'public';
+			const button = (name) => page.getByRole('button', { name, exact: true });
+			await page.getByText('No templates yet.').waitFor();
+			const launched =
+				process.env.TEST_STATIC_PREVIEW === '1'
+					? null
+					: page.waitForEvent('framenavigated', (frame) => {
+							const url = new URL(frame.url());
+							return (
+								url.protocol === 'https:' &&
+								url.hostname.endsWith('.plus.localhost') &&
+								url.host !== domain &&
+								url.pathname === '/'
+							);
+						});
+			const picker = page.waitForEvent('filechooser');
+			await page.getByRole('button', { name: /Drop a folder/ }).click();
+			await (await picker).setFiles(resolve(dist, folderPreview));
+			await button('Publish template').waitFor();
+			if (privateEvent) {
+				const proof = page.locator('iframe[title="Static folder preview"]');
+				assert.equal(await proof.getAttribute('sandbox'), '');
+				assert.equal(await page.locator('[inert] iframe').count(), 0);
+				assert.equal(transfers, 0);
+				await button('Preview with private details').click();
+			}
+			if (!launched) {
+				await button('Retry live preview').waitFor();
+				const fallback = page.locator('iframe[title="Static folder preview"]');
+				assert.equal(await fallback.getAttribute('sandbox'), '');
+				assert.match(await fallback.getAttribute('srcdoc'), /data:image\/webp;base64/);
+				assert.equal(transfers + loads + requests.length, 0);
+				assert.deepEqual(errors, []);
+				await button('Cancel').click();
+				console.log(`${label}: ${folderPreview} static fallback, no reads or render requests`);
+				await page.close();
+				continue;
+			}
+			const frame = await launched;
+			await frame.getByText(value.name, { exact: false }).first().waitFor({ timeout: 8000 });
+			assert.equal(await page.locator('[inert] iframe').count(), 1);
+			if (covers) await checkCover(frame);
+			const contexts = await frame.evaluate(() => window.contexts);
+			assert(contexts.length);
+			for (const context of contexts) {
+				assert.deepEqual(context.scopes, []);
+				assert.deepEqual(context.spaces, {});
+				assert.equal(context.author, undefined);
+				assert.deepEqual(context.params, {
+					record: uri,
+					cid: fixture.cid,
+					value,
+					...(privateEvent && { space })
+				});
+			}
+			assert.deepEqual(requests, []);
+			if (!privateEvent) {
+				await button('Generate').click();
+				const preview = page.getByRole('img', { name: 'Invitation link preview' });
+				await preview.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
+				assert(await preview.isVisible(), await page.locator('body').innerText());
+				assert.deepEqual(
+					await preview.evaluate(async (img) => {
+						await img.decode();
+						return [img.naturalWidth, img.naturalHeight];
+					}),
+					[1200, 630]
+				);
+				assert.equal(requests.length, 1);
+				assert.deepEqual(requests[0], {
+					type: 'render-preview',
+					requestId: requests[0].requestId,
+					width: 1200,
+					height: 630
+				});
+			} else assert.equal(await button('Generate').count(), 0);
+			if (proof)
+				await page.screenshot({
+					path: resolve(proof, `${folderPreview}-folder-${label}.png`),
+					fullPage: true
+				});
+			await button('Cancel').click();
+			await page.getByText('No templates yet.').waitFor();
+			assert(frame.isDetached());
+			// The loader's separate dock stays alive briefly to wipe the isolated origin.
+			await page.locator('iframe').first().waitFor({ state: 'detached', timeout: 10000 });
+			assert.equal(loads, 0);
+			assert.equal(await page.evaluate(() => !!window.unexpectedPublish), false);
+			assert.deepEqual(errors, []);
+			console.log(
+				`${label}: ${folderPreview} memory preview, ${transfers} cover transfers, ${requests.length} render requests, canceled without publishing`
+			);
+			await page.close();
+			continue;
+		}
 		await page.getByRole('button', { name: 'Orchard' }).click();
 		if (privateEvent) {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();

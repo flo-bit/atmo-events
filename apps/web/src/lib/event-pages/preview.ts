@@ -36,7 +36,7 @@ export function staticPreview(folder: Folder) {
 		img.alt = folder.name;
 		img.style.cssText = 'display:block;width:100%;height:100vh;object-fit:contain';
 		output.body.style.margin = '0';
-		output.body.append(img);
+		output.body.appendChild(img);
 		return '<!doctype html>' + output.documentElement.outerHTML;
 	}
 	const source = document.createElement('template');

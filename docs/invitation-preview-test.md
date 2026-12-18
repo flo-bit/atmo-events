@@ -18,6 +18,14 @@ TEST_LINK_PREVIEW=trace TEST_COVER=1 node scripts/test-design.mjs /path/to/runti
 TEST_LINK_PREVIEW=bloom node scripts/test-design.mjs /path/to/runtime /path/to/invitations/dist /path/to/screenshots
 ```
 
+To test an unpublished folder, use a Kit build with `mountTilePreview` and a template that accepts unsigned read-only context for its cover:
+
+```sh
+TEST_FOLDER_PREVIEW=trace TEST_COVER=1 node scripts/test-design.mjs /path/to/runtime /path/to/invitations/dist /path/to/screenshots
+```
+
+This mode starts with an empty gallery. It checks a cross-origin memory mount, the exact event presentation and cover, public-only 1200 × 630 generation, private consent, cancellation and no publication. Use `TEST_FOLDER_PREVIEW=bloom` without `TEST_COVER` for older designs. With the registry Kit, add `TEST_STATIC_PREVIEW=1` to verify the inert screenshot fallback instead. The component suite separately checks static fallback and the reviewed draft through a simulated publish, retry and explicit save.
+
 The last argument is optional. The script starts temporary loopback servers with pinned TLS, runs Chromium with synthetic host and publisher records, then disposes them. It mounts `InvitationDesign` and the real player, checks ordinary public and private previews receive no render request, generates twice with distinct IDs, saves the displayed PNG, reloads the stored preview, replaces it with a cropped JPEG and resets it. Screenshots are evidence only, not inputs to previews.
 
 The browser and Node fixture use the installed SvelteKit command serializer and parser for `File`. The server-side preview schema, `savePublicDesign`, PNG validator and `linkPreview` run against an in-memory client. The fixture checks the conditional write, media slot, image bytes, and absence of uploads before Save. The account, command endpoint, PDS, preview URL response and index are simulated. This is not a live OAuth, network, Worker request-limit or crawler test. Without `TEST_LINK_PREVIEW`, the existing gallery test runs without saving.

@@ -55,6 +55,15 @@
 	let loadFailed = $state(false);
 	let dragging = $state(false);
 	let folder = $state.raw<Folder>();
+	let folderDraft = $state.raw<PreviewChange>();
+	let folderState = $state<'static' | 'loading' | 'live' | 'failed'>('static');
+	function closeFolder() {
+		folder = undefined;
+		folderDraft = undefined;
+		folderState = 'static';
+		preparing = false;
+		failure = '';
+	}
 	let picker: HTMLInputElement;
 	let preview = $state(false);
 	let previewRef = $state<PageRef>();
@@ -154,11 +163,12 @@
 		};
 	});
 	async function openFolder(read: () => Promise<Folder>) {
-		if (busy || preparing) return;
+		if (busy || preparing || folder) return;
 		busy = 'Reading folder…';
 		message = failure = '';
 		try {
 			folder = await read();
+			folderState = privateEvent ? 'static' : 'loading';
 		} catch (e) {
 			failure = e instanceof Error ? e.message : 'Could not open this folder.';
 		} finally {
@@ -167,14 +177,27 @@
 		}
 	}
 	async function publish() {
-		if (!folder || busy || !allowed) return;
+		if (!folder || busy || preparing || !allowed) return;
+		const source = folder;
+		const reviewed = folderDraft;
 		busy = 'Publishing…';
 		failure = '';
 		try {
-			const item = await uploadPage({ did, ...folder });
+			const item = await uploadPage({ did, ...source });
+			if (folder !== source) return;
 			choices = [item, ...choices];
-			folder = undefined;
-			choose(item);
+			closeFolder();
+			choose(item, true);
+			if (
+				reviewed &&
+				!privateEvent &&
+				policy &&
+				creatorAllowed(did) &&
+				pinned(item, did)?.did === did
+			) {
+				draft = reviewed;
+				preparing = true;
+			}
 			message = 'Template published. Save to use it for this event.';
 		} catch {
 			failure = 'Could not publish. Check your files and permissions.';
@@ -230,7 +253,17 @@
 	{#if folder}
 		<div class="mt-7 space-y-4">
 			<h2 class="text-lg font-semibold wrap-anywhere">{folder.name}</h2>
-			{#if proof}
+			{#if folderState === 'loading' || folderState === 'live'}
+				<LivePreview
+					{did}
+					selection={folder}
+					{policy}
+					{start}
+					onready={() => (folderState = 'live')}
+					onfailure={() => (folderState = 'failed')}
+				/>
+				{#if folderState === 'loading'}<p role="status" class="text-sm">Loading preview…</p>{/if}
+			{:else if proof}
 				<iframe
 					title="Static folder preview"
 					class="border-base-200 h-80 w-full rounded-xl border bg-white"
@@ -248,6 +281,33 @@
 						folder.files.find((file) => file.path === 'index.html')?.bytes.slice(0, 8000)
 					)}</pre>
 			{/if}
+			{#if folderState === 'static'}
+				<p class="text-sm">
+					This folder’s code can send private event details, including the location and original
+					cover image, to other services. Preview only if you trust it.
+				</p>
+				<Button disabled={!!busy} onclick={() => (folderState = 'loading')}
+					>Preview with private details</Button
+				>
+			{:else if folderState === 'failed'}
+				<p role="status" class="text-sm">Live preview unavailable.</p>
+				<Button variant="secondary" disabled={!!busy} onclick={() => (folderState = 'loading')}
+					>Retry live preview</Button
+				>
+			{/if}
+			{#if !privateEvent && policy && creatorAllowed(did) && (folderState === 'live' || folderDraft || preparing)}
+				<LinkPreview
+					{did}
+					selection={folder}
+					{policy}
+					{start}
+					disabled={!!busy}
+					saved={null}
+					draft={folderDraft}
+					onpending={(pending) => (preparing = pending)}
+					onchange={(change) => (folderDraft = change)}
+				/>
+			{/if}
 			<details class="text-sm">
 				<summary class="cursor-pointer">Files to publish ({folder.files.length})</summary>
 				<ul class="mt-2 max-h-44 overflow-auto">
@@ -260,27 +320,20 @@
 			</p>
 			<div class="flex flex-wrap gap-2">
 				{#if allowed}
-					<Button disabled={!!busy} onclick={publish}>Publish template</Button>
+					<Button disabled={!!busy || preparing} onclick={publish}>Publish template</Button>
 				{:else}
 					<p class="w-full text-sm">
 						After granting permission, choose the folder again. Nothing is published automatically.
 					</p>
 					<Button
-						disabled={!!busy}
+						disabled={!!busy || preparing}
 						onclick={() =>
 							requestPermissions(publishScopes, { returnTo: location.pathname }).catch(
 								() => (failure = 'Could not request permission.')
 							)}>Allow publishing</Button
 					>
 				{/if}
-				<Button
-					variant="ghost"
-					disabled={!!busy}
-					onclick={() => {
-						folder = undefined;
-						failure = '';
-					}}>Cancel</Button
-				>
+				<Button variant="ghost" disabled={!!busy} onclick={closeFolder}>Cancel</Button>
 			</div>
 		</div>
 	{:else}

@@ -123,17 +123,22 @@ it('falls back to a compact Preview row if the artwork fails', async () => {
 	expect(mocks.runtime).not.toHaveBeenCalled();
 });
 
+async function openFolder() {
+	await expect.element(page.getByText('No templates yet.', { exact: false })).toBeVisible();
+	const input = document.querySelector<HTMLInputElement>('input[webkitdirectory]')!;
+	const file = new File(['<h1>Welcome</h1>'], 'index.html');
+	Object.defineProperty(file, 'webkitRelativePath', { value: 'Garden/index.html' });
+	Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+	input.dispatchEvent(new Event('change', { bubbles: true }));
+	await expect.element(page.getByText('All files will be public')).toBeVisible();
+}
+
 it('shows a static proof and public warning without sending event data or publishing on selection', async () => {
 	mocks.ownPages.mockResolvedValue({ choices: [], allowed: true });
 	mocks.uploadPage.mockResolvedValue({ ...pin, name: 'Garden' });
 	await render(InvitationDesign, data);
-	await expect.element(page.getByText('No templates yet.', { exact: false })).toBeVisible();
-	const input = document.querySelector<HTMLInputElement>('input[type=file]')!;
-	const file = new File(['<h1>Welcome</h1>'], 'index.html');
-	Object.defineProperty(file, 'webkitRelativePath', { value: 'Garden/index.html' });
-	Object.defineProperty(input, 'files', { value: [file] });
-	input.dispatchEvent(new Event('change', { bubbles: true }));
-	await expect.element(page.getByText('All files will be public')).toBeVisible();
+	await openFolder();
+	expect(mocks.runtime).not.toHaveBeenCalled();
 	const frame = document.querySelector('iframe')!;
 	expect(frame.srcdoc).toContain('Welcome');
 	expect(frame.getAttribute('sandbox')).toBe('');
@@ -158,6 +163,133 @@ const publicData = {
 		value: { ...data.details.value, name: 'Public dinner' }
 	}
 };
+function folderRuntime() {
+	const mount = vi.fn().mockResolvedValue(vi.fn());
+	mocks.runtime.mockResolvedValue({
+		mountTilePreview: mount,
+		loadDomain: 'load.plus.localhost:1234',
+		Player: vi.fn(),
+		host: { stopAll: vi.fn() }
+	});
+	mocks.ownPages.mockResolvedValue({ choices: [], allowed: true });
+	return mount;
+}
+
+it('requires fresh private consent per folder and aborts on cancel', async () => {
+	const mount = folderRuntime();
+	await render(InvitationDesign, data);
+	await openFolder();
+	expect(mount).not.toHaveBeenCalled();
+	await button('Preview with private details').click();
+	await expect.poll(() => mount).toHaveBeenCalledTimes(1);
+	const [container, options] = mount.mock.calls[0];
+	expect(container.closest('[inert]')).not.toBeNull();
+	expect(options.atproto).toEqual({
+		network: 'standard',
+		access: 'context',
+		trustedEventAuthor: did,
+		params: { record: data.details.uri, value: data.details.value, space, cid: 'old' }
+	});
+	expect(options.dataRequest).toBeUndefined();
+	expect(button('Generate').query()).toBeNull();
+	await button('Cancel').click();
+	expect(options.signal.aborted).toBe(true);
+	await openFolder();
+	options.onerror(Error());
+	await expect.element(button('Preview with private details')).toBeVisible();
+	expect(mount).toHaveBeenCalledTimes(1);
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
+});
+
+it('retries a failed mount without reusing the failed session', async () => {
+	const mount = folderRuntime().mockRejectedValueOnce(Error());
+	await render(InvitationDesign, publicData);
+	await openFolder();
+	await button('Retry live preview').click();
+	await expect.element(button('Generate')).toBeEnabled();
+	expect(mount.mock.calls[0][1].signal.aborted).toBe(true);
+	mount.mock.calls[0][1].onerror(Error());
+	await button('Cancel').click();
+	expect(mount.mock.calls[1][1].signal.aborted).toBe(true);
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
+});
+
+it('falls back to the inert proof with missing Kit support', async () => {
+	mocks.ownPages.mockResolvedValue({ choices: [], allowed: true });
+	await render(InvitationDesign, publicData);
+	await openFolder();
+	await expect.element(button('Retry live preview')).toBeVisible();
+	expect(document.querySelector('iframe')?.getAttribute('sandbox')).toBe('');
+	expect(button('Generate').query()).toBeNull();
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
+});
+
+it('aborts pending folder exports and ignores late replies on reselection', async () => {
+	const mount = folderRuntime();
+	await render(InvitationDesign, publicData);
+	await openFolder();
+	await button('Generate').click();
+	await expect.poll(() => mount).toHaveBeenCalledTimes(2);
+	const { signal, dataRequest } = mount.mock.calls[1][1];
+	await expect.element(button('Publish template')).toBeDisabled();
+	await button('Cancel').click();
+	expect(signal.aborted).toBe(true);
+	await openFolder();
+	dataRequest.onPayload({
+		type: 'preview-image',
+		requestId: dataRequest.payload.requestId,
+		image: await png()
+	});
+	await expect.element(button('Generate')).toBeEnabled();
+	expect(preview.query()).toBeNull();
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
+});
+
+it('carries reviewed folder pixels only across explicit successful publish and separate save', async () => {
+	const mount = folderRuntime();
+	mocks.uploadPage.mockRejectedValueOnce(Error()).mockResolvedValue({ ...pin, name: 'Garden' });
+	await render(InvitationDesign, publicData);
+	await openFolder();
+	await expect.element(button('Generate')).toBeEnabled();
+	const options = mount.mock.calls[0][1];
+	expect(options.loadDomain).toBe('load.plus.localhost:1234');
+	expect(options.files).toEqual([
+		{ url: '/', type: 'text/html', bytes: new TextEncoder().encode('<h1>Welcome</h1>') }
+	]);
+	expect(options.atproto).toEqual({
+		network: 'standard',
+		access: 'context',
+		params: { record: publicData.details.uri, cid: 'old', value: publicData.details.value }
+	});
+	expect(options.dataRequest).toBeUndefined();
+	await button('Generate').click();
+	await expect.poll(() => mount).toHaveBeenCalledTimes(2);
+	const { payload, onPayload } = mount.mock.calls[1][1].dataRequest;
+	expect(payload).toEqual({
+		type: 'render-preview',
+		requestId: expect.any(String),
+		width: 1200,
+		height: 630
+	});
+	onPayload({ type: 'preview-image', requestId: payload.requestId, image: await png() });
+	await expect.element(preview).toBeVisible();
+	const pixels = await (await fetch((preview.element() as HTMLImageElement).src)).arrayBuffer();
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
+	await button('Publish template').click();
+	await expect.element(page.getByText('Could not publish.', { exact: false })).toBeVisible();
+	await expect.element(preview).toBeVisible();
+	await button('Publish template').click();
+	await expect.element(button('Save design')).toBeEnabled();
+	expect(options.signal.aborted).toBe(true);
+	expect(mocks.uploadPage.mock.calls[1][0]).not.toHaveProperty('linkPreview');
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	await button('Save design').click();
+	const input = mocks.saveDesign.mock.calls[0][0];
+	expect(input.pin).toEqual(pin);
+	expect(input.linkPreview.mode).toBe('generated');
+	expect(await input.linkPreview.image.arrayBuffer()).toEqual(pixels);
+});
+
 function fakePlayer() {
 	const requests: { payload: { requestId: string }; onPayload: (reply: unknown) => void }[] = [];
 	mocks.runtime.mockResolvedValue({

@@ -38,6 +38,9 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
 	if (privateEvent && Reflect.get(tiles, 'TILE_TRUSTED_EVENT_VERSION') !== 1) return null;
 	return {
+		loadDomain,
+		mountTilePreview:
+			'mountTilePreview' in tiles ? Reflect.get(tiles, 'mountTilePreview') : undefined,
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
 		dataRequest: Reflect.get(tiles, 'TILE_DATA_REQUEST_VERSION') === 1,

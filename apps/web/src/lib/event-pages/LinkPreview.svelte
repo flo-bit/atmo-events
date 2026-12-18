@@ -3,6 +3,7 @@
 	import { Button } from '@atmo-dev/kit';
 	import type { TileAtproto } from '@atmo-dev/kit/tiles';
 	import type { PageRef } from './page';
+	import type { Folder } from './folder';
 	import type { publicHost } from './player';
 	import LivePreview from './LivePreview.svelte';
 	import {
@@ -27,7 +28,7 @@
 		onpending
 	}: {
 		did: string;
-		selection: PageRef;
+		selection: PageRef | Folder;
 		policy: TileAtproto;
 		start: () => ReturnType<typeof publicHost>;
 		disabled: boolean;
@@ -172,7 +173,11 @@
 	/>
 	{#if working}<p class="text-sm" role="status">{working}</p>{/if}
 	{#if failure}<p class="text-sm" role="alert">{failure}</p>{/if}
-	{#if draft && draft.mode !== 'default'}<p class="text-sm">Saving makes this image public.</p>{/if}
+	{#if draft && draft.mode !== 'default'}<p class="text-sm">
+			{'files' in selection
+				? 'Publish the template, then save the design to make this image public.'
+				: 'Saving makes this image public.'}
+		</p>{/if}
 	{#if request}
 		{#key request}
 			<LivePreview

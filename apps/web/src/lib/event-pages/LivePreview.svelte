@@ -3,6 +3,7 @@
 	import type { TileAtproto } from '@atmo-dev/kit/tiles';
 	import type { publicHost } from './player';
 	import { pinned, type PageRef } from './page';
+	import { resource, type Folder } from './folder';
 
 	let {
 		did,
@@ -11,18 +12,21 @@
 		start,
 		small = false,
 		dataRequest,
+		onready,
 		onfailure
 	}: {
 		did: string;
-		selection: PageRef;
+		selection: PageRef | Folder;
 		policy: TileAtproto | null;
 		start: () => ReturnType<typeof publicHost>;
 		small?: boolean;
 		dataRequest?: { payload: unknown; onPayload: (payload: unknown) => void };
+		onready?: () => void;
 		onfailure: () => void;
 	} = $props();
 	let runtime = $state.raw<Awaited<ReturnType<typeof publicHost>>>(null);
-	const pointer = $derived(pinned(selection, did));
+	const pointer = $derived('files' in selection ? null : pinned(selection, did));
+	let container = $state<HTMLDivElement>();
 	const externalPrivate = $derived(!!policy?.trustedEventAuthor && pointer?.did !== did);
 	const boundPolicy = $derived(
 		policy && externalPrivate ? { ...policy, trustedTilePublisher: pointer?.did } : policy
@@ -35,8 +39,34 @@
 			if (!closed) onfailure();
 		});
 	}
+	// Folder previews have no pointer or publisher. Never pass them to the pinned player.
+	async function mountFolder(folder: Folder, atproto: TileAtproto, signal: AbortSignal) {
+		const kit = await start();
+		if (signal.aborted || !container) return;
+		if (typeof kit?.mountTilePreview !== 'function') return failed();
+		const dispose = await kit.mountTilePreview(container, {
+			loadDomain: kit.loadDomain,
+			name: folder.name,
+			// Publication still needs the validated bytes even if the loader transfers its copy.
+			files: folder.files.map(({ path, bytes }) => ({ ...resource(path), bytes: bytes.slice() })),
+			scopes: folder.scopes,
+			atproto,
+			signal,
+			...(dataRequest && { dataRequest }),
+			onerror: failed
+		});
+		if (signal.aborted) dispose();
+		else {
+			signal.addEventListener('abort', dispose, { once: true });
+			onready?.();
+		}
+	}
 	onMount(() => {
-		if (!pointer || !policy || (dataRequest && policy.trustedEventAuthor)) failed();
+		const controller = new AbortController();
+		if (!policy || (dataRequest && policy.trustedEventAuthor)) failed();
+		else if ('files' in selection)
+			void mountFolder(selection, policy, controller.signal).catch(failed);
+		else if (!pointer) failed();
 		else
 			void start()
 				.then((result) => {
@@ -52,6 +82,7 @@
 				.catch(failed);
 		return () => {
 			closed = true;
+			controller.abort();
 		};
 	});
 </script>
@@ -66,7 +97,9 @@
 	class:small
 	class:exporting={!!dataRequest}
 >
-	{#if runtime && boundPolicy && pointer && width}
+	{#if 'files' in selection}
+		<div class="screen" bind:this={container}></div>
+	{:else if runtime && boundPolicy && pointer && width}
 		<div class="screen" style:transform={`scale(${small ? width / 1080 : 1})`}>
 			<runtime.Player
 				{pointer}
