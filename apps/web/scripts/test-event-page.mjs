@@ -9,6 +9,9 @@ import { chromium } from 'playwright';
 import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 
+import { checkCover, picture, visuals } from './cover-fixture.mjs';
+
+const covers = process.env.TEST_COVER === '1';
 const [runtime, example, screenshots] = process.argv.slice(2);
 assert(runtime && example, 'Pass the runtime root and a built invitation folder.');
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
@@ -238,7 +241,8 @@ try {
 		name: 'Local picnic',
 		description: 'Bring something to share. Meet by the apple trees. '.repeat(16),
 		startsAt: '2030-07-12T18:00:00Z',
-		atmoPage: selection
+		atmoPage: selection,
+		...(covers && visuals)
 	};
 	const event = { uri: eventUri, cid: await hash(value) };
 	const fixture = {
@@ -287,11 +291,33 @@ try {
 		savedGuest = null,
 		pendingFailure = null;
 	let probedRestrictedProfile = false;
+	let transfers = 0;
+	let memberReads = 0;
+	const delayed = Promise.withResolvers();
 	await page.route('**/*', async (route) => {
 		const url = new URL(route.request().url());
 		const headers = { 'access-control-allow-origin': '*' };
 		if (url.origin + '/' === origin && paths.includes(url.pathname + url.search))
 			return route.continue();
+		if (
+			covers &&
+			url.origin + '/' === origin &&
+			url.pathname.includes('/picture/') &&
+			(await route.request().headerValue('x-atmo-event-cid'))
+		) {
+			// Hold the first member load until the confirmed RSVP replaces its context.
+			if (fixture.member && ++memberReads === 1) {
+				await delayed.promise;
+				return route.abort();
+			}
+			transfers++;
+			const path = fixture.privateEvent
+				? fixture.member
+					? `/p/${host}/private/${key}`
+					: `/${invitePath}`
+				: `/p/${host}/e/${eventUri.split('/').pop()}`;
+			return picture(route, path, fixture.privateEvent?.cid ?? fixture.event.cid);
+		}
 		if (url.href === origin + 'open') {
 			const input = route.request().postDataJSON();
 			const custom = input.presentation === true;
@@ -423,12 +449,14 @@ try {
 		fixture.event = { ...event, cid: await hash(fixture.value) };
 		await page.goto(origin + eventPath);
 		const closedInvitation = await waitForInvitation();
+		if (covers) await checkCover(closedInvitation);
 		assert.equal(await closedInvitation.getByRole('button').count(), 0);
 		assert.equal(await page.getByRole('dialog').count(), 0);
 	}
 	Object.assign(fixture, { value, event });
 	await page.goto(origin + eventPath);
 	let invitation = await waitForInvitation();
+	if (covers) await checkCover(invitation);
 	await assertViewport(390, 844);
 	const handle = page.getByRole('combobox', { name: 'Your handle' });
 	const rsvp = () => invitation.getByRole('button', { name: 'RSVP', exact: true });
@@ -468,6 +496,7 @@ try {
 	await rsvp().click();
 	await handle.waitFor({ timeout: 5000 });
 	const closedCid = await hash({ ...value, rsvpExpected: false });
+	fixture.event = { ...event, cid: closedCid };
 	await Promise.all([
 		page.waitForEvent('framedetached', (frame) => frame === invitation),
 		page.evaluate((cid) => window.closeEvent(cid), closedCid)
@@ -477,6 +506,8 @@ try {
 	assert.equal(await invitation.getByRole('button').count(), 0);
 	assert.equal(await page.getByRole('dialog').count(), 0);
 	assert.deepEqual(logins, []);
+	if (covers) await checkCover(invitation);
+	fixture.event = event;
 	await page.reload();
 	invitation = await waitForInvitation();
 	await rsvp().click();
@@ -657,6 +688,7 @@ try {
 	fixture.account = null;
 	await page.goto(customUrl);
 	invitation = await waitForInvitation();
+	if (covers) await checkCover(invitation);
 	await assertViewport(390, 844);
 	const sameInvitation = async () => {
 		assert.equal(page.url(), customUrl);
@@ -823,8 +855,13 @@ try {
 		}
 	}
 	fixture.member = { account, initial: null };
+	const beforeMember = transfers;
+	const firstRead =
+		covers &&
+		page.waitForRequest((request) => request.url().includes('/picture/'), { timeout: 10000 });
 	await page.goto(origin);
 	invitation = await waitForInvitation();
+	if (covers) await firstRead;
 	for (const [label, confirm] of [
 		['Going', 'I’m going'],
 		['Interested', 'Interested'],
@@ -838,8 +875,14 @@ try {
 		await invitation
 			.getByText(label === 'Cancel RSVP' ? 'RSVP cancelled.' : 'RSVP saved.', { exact: true })
 			.waitFor({ timeout: 5000 });
+		if (covers) {
+			delayed.resolve();
+			await checkCover(invitation);
+			assert.equal(memberReads, 2, 'One cancelled read and one retry across RSVP refreshes');
+		}
 	}
 	assert.deepEqual(privateWrites, ['going', 'interested', null]);
+	if (covers) assert.equal(transfers - beforeMember, 1, 'No repeated member cover on RSVP updates');
 	assert.equal(writes.length, 3);
 	assert.equal(probedRestrictedProfile, false);
 	console.log(

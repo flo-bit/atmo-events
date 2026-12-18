@@ -1,0 +1,156 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EVENT_COLLECTION, eventUri, singleEvent } from '../private-events/ids';
+import { MAX_PICTURE_BYTES } from '../private-events/pictures';
+import { coverPolicy } from './cover';
+import { presentationText } from './private';
+import { presetPublisher } from './page';
+import { previewPolicy } from './preview-policy';
+
+const host = 'did:plc:hosthosthosthosthosthost';
+const key = 'party';
+const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+const version = cid.replace('bafkre', 'bafyre');
+const event = { uri: `at://${host}/${EVENT_COLLECTION}/${key}`, cid: version };
+const privateEvent = { ...event, uri: eventUri(singleEvent(host, key)) };
+const content = { $type: 'blob', ref: { $link: cid }, size: 3, mimeType: 'image/png' };
+const item = (role: string) => ({ role, content });
+const value = { name: 'Dinner', startsAt: '2031-02-01T10:00:00Z', media: [item('thumbnail')] };
+const image = () =>
+	new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
+const signal = () => new AbortController().signal;
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('invitation presentation', () => {
+	it('projects only a known accent and the one native cover, not extensions or image URLs', () => {
+		const details = {
+			...value,
+			poster: { url: 'https://example.test/image' },
+			theme: { accentColor: 'sky', name: 'secret' },
+			media: [
+				item('header'),
+				item('flyer'),
+				{
+					role: 'thumbnail',
+					alt: 'secret',
+					content: { ...content, ref: { ...content.ref, url: 'secret' }, secret: true }
+				}
+			]
+		};
+		expect(presentationText(details)).toEqual({
+			$type: EVENT_COLLECTION,
+			...value,
+			theme: { accentColor: 'sky' }
+		});
+		expect(presentationText({ ...value, media: [item('header'), item('flyer')] }).media).toEqual([
+			item('flyer')
+		]);
+		expect(presentationText({ ...value, media: [item('header')] }).media).toEqual([item('header')]);
+		for (const accentColor of ['Sky', 'red;background:url()', '__proto__', ['blue'], 1])
+			expect(presentationText({ ...value, theme: { accentColor } })).not.toHaveProperty('theme');
+	});
+	it('omits unsupported, noncanonical and oversized images', () => {
+		for (const media of [
+			[null, item('other')],
+			...[
+				{ $type: 'url' },
+				{ ref: { $link: version } },
+				{ ref: { $link: cid.slice(0, -1) + 'v' } },
+				{ mimeType: 'image/svg+xml' },
+				{ size: 0 },
+				{ size: MAX_PICTURE_BYTES + 1 },
+				{ size: 0.5 }
+			].map((patch) => [{ role: 'thumbnail', content: { ...content, ...patch } }])
+		]) {
+			expect(presentationText({ ...value, media })).not.toHaveProperty('media');
+		}
+	});
+	it('binds only the event author and correct public or Space URI, not a preset or another record', () => {
+		expect(coverPolicy(presetPublisher, event, value, 'public')).toEqual({});
+		expect(coverPolicy(host, privateEvent, value, 'public')).toEqual({});
+		expect(coverPolicy(host, event, value, 'member')).toEqual({});
+		expect(coverPolicy(host, { ...event, uri: event.uri + '/a' }, value, 'public')).toEqual({});
+		expect(
+			previewPolicy(host, key, version, true, { uri: event.uri, value: presentationText(value) })
+		).toBeNull();
+	});
+	it('shares a lazy gallery transfer, revalidates the record and fails closed on a later stale response', async () => {
+		const send = vi
+			.fn()
+			.mockResolvedValueOnce(image())
+			.mockResolvedValueOnce(new Response(null, { status: 304 }))
+			.mockResolvedValueOnce(new Response(null, { status: 404 }));
+		vi.stubGlobal('fetch', send);
+		const { blob } = coverPolicy(host, event, value, 'public');
+		expect(send).not.toHaveBeenCalled();
+		const [one, two] = await Promise.all([blob!.get(signal()), blob!.get(signal())]);
+		expect(one).toBe(two);
+		expect(send).toHaveBeenCalledOnce();
+		expect(send).toHaveBeenCalledWith(
+			`/p/${encodeURIComponent(host)}/e/${key}/picture/${cid}`,
+			expect.objectContaining({ credentials: 'omit', redirect: 'error' })
+		);
+		expect(await blob!.get(signal())).toBe(one);
+		expect(send.mock.calls[1][1].headers.get('if-none-match')).toBe(`"${cid}"`);
+		await expect(blob!.get(signal())).rejects.toThrow();
+	});
+	it('cancels the public download only when the last preview leaves', async () => {
+		const request = Promise.withResolvers<Response>();
+		const send = vi.fn().mockReturnValue(request.promise);
+		vi.stubGlobal('fetch', send);
+		const { blob } = coverPolicy(host, event, value, 'public');
+		const a = new AbortController();
+		const b = new AbortController();
+		const results = Promise.allSettled([blob!.get(a.signal), blob!.get(b.signal)]);
+		const transport = send.mock.calls[0][1].signal;
+		a.abort();
+		expect(transport.aborted).toBe(false);
+		b.abort();
+		expect(transport.aborted).toBe(true);
+		request.resolve(image());
+		expect((await results).map((result) => result.status)).toEqual(['rejected', 'rejected']);
+	});
+	it('keeps link proof and member requests separate and never reuses a private grant', async () => {
+		const inviteId = 'a'.repeat(22);
+		const send = vi
+			.fn()
+			.mockResolvedValueOnce(image())
+			.mockResolvedValueOnce(new Response(null, { status: 404 }))
+			.mockResolvedValueOnce(image());
+		vi.stubGlobal('fetch', send);
+		const guest = coverPolicy(host, privateEvent, value, { inviteId }).blob!;
+		expect(JSON.stringify(guest)).not.toContain(inviteId);
+		await guest.get(signal());
+		expect(send.mock.calls[0][0]).toBe(`/invite/${inviteId}/picture/${cid}`);
+		expect(send.mock.calls[0][1].headers.get('x-atmo-event-uri')).toBe(privateEvent.uri);
+		expect(send.mock.calls[0][1].headers.get('x-atmo-event-cid')).toBe(version);
+		await expect(guest.get(signal())).rejects.toThrow();
+		const member = coverPolicy(host, privateEvent, value, 'member').blob!;
+		await member.get(signal());
+		expect(send.mock.calls[2][0]).toBe(
+			`/p/${encodeURIComponent(host)}/private/${key}/picture/${cid}`
+		);
+		for (const [, init] of send.mock.calls)
+			expect(init).toMatchObject({
+				credentials: 'same-origin',
+				cache: 'no-store',
+				redirect: 'error',
+				referrerPolicy: 'no-referrer'
+			});
+	});
+	it('discards late results after cancellation, wrong MIME and mismatched lengths', async () => {
+		const send = vi
+			.fn()
+			.mockResolvedValueOnce(image())
+			.mockResolvedValueOnce(new Response('abc'))
+			.mockResolvedValueOnce(new Response('ab', { headers: { 'content-type': 'image/png' } }));
+		vi.stubGlobal('fetch', send);
+		const member = coverPolicy(host, privateEvent, value, 'member').blob!;
+		const controller = new AbortController();
+		const loading = member.get(controller.signal);
+		controller.abort();
+		await expect(loading).rejects.toThrow();
+		await expect(member.get(signal())).rejects.toThrow();
+		await expect(member.get(signal())).rejects.toThrow();
+	});
+});

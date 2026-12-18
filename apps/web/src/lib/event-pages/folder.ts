@@ -1,4 +1,4 @@
-import { PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from '../private-events/ids';
+import { EVENT_COLLECTION, PRIVATE_CALENDAR_TYPE, RSVP_COLLECTION } from '../private-events/ids';
 
 // A deliberately small subset of Minis folders: never silently publish a project tree.
 const mime = {
@@ -20,7 +20,8 @@ const actions = 'action=create&action=update&action=delete';
 export const publicRsvpScope = `repo:${RSVP_COLLECTION}?${actions}`;
 export const pageScopes = [
 	publicRsvpScope,
-	`space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${actions}`
+	`space:${PRIVATE_CALENDAR_TYPE}?authority=*&collection=${RSVP_COLLECTION}&${actions}`,
+	`repo:${EVENT_COLLECTION}?action=read`
 ];
 export type Asset = { path: string; bytes: Uint8Array<ArrayBuffer> };
 export const invitationCategory = 'event-invitation';
@@ -73,7 +74,7 @@ export function checkFolder(folder: Folder) {
 		throw new Error('Give the page a short name in manifest.json.');
 	if (
 		!Array.isArray(scopes) ||
-		scopes.length > 2 ||
+		scopes.length > pageScopes.length ||
 		!scopes.every((s) => pageScopes.includes(s)) ||
 		new Set(scopes).size !== scopes.length
 	)

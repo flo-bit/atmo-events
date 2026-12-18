@@ -7,6 +7,8 @@
 	import { RSVP_COLLECTION } from '../private-events/ids';
 	import { notifyContrailOfUpdate } from '../contrail';
 	import { bridge, publicHost } from './player';
+	import { coverPolicy } from './cover';
+	import { presentationText } from './private';
 	import { pinned, type PageRef, type AnswerState, type Counts } from './page';
 
 	let {
@@ -25,7 +27,7 @@
 		did: string;
 		selection: PageRef;
 		event: PageRef;
-		value: Record<string, unknown>;
+		value: Record<string, unknown> & { name: string; startsAt?: string };
 		account?: string;
 		profile?: { did: string; handle: string } | null;
 		initial: AnswerState;
@@ -67,10 +69,12 @@
 			signal.addEventListener('abort', abort, { once: true });
 		});
 	}
+	const projected = $derived(presentationText({ ...value, startsAt: value.startsAt ?? '' }));
+	const cover = $derived(coverPolicy(did, event, projected, 'public'));
 	const atproto = $derived.by(() => {
 		const context = {
 			event,
-			value,
+			value: projected,
 			account,
 			profile,
 			structuredConfirmation: runtime?.structuredConfirmation,
@@ -80,7 +84,7 @@
 			prompt: onanswer ? prompt : undefined
 		};
 		const page = selection;
-		return bridge(context, async (status, signal) => {
+		const policy = bridge(context, async (status, signal) => {
 			if (
 				busy ||
 				!onanswer ||
@@ -124,6 +128,7 @@
 				busy = false;
 			}
 		});
+		return { ...policy, ...cover };
 	});
 	// Kit 0.52 types only allow text. publicHost checks support before enabling objects.
 	const policy = $derived((pending?.policy ?? atproto) as TileAtproto);
@@ -141,7 +146,11 @@
 		finish(onfailure);
 	}
 	onMount(() => {
-		if (!pointer || !event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`))
+		if (
+			!pointer ||
+			value.visibility === 'private' ||
+			!event.uri.startsWith(`at://${did}/community.lexicon.calendar.event/`)
+		)
 			failed();
 		else
 			void publicHost(did)

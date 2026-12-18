@@ -2,6 +2,7 @@ import { isHandle } from '@atcute/lexicons/syntax';
 import { creatorAllowed, privateCreatorAllowed } from './creators';
 import { pageScopes, publicRsvpScope } from './folder';
 import type { PrivatePresentation } from './private';
+import { coverPolicy } from './cover';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import {
 	acceptsAnswers,
@@ -63,7 +64,8 @@ export function privateBridge(
 	{ did, event, value, space, key, selection }: PrivatePresentation,
 	viewer: { account: string; profile: EventContext['profile']; rsvp: AnswerState } | null,
 	join: (signal: AbortSignal) => Promise<'deferred'>,
-	save: Parameters<typeof bridge>[1]
+	save: Parameters<typeof bridge>[1],
+	inviteId?: string
 ) {
 	const publisher = pinned(selection, did)?.did;
 	if (!publisher) throw new Error('Unsupported invitation publisher.');
@@ -82,6 +84,11 @@ export function privateBridge(
 	);
 	return {
 		...policy,
+		...(viewer
+			? coverPolicy(did, event, value, 'member')
+			: inviteId
+				? coverPolicy(did, event, value, { inviteId })
+				: {}),
 		network: 'standard' as const,
 		trustedEventAuthor: did,
 		...(publisher !== did && { trustedTilePublisher: publisher }),

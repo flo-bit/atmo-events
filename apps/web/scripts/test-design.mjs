@@ -9,6 +9,9 @@ import { chromium } from 'playwright';
 import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 
+import { checkCover, picture, visuals } from './cover-fixture.mjs';
+
+const covers = process.env.TEST_COVER === '1';
 const [runtime, dist, proof] = process.argv.slice(2);
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
@@ -160,7 +163,8 @@ try {
 			name: 'Autumn Social',
 			startsAt: '2030-10-12T18:00:00Z',
 			description: 'Join us for dinner and live music.',
-			locations: [{ name: 'The Loft', locality: 'Berlin' }]
+			locations: [{ name: 'The Loft', locality: 'Berlin' }],
+			...(covers && visuals)
 		};
 		const fixture = {
 			did: host,
@@ -170,7 +174,15 @@ try {
 			pin: null,
 			details: { uri, value, ...(privateEvent && { space }) }
 		};
+		await page.addInitScript(() => {
+			window.contexts = [];
+			addEventListener('message', ({ data }) => {
+				if (data?.action === 'tiles-protocol-down-atproto-context')
+					window.contexts.push(data.payload);
+			});
+		});
 		let loads = 0;
+		let transfers = 0;
 		const errors = [];
 		page.on('pageerror', (e) => {
 			errors.push(e.message);
@@ -182,6 +194,20 @@ try {
 			const headers = { 'access-control-allow-origin': '*' };
 			if (url.href === origin) return route.continue();
 			if (url.origin + '/' === origin) {
+				if (covers && url.pathname.includes('/picture/')) {
+					if (
+						!privateEvent &&
+						(await route.request().headerValue('if-none-match')) ===
+							`"${visuals.media[0].content.ref.$link}"`
+					)
+						return route.fulfill({ status: 304 });
+					transfers++;
+					return picture(
+						route,
+						`/p/${host}/${privateEvent ? 'private' : 'e'}/${rkey}`,
+						fixture.cid
+					);
+				}
 				const asset = assets.get(url.pathname);
 				if (asset)
 					return route.fulfill({
@@ -229,6 +255,7 @@ try {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();
 			await page.getByText('This atmo.rsvp preset can send', { exact: false }).waitFor();
 			assert.equal(loads, 0);
+			assert.equal(transfers, 0);
 			await page.getByRole('button', { name: 'Preview with private details' }).click();
 		}
 		const target = privateEvent ? 1 : 4;
@@ -274,6 +301,25 @@ try {
 			`${label} live frames, ${loads} loads; ${await page.locator('body').innerText()}`
 		);
 		assert.equal(loads, target);
+		if (covers) {
+			for (const frame of rendered) {
+				await checkCover(frame);
+				const contexts = await frame.evaluate(() => window.contexts);
+				assert(contexts.length);
+				for (const context of contexts) {
+					assert.deepEqual(context.scopes, []);
+					assert.deepEqual(context.spaces, {});
+					assert.equal(context.describe.scopes[`repo:${collection}?action=read`], 'ready');
+					assert.deepEqual(context.params, {
+						record: uri,
+						cid: fixture.cid,
+						value,
+						...(privateEvent && { space })
+					});
+				}
+			}
+			assert.equal(transfers, 1, 'One cover transfer for the entire gallery');
+		}
 		assert.deepEqual(errors, []);
 		assert.equal(await page.locator('[inert] iframe').count(), target);
 		await page.close();

@@ -41,7 +41,9 @@ export async function GET(event) {
 	const { id, cid } = event.params;
 	// A CID names its bytes, so a browser that holds this one holds the picture.
 	const held = event.request.headers.get('if-none-match') === `"${cid}"`;
-	const found = await readInvitePicture(event, { id, cid, held });
+	const eventCid = event.request.headers.get('x-atmo-event-cid') ?? undefined;
+	const uri = event.request.headers.get('x-atmo-event-uri') ?? undefined;
+	const found = await readInvitePicture(event, { id, cid, held, eventCid, uri });
 	if (found.state === 'none') return notFound();
 	if (found.state === 'busy') return notNow(429);
 	if (found.state === 'unchanged') {
@@ -51,6 +53,7 @@ export async function GET(event) {
 	return new Response(found.bytes, {
 		headers: {
 			...pictureHeaders(cid),
+			...(eventCid !== undefined && { 'cache-control': 'private, no-store' }),
 			// The record's, from the image types a browser shows and never runs; never SVG, and
 			// never what the host's server said.
 			'content-type': found.type,

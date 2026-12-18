@@ -593,6 +593,26 @@ describe('readPrivateEventPicture', () => {
 		reader.blob.mockResolvedValue(BYTES);
 	});
 
+	it('authorizes a tile cover against the live event and member access, never a stale projection', async () => {
+		theSpaceHolds({}, { ...RECORD, media: [picture()] } as typeof RECORD);
+		const guest = caller(GUEST, GUEST_SCOPE);
+		projected.on = true;
+		try {
+			expect(await readPrivateEventPicture(guest, EVENT, CID, 'old')).toBeNull();
+			expect(reader.blob).not.toHaveBeenCalled();
+			expect(await readPrivateEventPicture(guest, EVENT, CID, `cid-of-${HOST}`)).toEqual({
+				bytes: BYTES,
+				type: 'image/webp'
+			});
+			reader.get.mockRejectedValueOnce(notLetIn());
+			expect(await readPrivateEventPicture(guest, EVENT, CID, `cid-of-${HOST}`)).toBeNull();
+			expect(reader.blob).toHaveBeenCalledOnce();
+			expect(projected.picture).not.toHaveBeenCalled();
+		} finally {
+			projected.on = false;
+		}
+	});
+
 	it('reads a picture the event cites from the host’s repo in its space, with the reader’s own access', async () => {
 		theSpaceHolds({}, { ...RECORD, media: [picture()] } as typeof RECORD);
 		expect(await read()).toEqual({ bytes: BYTES, type: 'image/webp' });

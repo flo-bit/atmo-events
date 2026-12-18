@@ -382,6 +382,20 @@ describe('whether a visitor is on the list already, asked as the host', () => {
 });
 
 describe('a picture of the event, read as the host', () => {
+	it('requires the current event CID and selected cover on a tile read', async () => {
+		const invite = await link();
+		expect(await readInvitedPicture(invite, CID, 'old')).toBeNull();
+		record = {
+			...RECORD,
+			media: [{ ...picture(), role: 'header' }, picture('image/png', OTHER_CID)]
+		};
+		expect(await readInvitedPicture(invite, CID, 'bafyevent')).toBeNull();
+		expect(sent.every((entry) => entry.pathname === GET_RECORD)).toBe(true);
+		expect(await readInvitedPicture(invite, OTHER_CID, 'bafyevent')).toEqual({
+			bytes: BYTES,
+			type: 'image/png'
+		});
+	});
 	it('reads the event’s record, then exactly the blob it cites, from the host’s own repo', async () => {
 		const found = await readInvitedPicture(await link(), CID);
 		expect(found).toEqual({ bytes: BYTES, type: 'image/png' });

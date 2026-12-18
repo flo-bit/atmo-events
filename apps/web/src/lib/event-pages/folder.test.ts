@@ -11,6 +11,18 @@ const bytes = new TextEncoder().encode('<p>Party</p>');
 const folder = { name: 'Party', scopes: pageScopes, files: [{ path: 'index.html', bytes }] };
 
 describe('public folder publication', () => {
+	it('accepts the exact optional event read declaration without changing RSVP scopes', () => {
+		const read = 'repo:community.lexicon.calendar.event?action=read';
+		expect(pageScopes[2]).toBe(read);
+		for (const scopes of [[], pageScopes.slice(0, 2), [read], pageScopes])
+			expect(checkFolder({ ...folder, scopes }).scopes).toEqual(scopes);
+		for (const scopes of [
+			[read, read],
+			['blob:image/*'],
+			['repo:community.lexicon.calendar.event?action=read_self']
+		])
+			expect(() => checkFolder({ ...folder, scopes })).toThrow();
+	});
 	it('extracts manifest declarations, strips the chosen directory and rejects accidental files', async () => {
 		function file(name: string, body: string) {
 			return Object.assign(new File([body], name.split('/').pop()!), {

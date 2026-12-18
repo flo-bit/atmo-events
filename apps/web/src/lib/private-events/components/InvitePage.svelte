@@ -227,7 +227,7 @@
 </svelte:head>
 
 {#if presentation}
-	<PrivatePage {presentation} onprompt={request} onexit={nativeInvite} />
+	<PrivatePage {presentation} inviteId={id} onprompt={request} onexit={nativeInvite} />
 {:else if view.state === 'event'}
 	{@const granted = view.granted}
 	{#snippet signedOutRsvp()}

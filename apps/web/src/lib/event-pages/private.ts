@@ -1,11 +1,12 @@
 import { isCid, isRecordKey } from '@atcute/lexicons/syntax';
-import type { FlatEventRecord } from '@atmo-dev/kit/events-data';
+import { accentColors, type FlatEventRecord } from '@atmo-dev/kit/events-data';
+import { eventCover } from '../private-events/pictures';
 import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-events/ids';
 import { privateCreatorAllowed } from './creators';
 import { acceptsAnswers, eventPage } from './page';
 
 // Called only after a live member read or successful invitation verification. Rebuild
-// every nested object; never forward private blobs, extensions or the viewer's identity.
+// every nested object; only the selected cover, never other media or the viewer's identity.
 export function privatePresentation(event: FlatEventRecord, host: string, key: string) {
 	const selection = eventPage(event, host);
 	const details = privateDetails(event, host, key);
@@ -40,7 +41,10 @@ export function privateDetails(event: FlatEventRecord, host: string, key: string
 }
 
 export function presentationText(
-	event: Pick<FlatEventRecord, 'name' | 'startsAt' | 'locations' | 'endsAt'>
+	event: Pick<FlatEventRecord, 'name' | 'startsAt' | 'locations' | 'endsAt'> & {
+		media?: unknown;
+		theme?: unknown;
+	}
 ) {
 	const text = (value: object, fields: string[]) =>
 		Object.fromEntries(
@@ -50,10 +54,16 @@ export function presentationText(
 			})
 		);
 	const place = event.locations?.[0];
+	const cover = eventCover(event.media);
+	const accentColor = accentColors.find(
+		(label) => label === (event.theme as { accentColor?: unknown } | null)?.accentColor
+	);
 	return {
 		$type: EVENT_COLLECTION,
 		name: event.name,
 		startsAt: event.startsAt,
+		...(cover && { media: [cover] }),
+		...(accentColor && { theme: { accentColor } }),
 		...text(event, ['description', 'endsAt', 'timezone', 'mode', 'status']),
 		...(place &&
 			typeof place === 'object' && {

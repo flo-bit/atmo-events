@@ -1,5 +1,6 @@
 import type { TileAtproto } from '@atmo-dev/kit/tiles';
 import type { presentationText } from './private';
+import { coverPolicy } from './cover';
 import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-events/ids';
 
 export type PreviewDetails = {
@@ -28,6 +29,7 @@ export function previewPolicy(
 	return {
 		network: 'standard',
 		access: 'context',
+		...coverPolicy(did, { uri, cid }, value, privateEvent ? 'member' : 'public'),
 		...(privateEvent && { trustedEventAuthor: did }),
 		params: { record: uri, cid, value, ...(privateEvent && { space }) }
 	};

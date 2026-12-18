@@ -12,7 +12,13 @@ import { getAuth } from '#lib/atproto/server/oauth.js';
 import { getProfileBlobUrl, type FlatEventRecord } from '#lib/contrail.js';
 import { parseEventDescription } from '#lib/server/event-description.js';
 import { errorKind } from '#lib/spaces/server/xrpc.js';
-import { privateEventPath, singleEvent, type EventAddress, type RsvpStatus } from '../ids';
+import {
+	eventUri,
+	privateEventPath,
+	singleEvent,
+	type EventAddress,
+	type RsvpStatus
+} from '../ids';
 import { isPictureCid } from '../pictures';
 import { holdsGuestGrant } from '../scopes';
 import { callerSession, type CallerSession } from './caller';
@@ -523,7 +529,7 @@ export type InvitePicture =
  *  no link. */
 export async function readInvitePicture(
 	request: InviteRequest,
-	input: { id: string; cid: string; held: boolean }
+	input: { id: string; cid: string; held: boolean; eventCid?: string; uri?: string }
 ): Promise<InvitePicture> {
 	if (!isInviteId(input.id) || !isPictureCid(input.cid)) return { state: 'none' };
 	if (!limitersBound()) return { state: 'unavailable' };
@@ -542,12 +548,17 @@ export async function readInvitePicture(
 		return { state: 'unavailable' };
 	}
 	if (!invite) return { state: 'none' };
+	if (
+		input.eventCid !== undefined &&
+		input.uri !== eventUri(singleEvent(invite.hostDid, invite.eventKey))
+	)
+		return { state: 'none' };
 	// The link still stands, and a CID names the same bytes for good.
-	if (input.held) return { state: 'unchanged' };
+	if (input.held && input.eventCid === undefined) return { state: 'unchanged' };
 	const link = await withinLimit(env.INVITE_LINK_RATE_LIMITER, `link-pictures:${input.id}`);
 	if (link !== 'ok') return { state: link };
 	try {
-		const found = await readInvitedPicture(invite, input.cid);
+		const found = await readInvitedPicture(invite, input.cid, input.eventCid);
 		return found ? { state: 'picture', ...found } : { state: 'none' };
 	} catch (e) {
 		// The page says why a link does not work; a picture is just not there for now.
