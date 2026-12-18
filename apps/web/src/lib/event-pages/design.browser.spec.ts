@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 import { staticPreview } from './preview';
-import { generatedImage } from './preview-image';
+import { generatedImage, uploadImage } from './preview-image';
 import InvitationDesign from './InvitationDesign.svelte';
 import '../../app.css';
 
@@ -319,6 +319,36 @@ it('allows a center-cropped upload without player support and keeps the draft on
 		expect(revoke).toHaveBeenCalledWith(url);
 	} finally {
 		revoke.mockRestore();
+	}
+});
+
+it('strips WebKit canvas eXIf before decoding and saving, but rejects corrupt or late chunks', async () => {
+	// CRC-valid PNG chunk with a minimal TIFF header and empty directory.
+	const exif = Uint8Array.from(atob('AAAADmVYSWZNTQAqAAAACAAAAAAAAADSU5M='), (c) =>
+		c.charCodeAt(0)
+	);
+	const source = await png();
+	const insert = (offset: number) =>
+		new Blob([source.slice(0, offset), exif, source.slice(offset)], { type: 'image/png' });
+	const reply = (image: Blob) =>
+		generatedImage({ type: 'preview-image', requestId: 'id', image }, 'id');
+	const webkit = insert(33);
+	const encode = vi.spyOn(OffscreenCanvas.prototype, 'convertToBlob').mockResolvedValue(webkit);
+	try {
+		const generated = await reply(webkit);
+		const uploaded = await uploadImage(new File([source], 'image.png', { type: source.type }));
+		for (const image of [generated, uploaded]) {
+			const view = new DataView(await image.arrayBuffer());
+			for (let offset = 8; offset < view.byteLength; offset += 12 + view.getUint32(offset)) {
+				expect([0x49484452, 0x49444154, 0x49454e44]).toContain(view.getUint32(offset + 4));
+			}
+		}
+		await expect(reply(insert(source.size - 12))).rejects.toThrow();
+		exif[exif.length - 1] ^= 1;
+		await expect(reply(insert(33))).rejects.toThrow();
+		expect(encode).toHaveBeenCalledTimes(2);
+	} finally {
+		encode.mockRestore();
 	}
 });
 

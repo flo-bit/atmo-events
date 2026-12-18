@@ -49,7 +49,10 @@ async function canvasPng(image: Blob) {
 		} else if (tag === 'IEND') {
 			check(data && size === 0 && end === bytes.length);
 			return new Blob([...parts, bytes.subarray(offset)], { type: 'image/png' });
-		} else check(!data && ['sRGB', 'gAMA', 'cHRM', 'pHYs', 'iCCP'].includes(tag));
+		} else {
+			// WebKit canvas emits eXIf. Strip it like other known metadata, only before IDAT.
+			check(parts.length === 1 && ['sRGB', 'gAMA', 'cHRM', 'pHYs', 'iCCP', 'eXIf'].includes(tag));
+		}
 		offset = end;
 	}
 	throw new Error('Incomplete preview image.');
