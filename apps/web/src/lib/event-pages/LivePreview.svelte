@@ -37,17 +37,29 @@
 	function reveal() {
 		if (closed || ready) return;
 		ready = true;
-		onready?.();
+		if (!small) onready?.();
 	}
+	// Kit signals load + handshake, not paint. Keep the opaque gallery art
+	// above the fully visible iframe through context delivery and a paint.
+	$effect(() => {
+		if (!small || !ready) return;
+		let frame = 0;
+		const timer = setTimeout(() => {
+			frame = requestAnimationFrame(() => {
+				frame = requestAnimationFrame(() => {
+					if (!closed) onready?.();
+				});
+			});
+		}, 120);
+		return () => {
+			clearTimeout(timer);
+			cancelAnimationFrame(frame);
+		};
+	});
 	// Older players have no handshake callback. A frame load is a visual
 	// fallback only, never a permission check or a successful export.
 	function loaded(event: Event) {
-		if (
-			event.target instanceof HTMLIFrameElement &&
-			runtime &&
-			!Reflect.get(runtime, 'readySignal')
-		)
-			reveal();
+		if (event.target instanceof HTMLIFrameElement && runtime && !runtime.readySignal) reveal();
 	}
 	function failed() {
 		// Player also emits stop as its keyed frame is being destroyed.
@@ -171,16 +183,16 @@
 		width: 1080px;
 		height: 540px;
 	}
-	.pinned {
+	.stage:not(.small) .pinned {
 		opacity: 0;
 	}
-	.ready .pinned {
+	.stage:not(.small).ready .pinned {
 		opacity: 1;
 		/* Allow the tile to paint the context delivered at handshake. */
 		transition: opacity 160ms ease-out 120ms;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.ready .pinned {
+		.stage:not(.small).ready .pinned {
 			transition-duration: 0s;
 		}
 	}

@@ -9,7 +9,6 @@
 	import { droppedFolder, readFolder, type Folder } from './folder';
 	import { ownPages, presetPages, saveDesign, uploadPage } from './pages.remote';
 	import { staticPreview } from './preview';
-	import { SvelteSet } from 'svelte/reactivity';
 	import LivePreview from './LivePreview.svelte';
 	import LinkPreview from './LinkPreview.svelte';
 	import { creatorAllowed } from './creators';
@@ -76,69 +75,24 @@
 	function start() {
 		return (host ??= publicHost(did, privateEvent, true));
 	}
-	const visible = new SvelteSet<Choice>();
-	const failed = new SvelteSet<Choice>();
-	const gallery = $derived(all.filter((item) => !privateEvent || item.artwork));
-	const rows = $derived(all.filter((item) => privateEvent && !item.artwork));
-	// Keep resident frames across scrolling, selection and modal/export work. The
-	// public host reserves a ninth slot for one deliberate preview or export.
-	const capacity = 8;
-	const live = new SvelteSet<Choice>();
-	const starting = new SvelteSet<Choice>();
-	function priority(item: Choice) {
-		return (
-			Number(same(item, selected)) * 4 + Number(visible.has(item)) * 2 + Number(live.has(item))
-		);
+	// A saved pin, a canceled change and a published folder can all change the
+	// selection. Only a deliberate public card click starts an inline player.
+	let live = $state.raw<Choice>();
+	let revealed = $state(false);
+	let failed = $state.raw<Choice>();
+	function stopCard() {
+		live = failed = undefined;
+		revealed = false;
 	}
-	const wanted = $derived(
-		privateEvent || folder
-			? []
-			: gallery
-					.filter(
-						(item) =>
-							!failed.has(item) && (visible.has(item) || live.has(item) || same(item, selected))
-					)
-					.sort((a, b) => priority(b) - priority(a))
-					.slice(0, capacity)
+	function activate(item: Choice) {
+		choose(item);
+		if (privateEvent || live === item) return;
+		stopCard();
+		live = item;
+	}
+	const showSelectedPreview = $derived(
+		selected && !all.some((item) => !item.artwork && same(item, selected))
 	);
-	$effect(() => {
-		const next = wanted.find((item) => !live.has(item));
-		if (!next || starting.size >= 3) return;
-		const timer = setTimeout(
-			() => {
-				for (const item of live) {
-					if (!wanted.includes(item)) {
-						live.delete(item);
-						starting.delete(item);
-					}
-				}
-				live.add(next);
-				starting.add(next);
-			},
-			live.size ? 90 : 0
-		);
-		return () => clearTimeout(timer);
-	});
-	function observe(node: HTMLElement, item: Choice) {
-		if (privateEvent) return;
-		const observer = new IntersectionObserver(
-			([entry]) => {
-				if (entry.isIntersecting) visible.add(item);
-				else visible.delete(item);
-			},
-			{ rootMargin: '80px 0px' }
-		);
-		observer.observe(node);
-		return {
-			destroy() {
-				observer.disconnect();
-				visible.delete(item);
-				live.delete(item);
-				starting.delete(item);
-			}
-		};
-	}
-	const showSelectedPreview = $derived(selected && !rows.some((item) => same(item, selected)));
 	function showPreview(ref: PageRef) {
 		previewRef = { uri: ref.uri, cid: ref.cid };
 		unavailable = false;
@@ -160,6 +114,7 @@
 	}
 	function choose(item: PageRef | null, cancel = false) {
 		if (!cancel && same(item, selected)) return;
+		stopCard();
 		draft = undefined;
 		preparing = false;
 		selected = item ? { uri: item.uri, cid: item.cid } : null;
@@ -215,6 +170,7 @@
 		message = failure = '';
 		try {
 			folder = await read();
+			stopCard();
 			folderState = privateEvent ? 'static' : 'loading';
 		} catch (e) {
 			failure = e instanceof Error ? e.message : 'Could not open this folder.';
@@ -385,7 +341,7 @@
 				{#if current && isPreset(current)}<span class="text-base-500 text-xs"
 						>Preset by atmo.rsvp</span
 					>{/if}
-				{#if current && !all.some((item) => same(current, item))}
+				{#if current && !(discovering && isPreset(current)) && !all.some( (item) => same(current, item) )}
 					<details class="text-base-500 text-xs">
 						<summary class="cursor-pointer">Pinned version</summary>
 						<p class="break-all">{current.uri}<br />{current.cid}</p>
@@ -408,7 +364,7 @@
 			{:else}
 				<!-- Reserve the current eight slots while the independent sources race. -->
 				<div class="grid grid-cols-2 gap-3 sm:gap-4" aria-hidden="true">
-					{#each Array(capacity).keys() as i (i)}
+					{#each Array(8).keys() as i (i)}
 						<div
 							class="border-base-200 dark:border-base-700 overflow-hidden rounded-xl border pb-9"
 						>
@@ -421,66 +377,59 @@
 		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
 		{@render templates(choices)}
 		{#snippet templates(items: Choice[])}
-			{@const cards = gallery.filter((item) => items.includes(item))}
-			{@const compact = rows.filter((item) => items.includes(item))}
+			{@const cards = items.filter((item) => item.artwork)}
+			{@const compact = items.filter((item) => !item.artwork)}
 			{#if cards.length}
 				<div class="grid grid-cols-2 gap-3 sm:gap-4">
 					{#each cards as item (item)}
-						<div class="relative min-w-0" use:observe={item}>
+						<div class="relative min-w-0">
 							<button
 								type="button"
 								class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
 								disabled={!!busy && busy !== loadingTemplates}
 								aria-pressed={same(item, selected)}
-								aria-label={failed.has(item)
-									? `${item.name}. Preview unavailable. Select to retry.`
-									: item.name}
-								onclick={() => {
-									failed.delete(item);
-									choose(item);
-								}}
+								onclick={() => activate(item)}
 							>
-								{#if privateEvent && item.artwork}<img
-										src={item.artwork}
-										loading="lazy"
-										alt=""
-										referrerpolicy="no-referrer"
-										class="aspect-2/1 w-full object-cover"
-										onerror={() => (item.artwork = undefined)}
-									/>{:else}
-									<span
-										class="bg-base-100 text-base-500 dark:bg-base-800 flex aspect-2/1 items-center justify-center text-xs"
-									>
-										{#if failed.has(item)}Preview unavailable. Retry
-										{:else if !wanted.includes(item) && live.size === capacity}Select to preview
-										{/if}
-									</span>
-								{/if}
+								<span class="block aspect-2/1"></span>
 								<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
 								{#if same(item, selected)}<span
 										class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
 										><Icon img={Check} size={14} /></span
 									>{/if}
 							</button>
-							{#if live.has(item)}
-								<div
-									class="pointer-events-none absolute inset-x-px top-px aspect-2/1 overflow-hidden rounded-t-[11px]"
-								>
+							<div
+								class="pointer-events-none absolute inset-x-px top-px isolate aspect-2/1 overflow-hidden rounded-t-[11px]"
+							>
+								{#if live === item}
 									<LivePreview
 										{did}
 										selection={item}
 										{policy}
 										{start}
 										small
-										onready={() => starting.delete(item)}
+										onready={() => {
+											if (live === item) revealed = true;
+										}}
 										onfailure={() => {
-											starting.delete(item);
-											live.delete(item);
-											failed.add(item);
+											if (live !== item) return;
+											stopCard();
+											failed = item;
 										}}
 									/>
-								</div>
-							{/if}
+								{/if}
+								<img
+									src={item.artwork}
+									loading="lazy"
+									alt=""
+									referrerpolicy="no-referrer"
+									class="artwork bg-base-100 dark:bg-base-800 absolute inset-0 z-10 size-full object-cover"
+									class:revealed={live === item && revealed}
+									onerror={() => {
+										if (live === item || failed === item) stopCard();
+										item.artwork = undefined;
+									}}
+								/>
+							</div>
 						</div>
 					{/each}
 				</div>
@@ -517,6 +466,9 @@
 		{#if cursor || loadFailed}<Button variant="ghost" disabled={!!busy} onclick={load}
 				>{loadFailed ? 'Retry' : 'Load more'}</Button
 			>{/if}
+		{#if failed}<p class="mt-3 text-sm" role="status">
+				Live preview unavailable. Select the template to retry.
+			</p>{/if}
 		{@render selectionActions()}
 		{#if allowed}
 			<button
@@ -660,6 +612,18 @@
 </Modal>
 
 <style>
+	/* Only fade out. Switching cards or losing a player restores the image immediately. */
+	.artwork {
+		transition-property: none;
+	}
+	.artwork.revealed {
+		opacity: 0;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.artwork.revealed {
+			transition: opacity 180ms ease-out;
+		}
+	}
 	.template[aria-pressed='true'],
 	.dragging {
 		border-color: var(--color-accent-500);

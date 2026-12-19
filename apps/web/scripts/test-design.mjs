@@ -189,7 +189,7 @@ try {
 			rkey,
 			cid: await hash(value),
 			privateEvent,
-			pin: null,
+			pin: fullGallery ? { uri: choices[0].uri, cid: choices[0].cid } : null,
 			details: { uri, value, ...(privateEvent && { space }) }
 		};
 		const store =
@@ -223,6 +223,8 @@ try {
 					window.contexts.push(data.payload);
 			});
 		});
+		const firstRecord = Promise.withResolvers();
+		const release = Promise.withResolvers();
 		let loads = 0;
 		let transfers = 0;
 		page.on('pageerror', (e) => {
@@ -284,6 +286,10 @@ try {
 				});
 			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getRecord')) {
 				loads++;
+				if (loads === 1 && !privateEvent) {
+					firstRecord.resolve();
+					await release.promise;
+				}
 				return route.fulfill({ headers, json: tiles.get(url.searchParams.get('rkey')) });
 			}
 			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getBlob'))
@@ -379,9 +385,9 @@ try {
 				});
 			await button('Cancel').click();
 			await page.getByText('No templates yet.').waitFor();
-			assert(frame.isDetached());
 			// The loader's separate dock stays alive briefly to wipe the isolated origin.
 			await page.locator('iframe').first().waitFor({ state: 'detached', timeout: 10000 });
+			assert(frame.isDetached());
 			assert.equal(loads, 0);
 			assert.equal(await page.evaluate(() => !!window.unexpectedPublish), false);
 			assert.deepEqual(errors, []);
@@ -391,9 +397,27 @@ try {
 			await page.close();
 			continue;
 		}
+		const button = (name) => page.getByRole('button', { name, exact: true });
+		const artwork = page.locator('img.artwork');
+		const opacity = (index) => artwork.nth(index).evaluate((img) => getComputedStyle(img).opacity);
+		await button(choices[0].name).hover();
+		await button(choices.at(-1).name).scrollIntoViewIfNeeded();
+		await artwork.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
+		assert.equal(await artwork.count(), gallery.length);
+		assert.equal(await page.locator('iframe').count(), 0);
+		assert.equal(loads + transfers + requests.length, 0);
 		const started = Date.now();
-		await page.getByRole('button', { name: choices[0].name, exact: true }).click();
-		assert.equal(await page.locator('.template img').count(), privateEvent ? gallery.length : 0);
+		await button(choices[0].name).click();
+		if (!privateEvent) {
+			try {
+				await Promise.race([firstRecord.promise, page.waitForTimeout(5000)]);
+				assert.equal(loads, 1);
+				assert.equal(await opacity(0), '1');
+				if (proof) await page.screenshot({ path: resolve(proof, 'pending.png') });
+			} finally {
+				release.resolve();
+			}
+		}
 		if (privateEvent) {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();
 			await page.getByText('This atmo.rsvp preset can send', { exact: false }).waitFor();
@@ -401,7 +425,7 @@ try {
 			assert.equal(transfers, 0);
 			await page.getByRole('button', { name: 'Preview with private details' }).click();
 		}
-		const target = privateEvent ? 1 : gallery.length;
+		const target = 1;
 		const deadline = Date.now() + 30000;
 		let rendered = [];
 		while (Date.now() < deadline) {
@@ -420,7 +444,7 @@ try {
 			if (rendered.length >= target) break;
 			await page.waitForTimeout(100);
 		}
-		console.log(`Event visible in ${rendered.length} frames after ${Date.now() - started} ms`);
+		console.log(`Event visible after ${Date.now() - started} ms`);
 		await page.waitForTimeout(450);
 		console.log(
 			'Preview viewports:',
@@ -449,7 +473,9 @@ try {
 						return Math.abs(width - height * 2) < 1 && getComputedStyle(screen).opacity === '1';
 					})
 				);
-				assert.deepEqual(cards, Array(target).fill(true));
+				assert.deepEqual(cards, [true]);
+				assert.equal(await opacity(0), '0');
+				assert.equal(await opacity(1), '1');
 			}
 			if (proof) await page.screenshot({ path: resolve(proof, `${label}-${width}.png`) });
 		}
@@ -482,16 +508,41 @@ try {
 		assert.equal(await page.locator('[inert] iframe').count(), target);
 		assert.deepEqual(requests, []);
 		assert.equal(store?.writes.length ?? 0, 0);
-		console.log(`${label}: ${target} pinned live previews, no writes`);
-		const button = (name) => page.getByRole('button', { name, exact: true });
+		console.log(`${label}: one pinned live preview, no writes`);
 		if (fullGallery && !privateEvent) {
 			await button('Preview').click();
 			await page.locator('.stage.ready:not(.small) iframe').waitFor();
-			assert.equal(await page.locator('.stage iframe').count(), 9);
+			assert.equal(await page.locator('.stage iframe').count(), 2);
 			await button('Close preview').click();
 			await page.locator('.stage:not(.small) iframe').waitFor({ state: 'detached' });
 			assert(rendered.every((frame) => !frame.isDetached()));
+			await page.emulateMedia({ reducedMotion: 'reduce' });
+			for (const [index, choice] of choices.entries()) {
+				if (!index) continue;
+				await button(choice.name).click();
+				assert.equal(await button(choice.name).getAttribute('aria-pressed'), 'true', choice.name);
+				assert.equal(await opacity(index - 1), '1', choice.name);
+				assert.equal(await opacity(index), '1');
+				await page.waitForFunction(
+					(i) => getComputedStyle(document.querySelectorAll('img.artwork')[i]).opacity === '0',
+					index
+				);
+				assert.equal(await page.locator('.stage iframe').count(), 1);
+				const active = page
+					.frames()
+					.filter(
+						(frame) =>
+							frame.url().startsWith('https://') &&
+							new URL(frame.url()).host !== domain &&
+							new URL(frame.url()).pathname === '/'
+					);
+				assert.equal(active.length, 1, choice.name);
+				await active[0].getByText(value.name, { exact: false }).first().waitFor({ timeout: 5000 });
+			}
+			assert(rendered[0].isDetached());
+			assert.deepEqual(requests, []);
 			assert.deepEqual(errors, []);
+			console.log('Switched through all eight previews, one live card at a time');
 		}
 		if (privateEvent) {
 			assert.equal(await button('Generate').count(), 0);

@@ -145,7 +145,7 @@ it('falls back to a compact Preview row if the artwork fails', async () => {
 	});
 	await render(InvitationDesign, data);
 	await expect.element(button('Preview')).toBeVisible();
-	expect(button('Orchard').element().querySelector('img')).toBeNull();
+	expect(document.querySelector('img.artwork')).toBeNull();
 	expect(mocks.runtime).not.toHaveBeenCalled();
 });
 
@@ -196,36 +196,41 @@ const official = Array.from({ length: 8 }, (_, i) => ({
 	artwork: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"/>'
 }));
 
-it('reserves the gallery when own pages arrive first and limits simultaneous startup', async () => {
+it('reserves the gallery and never starts a saved pin on discovery, hover or scroll', async () => {
 	const presets = Promise.withResolvers<typeof official>();
 	mocks.presetPages.mockReturnValue(presets.promise);
-	const mounts: { onready: () => void }[] = [];
-	mocks.runtime.mockResolvedValue({
-		readySignal: true,
-		Player: (_: unknown, props: (typeof mounts)[number]) => {
-			mounts.push(props);
-		},
-		host: { stopAll: vi.fn() }
-	});
-	await render(InvitationDesign, publicData);
+	const { uri, cid } = official[0];
+	await render(InvitationDesign, { ...publicData, pin: { uri, cid } });
 	await expect.element(button('Orchard')).toBeInTheDocument();
 	const position = () => button('Orchard').element().getBoundingClientRect().top + scrollY;
 	const before = position();
 	presets.resolve(official);
 	await expect.element(button('Preset 0')).toBeInTheDocument();
 	expect(position()).toBe(before);
-	button('Preset 0').element().scrollIntoView();
-	await expect.poll(() => mounts.length).toBe(3);
+	await button('Preset 0').hover();
+	button('Preset 7').element().scrollIntoView();
 	await new Promise((resolve) => setTimeout(resolve, 200));
-	expect(mounts).toHaveLength(3);
-	mounts[0].onready();
-	await expect.poll(() => mounts.length).toBe(4);
+	expect(document.querySelectorAll('img.artwork')).toHaveLength(8);
+	expect(mocks.runtime).not.toHaveBeenCalled();
+	await button('Preset 0').click();
+	await expect.poll(() => mocks.bridge).toHaveBeenCalledTimes(1);
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
 });
 
-it('keeps public cards inert until ready and retries in place without sample art', async () => {
+it('keeps a public template without artwork compact until explicit Preview', async () => {
+	await render(InvitationDesign, publicData);
+	await button('Orchard').click();
+	expect(document.querySelector('img.artwork')).toBeNull();
+	expect(mocks.runtime).not.toHaveBeenCalled();
+	await button('Preview').click();
+	await expect.poll(() => mocks.bridge).toHaveBeenCalledTimes(1);
+	expect(document.querySelector('.small')).toBeNull();
+});
+
+it('covers the active player until paint, switches immediately and retries failed cards', async () => {
 	const own = Promise.withResolvers<{ choices: unknown[]; allowed: boolean }>();
 	mocks.ownPages.mockReturnValue(own.promise);
-	mocks.presetPages.mockResolvedValue(official.slice(0, 1));
+	mocks.presetPages.mockResolvedValue(official.slice(0, 2));
 	const mounts: { onready: () => void; onerror: () => void; atproto: unknown }[] = [];
 	mocks.runtime.mockResolvedValue({
 		readySignal: true,
@@ -235,11 +240,14 @@ it('keeps public cards inert until ready and retries in place without sample art
 		host: { stopAll: vi.fn() }
 	});
 	await render(InvitationDesign, publicData);
-	await expect.poll(() => mounts.length).toBe(1);
 	const card = button('Preset 0');
 	await expect.element(card).toBeEnabled();
 	const height = card.element().getBoundingClientRect().height;
-	expect(card.element().querySelector('img')).toBeNull();
+	const [first, second] = document.querySelectorAll<HTMLImageElement>('img.artwork');
+	const opacity = (img: HTMLImageElement) => getComputedStyle(img).opacity;
+	await card.click();
+	await expect.poll(() => mounts.length).toBe(1);
+	expect(opacity(first)).toBe('1');
 	expect(document.querySelector('.small.ready')).toBeNull();
 	expect(mounts[0].atproto).toEqual({
 		network: 'standard',
@@ -247,13 +255,30 @@ it('keeps public cards inert until ready and retries in place without sample art
 		params: { record: publicData.details.uri, value: publicData.details.value, cid: 'old' }
 	});
 	own.resolve({ choices: [], allowed: true });
-	mounts[0].onerror();
-	await page.getByText('Preview unavailable. Retry').click();
-	await expect.poll(() => mounts.length).toBe(2);
 	mounts[0].onready();
-	expect(document.querySelector('.small.ready')).toBeNull();
+	await new Promise(requestAnimationFrame);
+	expect(opacity(first)).toBe('1');
+	await expect.poll(() => opacity(first)).toBe('0');
+	await button('Preset 1').click();
+	expect(opacity(first)).toBe('1');
+	expect(opacity(second)).toBe('1');
+	await expect.poll(() => mounts.length).toBe(2);
+	expect(document.querySelectorAll('.small')).toHaveLength(1);
+	mounts[0].onerror();
 	mounts[1].onready();
-	await expect.poll(() => document.querySelectorAll('.small.ready').length).toBe(1);
+	mounts[1].onerror();
+	await expect.element(page.getByText('Live preview unavailable.', { exact: false })).toBeVisible();
+	expect(document.querySelector('.small')).toBeNull();
+	await button('Preset 1').click();
+	await expect.poll(() => mounts.length).toBe(3);
+	mounts[1].onready();
+	await new Promise((resolve) => setTimeout(resolve, 250));
+	expect(opacity(second)).toBe('1');
+	mounts[2].onready();
+	await expect.poll(() => opacity(second)).toBe('0');
+	mounts[2].onerror();
+	await expect.poll(() => opacity(second)).toBe('1');
+	expect(first.isConnected && second.isConnected).toBe(true);
 	expect(card.element().getBoundingClientRect().height).toBe(height);
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 });
@@ -270,7 +295,7 @@ it('requires separate consent for private preset artwork even after another prev
 	});
 	await render(InvitationDesign, data);
 	await button('Preset 0').click();
-	expect(document.querySelectorAll('.template img')).toHaveLength(2);
+	expect(document.querySelectorAll('img.artwork')).toHaveLength(2);
 	await button('Preview').click();
 	expect(mocks.runtime).not.toHaveBeenCalled();
 	await button('Preview with private details').click();

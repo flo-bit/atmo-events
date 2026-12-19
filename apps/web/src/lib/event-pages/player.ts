@@ -38,8 +38,8 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 		loadDomain,
 		network: 'standard' as const,
 		...(loadDomain === standard && { atFetch: tileFetch }),
-		// Eight public gallery cards and one explicit preview or export.
-		...(gallery && !privateEvent && { maxRunning: 9 })
+		// One selected card plus a deliberate modal or export. Private cards are static.
+		...(gallery && { maxRunning: privateEvent ? 1 : 2 })
 	};
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;

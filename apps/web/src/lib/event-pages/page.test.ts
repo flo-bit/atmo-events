@@ -55,10 +55,13 @@ describe('public runtime', () => {
 			atFetch: tileFetch
 		});
 		expect((await publicHost(did))?.readySignal).toBe(false);
-		expect((await publicHost(did, false, true))?.host).toMatchObject({ maxRunning: 9 });
+		expect((await publicHost(did, false, true))?.host).toMatchObject({ maxRunning: 2 });
 		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
 		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', did);
-		expect((await publicHost(did, true, true))?.host).toEqual((await publicHost(did))?.host);
+		expect((await publicHost(did, true, true))?.host).toEqual({
+			...(await publicHost(did))?.host,
+			maxRunning: 1
+		});
 		expect((await publicHost(did))?.structuredConfirmation).toBe(false);
 		expect((await publicHost(did))?.dataRequest).toBe(false);
 		expect(await publicHost(account)).toBeNull();
