@@ -204,8 +204,11 @@ it('reserves the gallery and never starts a saved pin on discovery, hover or scr
 	await expect.element(button('Orchard')).toBeInTheDocument();
 	const position = () => button('Orchard').element().getBoundingClientRect().top + scrollY;
 	const before = position();
-	presets.resolve(official);
+	presets.resolve([...official].reverse());
 	await expect.element(button('Preset 0')).toBeInTheDocument();
+	const cards = [...document.querySelectorAll('.template-strip .template')];
+	expect(cards.map((card) => card.textContent?.trim())).toEqual(official.map((item) => item.name));
+	expect(new Set(cards.map((card) => card.getBoundingClientRect().top)).size).toBe(1);
 	expect(position()).toBe(before);
 	await button('Preset 0').hover();
 	button('Preset 7').element().scrollIntoView();
@@ -249,6 +252,7 @@ it('covers the active player until paint, switches immediately and retries faile
 	await expect.poll(() => mounts.length).toBe(1);
 	expect(opacity(first)).toBe('1');
 	expect(document.querySelector('.small.ready')).toBeNull();
+	expect(card.element().getAttribute('aria-busy')).toBe('true');
 	expect(mounts[0].atproto).toEqual({
 		network: 'standard',
 		access: 'context',
@@ -259,6 +263,7 @@ it('covers the active player until paint, switches immediately and retries faile
 	await new Promise(requestAnimationFrame);
 	expect(opacity(first)).toBe('1');
 	await expect.poll(() => opacity(first)).toBe('0');
+	expect(card.element().getAttribute('aria-busy')).toBe('false');
 	await button('Preset 1').click();
 	expect(opacity(first)).toBe('1');
 	expect(opacity(second)).toBe('1');

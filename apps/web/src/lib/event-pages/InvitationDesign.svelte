@@ -44,6 +44,7 @@
 	let presets = $state<Choice[]>([]);
 	let discovering = $state(true);
 	const all = $derived([...presets, ...choices]);
+	const names = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 	function isPreset(item: PageRef) {
 		return did !== presetPublisher && pinned(item, did)?.did === presetPublisher;
 	}
@@ -363,7 +364,7 @@
 				{@render templates(presets)}
 			{:else}
 				<!-- Reserve the current eight slots while the independent sources race. -->
-				<div class="grid grid-cols-2 gap-3 sm:gap-4" aria-hidden="true">
+				<div class="template-strip" aria-hidden="true">
 					{#each Array(8).keys() as i (i)}
 						<div
 							class="border-base-200 dark:border-base-700 overflow-hidden rounded-xl border pb-9"
@@ -377,10 +378,11 @@
 		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
 		{@render templates(choices)}
 		{#snippet templates(items: Choice[])}
-			{@const cards = items.filter((item) => item.artwork)}
-			{@const compact = items.filter((item) => !item.artwork)}
+			{@const sorted = [...items].sort((a, b) => names.compare(a.name, b.name))}
+			{@const cards = sorted.filter((item) => item.artwork)}
+			{@const compact = sorted.filter((item) => !item.artwork)}
 			{#if cards.length}
-				<div class="grid grid-cols-2 gap-3 sm:gap-4">
+				<div class="template-strip">
 					{#each cards as item (item)}
 						<div class="relative min-w-0">
 							<button
@@ -388,14 +390,21 @@
 								class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
 								disabled={!!busy && busy !== loadingTemplates}
 								aria-pressed={same(item, selected)}
+								aria-busy={live === item && !revealed}
 								onclick={() => activate(item)}
 							>
 								<span class="block aspect-2/1"></span>
 								<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
-								{#if same(item, selected)}<span
-										class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
+								{#if live === item && !revealed}
+									<span
+										aria-hidden="true"
+										class="border-accent-600 absolute right-3 bottom-2.5 size-4 rounded-full border-2 border-r-transparent motion-safe:animate-spin"
+									></span>
+								{:else if same(item, selected)}
+									<span class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
 										><Icon img={Check} size={14} /></span
-									>{/if}
+									>
+								{/if}
 							</button>
 							<div
 								class="pointer-events-none absolute inset-x-px top-px isolate aspect-2/1 overflow-hidden rounded-t-[11px]"
@@ -612,6 +621,22 @@
 </Modal>
 
 <style>
+	.template-strip {
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: min(78%, 17rem);
+		gap: 0.75rem;
+		overflow-x: auto;
+		overscroll-behavior-x: contain;
+		scroll-snap-type: x proximity;
+		scroll-padding-inline: 4px;
+		margin: -4px;
+		padding: 4px;
+		scrollbar-width: thin;
+	}
+	.template-strip > div {
+		scroll-snap-align: start;
+	}
 	/* Only fade out. Switching cards or losing a player restores the image immediately. */
 	.artwork {
 		transition-property: none;

@@ -399,7 +399,8 @@ try {
 		}
 		const button = (name) => page.getByRole('button', { name, exact: true });
 		const artwork = page.locator('img.artwork');
-		const opacity = (index) => artwork.nth(index).evaluate((img) => getComputedStyle(img).opacity);
+		const thumbnail = (index) => button(choices[index].name).locator('..').locator('img.artwork');
+		const opacity = (index) => thumbnail(index).evaluate((img) => getComputedStyle(img).opacity);
 		await button(choices[0].name).hover();
 		await button(choices.at(-1).name).scrollIntoViewIfNeeded();
 		await artwork.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
@@ -524,8 +525,8 @@ try {
 				assert.equal(await opacity(index - 1), '1', choice.name);
 				assert.equal(await opacity(index), '1');
 				await page.waitForFunction(
-					(i) => getComputedStyle(document.querySelectorAll('img.artwork')[i]).opacity === '0',
-					index
+					(img) => getComputedStyle(img).opacity === '0',
+					await thumbnail(index).elementHandle()
 				);
 				assert.equal(await page.locator('.stage iframe').count(), 1);
 				const active = page
