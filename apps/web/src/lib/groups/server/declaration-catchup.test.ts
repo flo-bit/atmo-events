@@ -160,6 +160,45 @@ describe('catchUpDeclarations', () => {
 		expect(await place(db)).toEqual({ cursor: null, done_at: NOW });
 	});
 
+	it('starts the walk again when the relay refuses the place it kept, and keeps it for any other failure', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		listed = Array.from({ length: CATCHUP_PAGE * 2 }, (_, n) => did(n));
+		const { db, contrail } = await setup();
+		await catchUpDeclarations(contrail, db, NOW);
+		expect(await place(db)).toEqual({ cursor: String(CATCHUP_PAGE), done_at: null });
+
+		// Down, busy, or not reached: the place is kept for the next tick.
+		relayStatus = 503;
+		await expect(catchUpDeclarations(contrail, db, NOW)).rejects.toThrow('503');
+		relayStatus = 429;
+		await expect(catchUpDeclarations(contrail, db, NOW)).rejects.toThrow('429');
+		vi.mocked(fetch).mockRejectedValueOnce(new TypeError('network'));
+		await expect(catchUpDeclarations(contrail, db, NOW)).rejects.toThrow('network');
+		expect(await place(db)).toEqual({ cursor: String(CATCHUP_PAGE), done_at: null });
+
+		// Refused: the place is dropped, with nothing else done that tick, and the next walk
+		// begins at the first account.
+		for (const status of [400, 404]) {
+			await db.prepare(`UPDATE group_declaration_catchup SET cursor = ?`).bind('stale').run();
+			relayStatus = status;
+			contrail.notify.mockClear();
+			await expect(catchUpDeclarations(contrail, db, NOW)).resolves.toBeUndefined();
+			expect(await place(db)).toEqual({ cursor: null, done_at: null });
+			expect(contrail.notify).not.toHaveBeenCalled();
+		}
+		relayStatus = 200;
+		asked.length = 0;
+		await catchUpDeclarations(contrail, db, NOW + 60_000);
+		expect(asked[0].searchParams.has('cursor')).toBe(false);
+		// The first page is already held, so it needs no notice, and the walk moves on from it.
+		expect(await place(db)).toEqual({ cursor: String(CATCHUP_PAGE), done_at: null });
+
+		// With no place kept there is nothing to drop, and a refusal is an error as before.
+		await db.prepare(`DELETE FROM group_declaration_catchup`).run();
+		relayStatus = 400;
+		await expect(catchUpDeclarations(contrail, db, NOW)).rejects.toThrow('400');
+	});
+
 	it('takes only well-formed DIDs from the relay, and nothing when it names no relay', async () => {
 		listed = [did(1), 'not-a-did', 'did:plc:' + 'x'.repeat(600)];
 		const { db, contrail } = await setup();

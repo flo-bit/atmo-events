@@ -22,6 +22,18 @@ const DID_MAX = 512;
 
 const DECLARATIONS = recordsTableName('declaration');
 
+/** The relay answered, and not with a list. */
+class RelayRefused extends Error {
+	constructor(readonly status: number) {
+		super(`the relay answered ${status}`);
+	}
+}
+
+/** An answer that repeating the same ask will not change: the relay refuses what was asked, as it
+ *  does for a cursor it no longer knows. Not a busy relay (429) or one that is down (5xx). */
+const refusesAsk = (e: unknown) =>
+	e instanceof RelayRefused && e.status >= 400 && e.status < 500 && e.status !== 429;
+
 interface RelayPage {
 	dids: string[];
 	cursor: string | null;
@@ -34,7 +46,7 @@ async function relayPage(relay: string, cursor: string | null): Promise<RelayPag
 	url.searchParams.set('limit', String(CATCHUP_PAGE));
 	if (cursor) url.searchParams.set('cursor', cursor);
 	const res = await fetch(url, { signal: AbortSignal.timeout(RELAY_WAIT_MS) });
-	if (!res.ok) throw new Error(`the relay answered ${res.status}`);
+	if (!res.ok) throw new RelayRefused(res.status);
 	const body = (await res.json()) as { repos?: { did?: unknown }[]; cursor?: unknown };
 	if (!Array.isArray(body.repos)) throw new Error('the relay answered with no list of accounts');
 	return {
@@ -71,7 +83,22 @@ export async function catchUpDeclarations(
 		cursor = null;
 	}
 
-	const page = await relayPage(relay, cursor);
+	let page: RelayPage;
+	try {
+		page = await relayPage(relay, cursor);
+	} catch (e) {
+		// A cursor the relay no longer takes would be asked for every tick for ever, so the walk
+		// starts again from the first account. Any other failure keeps the place for the next tick.
+		if (cursor === null || !refusesAsk(e)) throw e;
+		console.warn(
+			`[groups] the relay refused the place in the walk (${(e as RelayRefused).status})`
+		);
+		await db
+			.prepare(`UPDATE ${CATCHUP} SET cursor = NULL, done_at = NULL WHERE relay = ?`)
+			.bind(relay)
+			.run();
+		return;
+	}
 	if (page.dids.length > 0) {
 		const uris = page.dids.map(declarationUri);
 		const held = await db
