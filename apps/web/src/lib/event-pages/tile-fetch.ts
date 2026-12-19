@@ -34,6 +34,8 @@ export function publicBlob(params: URLSearchParams) {
 	const bucket = `${host.replaceAll('.', '-')}-public.8443bac20f1f475b04c034a0d98c7ed9.r2.cloudflarestorage.com`;
 	const prefix = `https://${bucket}/blocks/${encodeURIComponent(did)}/${cid}?`;
 	return {
+		did,
+		shard,
 		url: `https://${host}${path}?${new URLSearchParams({ did, cid })}`,
 		accepts: (location: string) =>
 			location.length <= 4096 &&
