@@ -1,5 +1,5 @@
 // This site's one instance of @atmo-dev/groups, which does the protocol work for Atmosphere Groups:
-// finding a group's host and checking it, a person's own acts there, and reads of group spaces.
+// finding a group's host and checking it, a person's own acts there, and group administration.
 // What stays here is the site's own: which hosts are asked at all, the network it sends on, and
 // the lookups it shares with the OAuth library.
 import { env } from 'cloudflare:workers';
@@ -19,7 +19,6 @@ import {
 import { atprotoNetwork } from '#lib/atproto/network.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
 import { groupHostUrl } from './enabled';
-import { ttlCache } from './limits';
 
 /** GROUP_HOSTS_BLOCKED: origins, split by commas or white space; a bare name is its https origin.
  *  An entry that is not an address is skipped. */
@@ -101,6 +100,8 @@ function identity(): IdentityResolver {
 			const document = await documents.resolve(did as Did<'plc'> | Did<'web'>, {
 				noCache: options?.fresh
 			});
+			// Space reads use both the PDS and verification key from this document.
+			if (document.id !== did) throw new Error('DID document belongs to another account');
 			return document as unknown as DidDocument;
 		},
 		resolveHandle: async (handle) => {
@@ -147,13 +148,7 @@ export function forgetPersonTokens(did: string): void {
 	made?.groups.forgetPerson(did);
 }
 
-/** Group hosts, by origin, that answered they have no listing of a space's records
- *  (`org.atgrp.internal.listSpaceRecords`, this group host's own method, not the spec's): for ten
- *  minutes in this isolate they are not asked for one again, and each member's repo is read. */
-export const hostsWithoutListing = ttlCache<true>(10 * 60 * 1000, 64);
-
 /** For tests, which change hosts and settings between them. */
 export function forgetGroups(): void {
 	made = undefined;
-	hostsWithoutListing.clear();
 }

@@ -6,14 +6,19 @@
 // (their existing answer's, else a fresh TID) and the subject (the event's URI and CID, read with
 // the member's own access, which also proves the host lets them see it, and for a member's event
 // only from a repo the calendar's authority lists as a writer).
-import * as TID from '@atcute/tid';
+import type { SpaceReader, SpaceWriter } from '#lib/spaces/server/space-read.js';
+import { groupReader } from './group-reader';
+import type { GroupsRuntime } from '@atmo-dev/contrail-groups';
+import { GROUP_EVENT_COLLECTION } from '../ids';
 import {
-	isGroupsError,
-	isRefusal,
-	type GroupAt,
-	type SpaceReader,
-	type SpaceWriter
-} from '@atmo-dev/groups';
+	afterAccepted,
+	groupIndex,
+	ownDelegation,
+	readIndexedCalendar,
+	unchangedSince
+} from './projection';
+import * as TID from '@atcute/tid';
+import { type GroupAt } from '@atmo-dev/groups';
 import { createSpaceRepo, recordCid, type SpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
@@ -23,13 +28,13 @@ import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
 	answeredEventUri,
-	isKeptOut,
+	indexedEvent,
+	calendarPrivacy,
+	indexedAnswers,
+	type OwnAnswer,
 	isUngranted,
 	readCalendarPrivacy,
 	readMembersOnlyEvent,
-	readEventAnswers,
-	readListedEventAnswers,
-	readOwnAnswers,
 	readOwnAnswersAtTheirServer,
 	readWriters,
 	OWN_ANSWERS_LIMIT,
@@ -39,7 +44,7 @@ import {
 } from './calendar-read';
 import { resolveGroup } from './group';
 import { groups } from './groups';
-import { errorKind, isLinkBroken, XrpcError } from './xrpc';
+import { errorKind, isGroupsError, isRefusal, isLinkBroken, XrpcError } from './xrpc';
 
 const REFUSALS = {
 	'no-grant':
@@ -198,64 +203,15 @@ class NotThere extends Error {
 	}
 }
 
-/** Null when the member may not see it, or it is not there, alike: for a member's event, also
- *  when the calendar's authority does not list `author` as a writer there, before their repo is
- *  asked anything. The event is read from its author's repo in the calendar, and the other
- *  members' answers from the host's listing of it (or from each member's repo, without one), all
- *  with this member's own access. */
+/** The authorized calendar snapshot supplies both the event and its answers. */
 export async function readMembersOnlyEventPage(
 	caller: CallerSession,
 	group: GroupAt,
 	rkey: string,
 	author = group.did
 ): Promise<MembersOnlyEventPage | null> {
-	const reader = groups().person(caller).reader(group);
-	const space = calendarSpaceUri(group.did);
-	let writers: SpaceWriter[] | null;
-	try {
-		writers = await authorWriters(reader, group.did, space, author);
-	} catch (e) {
-		if (e instanceof NotThere) return null;
-		throw e;
-	}
-	const event = await readMembersOnlyEvent(reader, group.did, rkey, space, author);
-	if (!event) return null;
-	const [ownRead, privacy, answers] = await Promise.all([
-		// Their own, read once, for their RSVP and the roster alike: undefined when unread.
-		readOwnAnswers(reader, caller.did, space).then(
-			(found) => ({ answer: found.byEventUri.get(event.uri)?.[0] ?? null, cutOff: found.cutOff }),
-			(e) => {
-				if (!isKeptOut(e)) console.info(`[groups] an RSVP unread: ${errorKind(e)}`);
-				return undefined;
-			}
-		),
-		readCalendarPrivacy(reader, group.did, space),
-		// Everyone else's, from the host's listing of the calendar; where that is not to be had,
-		// from each writer's repo. Theirs is read above either way, so it shows before the host's
-		// index or the authority's list of writers has it, as just after their first answer. The
-		// list read for the author serves.
-		readListedEventAnswers(caller, group, space, { event: event.uri, except: caller.did }).then(
-			(listed) =>
-				listed ??
-				readEventAnswers(reader, group.did, space, {
-					event: event.uri,
-					except: caller.did,
-					...(writers ? { writers: Promise.resolve(writers) } : {})
-				})
-		)
-	]);
-	const own = ownRead?.answer;
-	if (own) answers.byMember.set(caller.did, own.status);
-	const named = await attendeesOf(answers.byMember, author === group.did ? null : author);
-	return {
-		event,
-		host: named.host,
-		viewerStatus: own?.status ?? null,
-		viewerKey: own?.key ?? null,
-		privacy,
-		attendees: named.attendees,
-		answersPartial: answers.partial || !ownRead || ownRead.cutOff
-	};
+	const index = groupIndex(group.origin);
+	return indexedPage(index, caller, group.did, rkey, author);
 }
 
 /** `cid` is the event's as the page showed it, so no one answers a version they never saw. `author`
@@ -282,7 +238,7 @@ export async function putMembersOnlyRsvp(
 	const space = calendarSpaceUri(groupDid);
 	// At a host this site does not ask: there is no event there for it to answer.
 	if (!group) throw new RsvpRefused('no-event');
-	const reader = groups().person(caller).reader(group);
+	const reader = groupReader(caller, group);
 	const unread = (e: unknown): never => {
 		if (e instanceof NotThere) throw new RsvpRefused('no-event');
 		if (isUngranted(e)) throw new RsvpRefused('no-grant');
@@ -355,10 +311,30 @@ export async function putMembersOnlyRsvp(
 			left++;
 		}
 	}
+	// Their writes are taken whether or not the index hears of them.
+	await afterAccepted('a members-only RSVP saved', () =>
+		groupIndex(group.origin).changed({
+			group: groupDid,
+			space,
+			repo: caller.did,
+			delegation: ownDelegation(caller)
+		})
+	);
 	if (left > 0) throw new RsvpRefused('not-cleaned');
 	return key;
 }
 
+async function afterWithdrawal(group: string, space: string, caller: CallerSession) {
+	const resolved = await resolveGroup(group);
+	const origin = resolved && groups().allowedOrigin(resolved.pds);
+	if (origin)
+		await groupIndex(origin).changed({
+			group,
+			space,
+			repo: caller.did,
+			delegation: ownDelegation(caller)
+		});
+}
 /** Takes back every record of theirs naming the event (by `author`, the group by default), under
  *  any key and from any app, even one this site would not count. Read from their own server, so it
  *  works after the host keeps them out or the calendar is gone. */
@@ -381,18 +357,77 @@ export async function deleteMembersOnlyRsvp(
 	let removed = 0;
 	const stopped = (refusal: RsvpRefused) =>
 		removed > 0 ? new RsvpRefused('partly-removed') : refusal;
-	for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
-		try {
-			const now = await standing(repo, space, eventUri, seen);
-			if (now === 'gone' || now === 'elsewhere') continue;
-			if (now === 'changed') throw stopped(new RsvpRefused('answer-changed'));
-			await repo.delete(space, RSVP_COLLECTION, seen.key);
-			removed++;
-		} catch (e) {
-			if (e instanceof RsvpRefused) throw e;
-			if (isGone(e)) continue;
-			console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
-			throw stopped(writeRefused(e));
+	try {
+		for (const seen of found.recordsByEventUri.get(eventUri) ?? []) {
+			try {
+				const now = await standing(repo, space, eventUri, seen);
+				if (now === 'gone' || now === 'elsewhere') continue;
+				if (now === 'changed') throw stopped(new RsvpRefused('answer-changed'));
+				await repo.delete(space, RSVP_COLLECTION, seen.key);
+				removed++;
+			} catch (e) {
+				if (e instanceof RsvpRefused) throw e;
+				if (isGone(e)) continue;
+				console.error(`[groups] a members-only RSVP not deleted: ${errorKind(e)}`);
+				throw stopped(writeRefused(e));
+			}
 		}
+	} finally {
+		if (removed)
+			await afterAccepted('a members-only RSVP withdrawn', () =>
+				afterWithdrawal(groupDid, space, caller)
+			);
 	}
+}
+
+/** Pages of the viewer's own answers, which the index reads 200 to a page: room for
+ *  `OWN_ANSWERS_LIMIT` and one more page, as the reads at their own server have. */
+const OWN_ANSWER_PAGES = Math.ceil(OWN_ANSWERS_LIMIT / 200) + 1;
+
+/** The event and every answer are read under the same access decision. Recheck
+ * that revision after profile lookups before returning anything to the page. */
+async function indexedPage(
+	index: GroupsRuntime,
+	caller: CallerSession,
+	group: string,
+	rkey: string,
+	author: string
+): Promise<MembersOnlyEventPage | null> {
+	const space = calendarSpaceUri(group);
+	const userDid = caller.did;
+	const snapshot = await readIndexedCalendar(index, caller, group, space, [
+		{
+			collection: GROUP_EVENT_COLLECTION,
+			did: author,
+			pages: 10,
+			more: (records) => !records.some((row) => row.rkey === rkey)
+		},
+		{ collection: RSVP_COLLECTION, pages: 10 },
+		// Their own answer is read on its own, since the list of everyone's may stop short of it
+		// on a busy calendar. The list cannot be narrowed to one event, only to one writer.
+		{ collection: RSVP_COLLECTION, did: userDid, pages: OWN_ANSWER_PAGES }
+	]);
+	if (!snapshot) return null;
+	const [events, answers, theirs] = snapshot.lists;
+	const record = events.records.find((row) => row.did === author && row.rkey === rkey);
+	if (!record && events.after) throw new Error('Group calendar exceeds the event read limit');
+	const event = record && indexedEvent(group, record);
+	if (!event) return null;
+	const latest =
+		indexedAnswers(space, answers.records, group).get(event.uri) ?? new Map<string, OwnAnswer>();
+	const own = indexedAnswers(space, theirs.records, group).get(event.uri)?.get(userDid);
+	const named = await attendeesOf(
+		new Map([...latest].map(([did, answer]) => [did, answer.status])),
+		author === group ? null : author
+	);
+	if (!(await unchangedSince(index, snapshot))) return null;
+
+	return {
+		event,
+		...named,
+		viewerStatus: own?.status ?? null,
+		viewerKey: own?.key ?? null,
+		privacy: calendarPrivacy(snapshot.view.target.published),
+		answersPartial: !!answers.after
+	};
 }

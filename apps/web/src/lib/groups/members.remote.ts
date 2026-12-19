@@ -1,6 +1,10 @@
-// A person's own membership: join, ask to join, cancel the request, leave. Each is
-// @atmo-dev/groups' `PersonClient`: it goes to the group's own host as the person, by service auth
+// A person's own membership: join, ask to join, cancel the request, leave. @atmo-dev/groups sends
+// each request to the group's own host as the person, by service auth
 // their PDS signs for that host's checked DID and the exact method. The host decides every act.
+import { afterAccepted, groupIndex } from './server/projection';
+import { guardLeave } from './server/leave-guard';
+import { calendarSpaceUri } from './calendar';
+import { isMember } from './server/group-reader';
 import { error } from '@sveltejs/kit';
 import { isGroupsError, isRefusal, type GroupAt, type RefusalReason } from '@atmo-dev/groups';
 import { command, getRequestEvent } from '$app/server';
@@ -75,10 +79,35 @@ async function personIn(groupDid: string): Promise<{ caller: CallerSession; grou
  *  know; a server that is no group host a 404 that says so; a failure of the
  *  person's own server or session a 502 that names it; any other failure a 502 that says nothing
  *  of what the host answered. */
-async function atGroupsHost<T>(act: string, run: () => Promise<T>): Promise<T> {
+async function atGroupsHost<T>(
+	act: string,
+	run: () => Promise<T>,
+	releaseLeave?: (end?: 'unconfirmed') => Promise<unknown>
+): Promise<T> {
 	try {
 		return await run();
 	} catch (e) {
+		if (releaseLeave) {
+			// A refusal, or failure before the person's server could authorize a
+			// request to the host, means the host did not accept the leave.
+			if (
+				isRefusal(e) ||
+				isGroupsError(e, 'not-a-group-host') ||
+				(isGroupsError(e) && e.source === 'own-server')
+			) {
+				await releaseLeave().catch(() => console.error('[groups] could not clear a refused leave'));
+			} else {
+				console.error(`[groups] leave unconfirmed: ${errorKind(e)}`);
+				// The guard stays. Marked as ended, a later leave the host takes clears it.
+				await releaseLeave('unconfirmed').catch(() =>
+					console.error('[groups] could not mark an unconfirmed leave')
+				);
+				error(
+					502,
+					'We could not confirm whether you left. Check your membership at the group host.'
+				);
+			}
+		}
 		const worded = wordedRefusal(e);
 		if (worded) error(...REFUSED[worded]);
 		if (isPermissionRefusal(e)) error(...REFUSED['no-permission']);
@@ -111,6 +140,7 @@ export const joinGroup = command(
 	}),
 	async ({ groupDid, message }) => {
 		const { caller, group } = await personIn(groupDid);
+		const index = groupIndex(group.origin);
 		const text = message?.trim();
 		const { status } = await atGroupsHost('join', () =>
 			groups()
@@ -118,7 +148,11 @@ export const joinGroup = command(
 				.requestJoin(group, { ...(text ? { message: text } : {}), confirm: false })
 		);
 		const outcome = status === 'admitted' ? ('joined' as const) : ('pending' as const);
-		if (outcome === 'joined') await confirmMembership(caller, group);
+		if (outcome === 'joined') {
+			// They are in, whether or not the index hears of it, and their confirmation is theirs to write.
+			await afterAccepted('a join accepted', () => index.changed({ group: groupDid }));
+			await confirmMembership(caller, group);
+		}
 		return { outcome };
 	}
 );
@@ -134,7 +168,7 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
 		client.cancelJoinRequest(group)
 	);
 	if (cancelled === 'not-waiting') {
-		const member = await client.isMember(group).catch((e) => {
+		const member = await isMember(caller, group).catch((e) => {
 			console.warn(`[groups] a membership unread after a cancel: ${errorKind(e)}`);
 			return null;
 		});
@@ -151,11 +185,36 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
  *  that could not be deleted confirms nothing without the membership, so the leave stands. */
 export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
-	const { confirmationDeleted } = await atGroupsHost('leave', () =>
-		groups().person(caller).leaveGroup(group)
+	const index = groupIndex(group.origin);
+	const release = await guardLeave(group.did, caller.did).catch(() => {
+		console.error('[groups] could not guard a leave');
+		error(503, 'Cannot leave the group right now. Try again shortly.');
+	});
+	const { confirmationDeleted } = await atGroupsHost(
+		'leave',
+		() => groups().person(caller).leaveGroup(group),
+		release
 	);
+	// Retry only the local revocation. Always tell the index the roster changed.
+	// If either fails, keep this person's reads blocked until the index is repaired.
+	const drop = () => index.removed({ group: group.did, userDid: caller.did });
+	const removed =
+		(await afterAccepted('a leave accepted', drop)) ||
+		(await afterAccepted('a leave accepted, on a second try', drop));
+	const changed = await afterAccepted('a leave accepted', () =>
+		index.changed({ group: group.did })
+	);
+	const cleared =
+		removed && changed && (await afterAccepted('a leave recorded', () => release('settled')));
+	// A leave can revoke the calendar's sync credential. The default change above
+	// covers only roster and metadata. Detect revocation before the next member's
+	// first visit, without asking the leaver or anyone else for a delegation.
+	if (cleared)
+		await afterAccepted('a calendar membership changed', () =>
+			index.changed({ group: group.did, space: calendarSpaceUri(group.did) })
+		);
 	if (!confirmationDeleted) console.warn('[groups] a confirmation stays after a leave');
-	return { ok: true };
+	return { ok: true, cleared };
 });
 
 const NOT_A_MEMBER = 'The group host does not count you a member of this group.';
@@ -165,9 +224,7 @@ const NOT_A_MEMBER = 'The group host does not count you a member of this group.'
  *  own repo. */
 export const confirmMember = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
-	const member = await atGroupsHost('confirm: membership', () =>
-		groups().person(caller).isMember(group)
-	);
+	const member = await atGroupsHost('confirm: membership', () => isMember(caller, group));
 	if (!member) error(409, NOT_A_MEMBER);
 	// Written through their own server, so a failure there is named as theirs, not the host's.
 	const written = await atGroupsHost('confirm', () => writeConfirmation(caller, group));

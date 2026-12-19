@@ -36,6 +36,13 @@ beforeEach(() => {
 });
 
 describe('the network for lookups a visitor can start', () => {
+	it('rejects a document for another DID before using its PDS or verification key', async () => {
+		mocks.resolveDid.mockResolvedValue({ id: 'did:plc:other' });
+		await expect(groups().identity.resolveDid('did:plc:writer')).rejects.toThrow(
+			'DID document belongs to another account'
+		);
+	});
+
 	beforeEach(() => {
 		mocks.networkFetch.mockImplementation(async () => new Response('ok'));
 	});

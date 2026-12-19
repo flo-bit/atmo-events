@@ -4,7 +4,28 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { buildWorker } from './build-worker.mjs';
+import { buildWorker, checkProjectionDatabases } from './build-worker.mjs';
+
+test('private projections may be absent or have their own D1 databases', () => {
+	const publicIndex = { binding: 'DB', database_id: 'public' };
+	const groups = { binding: 'GROUPS_DB', database_id: 'groups' };
+	const events = { binding: 'SPACES_DB', database_id: 'events' };
+	checkProjectionDatabases([publicIndex]);
+	checkProjectionDatabases([publicIndex, groups, events]);
+	assert.throws(
+		() => checkProjectionDatabases([publicIndex, { ...groups, database_id: 'public' }]),
+		/GROUPS_DB.*DB/
+	);
+	assert.throws(
+		() => checkProjectionDatabases([events, { ...groups, database_id: 'events' }]),
+		/SPACES_DB.*GROUPS_DB/
+	);
+	assert.throws(
+		() =>
+			checkProjectionDatabases([events, { binding: 'OAUTH_DB', preview_database_id: 'events' }]),
+		/SPACES_DB.*OAUTH_DB/
+	);
+});
 
 async function fixture(t, source) {
 	const directory = await mkdtemp(join(tmpdir(), 'atmo-worker-'));

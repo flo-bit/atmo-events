@@ -25,8 +25,11 @@ vi.mock('#lib/groups/server/enabled.js', async (importActual) => ({
 	...(await importActual<typeof import('#lib/groups/server/enabled.js')>()),
 	groupsEnabled: vi.fn(() => false)
 }));
-// A group's host and its members' servers, for the one test that reads them: the fake calendar
-// (#lib/groups/server/__fixtures__/group-calendar.ts), answering through `network.fetch`.
+const readSnapshot = vi.hoisted(() => vi.fn());
+vi.mock('#lib/groups/server/projection.js', async (actual) => ({
+	...(await actual<typeof import('#lib/groups/server/projection.js')>()),
+	groupIndex: () => ({ read: readSnapshot })
+}));
 const network = vi.hoisted(() => ({
 	fetch: (async () => new Response(null, { status: 599 })) as typeof fetch
 }));
@@ -350,10 +353,6 @@ describe('the members-only events of their groups in Your events', () => {
 	});
 });
 
-// The home page, its private events and a group's calendar read for real, against the fake group
-// host: only the clock and the requests are the test's. The clock moves only when the test moves it,
-// and each event read waits until the test lets it finish; the rest runs in real time, and the test
-// waits for it, in real time, before it moves the clock past what it is about.
 describe('a busy group calendar in Your events', () => {
 	const MEMBER = 'did:plc:member';
 	const BUSY = 40;
@@ -362,7 +361,7 @@ describe('a busy group calendar in Your events', () => {
 		vi.mocked(myPrivateEvents).mockReset();
 	});
 
-	it("shows the page within its wait, and starts no more of the group's reads once its share is spent", async () => {
+	it('shows the page without a slow snapshot and makes no per-event requests', async () => {
 		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 		vi.spyOn(console, 'info').mockImplementation(() => {});
 		const actual = await vi.importActual<typeof import('#lib/private-events/server/events.js')>(
@@ -387,19 +386,19 @@ describe('a busy group calendar in Your events', () => {
 				}
 			});
 		}
-		let inFlight = 0;
-		let most = 0;
-		let started = 0;
-		const held: (() => void)[] = [];
-		network.fetch = async (input, init) => {
-			if (decodeURIComponent(String(input)).match(/getRecord.*rkey=3lbusy/)) {
-				started++;
-				most = Math.max(most, ++inFlight);
-				await new Promise<void>((resolve) => held.push(resolve));
-				inFlight--;
-			}
-			return calendar.fetch(input, init);
-		};
+		const { projectedCalendar } =
+			await import('#lib/groups/server/__fixtures__/projected-calendar.js');
+		const index = projectedCalendar(calendar.state);
+		let finish!: () => void;
+		const held = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		readSnapshot.mockImplementation(async (request: Parameters<typeof index.read>[0]) => {
+			await held;
+			return index.read(request);
+		});
+		const send = vi.fn(calendar.fetch);
+		network.fetch = send;
 		// Their PDS lists the group's calendar among the calendar spaces they wrote in.
 		const pds = calendar.personHandle(MEMBER);
 		vi.mocked(callerSession).mockResolvedValue({
@@ -426,18 +425,25 @@ describe('a busy group calendar in Your events', () => {
 		} as never)) as unknown as LoadResult;
 		let shown: unknown;
 		void data.privateEvents?.then((found) => (shown = found));
-		// The group's first reads start, and hang.
-		await settle(() => held.length >= 4);
+		// Hold the combined events and answers read past the group budget.
+		await settle(() => readSnapshot.mock.calls.length === 1);
+		expect(readSnapshot).toHaveBeenCalledWith(
+			expect.objectContaining({ group: GROUP, userDid: MEMBER, lists: expect.any(Array) })
+		);
 		// The clock runs to just short of the page's 4 s wait: the group, not read in time, is left out
 		// alone, and the page shows. Their own private events are read meanwhile, in real time: had
 		// the clock passed the wait first, the page would rightly say some may be missing.
 		await vi.advanceTimersByTimeAsync(3999);
 		await settle(() => shown !== undefined);
 		expect(shown).toEqual({ events: [], incomplete: false });
-		// Its read, kept going past the wait, finishes what it started and starts nothing more.
-		held.splice(0).forEach((finish) => finish());
+		// A discarded snapshot releases nothing and needs no final access check.
+		finish();
 		await Promise.all(vi.mocked(waitUntil).mock.calls.map(([kept]) => kept));
-		expect(most).toBe(4);
-		expect(started).toBe(4);
+		expect(readSnapshot).toHaveBeenCalledTimes(1);
+		// Private events still probe the self record to classify a listed Space.
+		const reads = send.mock.calls
+			.map(([input]) => new URL(String(input)))
+			.filter((url) => url.pathname.endsWith('.getRecord'));
+		expect(reads.map((url) => url.searchParams.get('rkey'))).toEqual(['self']);
 	}, 30_000); // The work is real, and a busy machine can stretch it past the default 5 s.
 });

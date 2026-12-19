@@ -58,9 +58,7 @@ vi.mock('./groups', async (actual) => {
 		groups: () => ({
 			...real.groups(),
 			person: (caller: unknown) => ({
-				isMember: (group: unknown) => mocks.isMember(caller, group),
 				getGroups: (origin: string) => mocks.getGroups(caller, origin),
-				hasConfirmation: (group: unknown) => mocks.hasConfirmation(caller, group),
 				getJoinRequest: async (group: unknown) =>
 					(await mocks.requestWaiting(caller, group)) ? { member: caller } : null
 			})
@@ -716,6 +714,19 @@ describe.each([
 	['requireGroupWriter', requireGroupWriter],
 	['requireLinkedAbilities', requireLinkedAbilities]
 ])('%s', (_, requireLink) => {
+	it.each([
+		['not-a-host', 404],
+		['unknown', 503]
+	] as const)(
+		'refuses a matching OAuth audience when the host check returns %s',
+		async (check, status) => {
+			mocks.groupSession.mockResolvedValue(linkedSession());
+			mocks.groupHostCheck.mockResolvedValue(check);
+			await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject({ status });
+			expect(mocks.groupHostCheck).toHaveBeenCalledWith(resolved.pds);
+		}
+	);
+
 	it('is the same 404 without a linked session', async () => {
 		const notFound = { status: 404, body: { message: GROUP_NOT_FOUND } };
 		await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject(notFound);
@@ -904,6 +915,20 @@ describe('groupView for a person with their own group permissions', () => {
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({ requested: false });
 		expect(warned).toHaveBeenCalledOnce();
 	});
+
+	it.each([
+		[['admin', 'member'], true, true],
+		[['member'], true, false],
+		// A member whose record names no role is one still.
+		[[], true, false],
+		[false, false, false]
+	])(
+		'tells an admin from a member by the roles the host keeps: %j',
+		async (roles, member, admin) => {
+			mocks.isMember.mockResolvedValue(roles);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({ member, admin });
+		}
+	);
 
 	it('reads no confirmation for a member whose sign-in cannot write it', async () => {
 		mocks.isMember.mockResolvedValue(true);
@@ -1164,6 +1189,7 @@ describe('groupView for a person with their own group permissions', () => {
 			mocks.resolveGroup.mockResolvedValue({ ...resolved, pds });
 			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 				personal: null,
+				hostSite: null,
 				canAct: false,
 				askAccess: false
 			});
@@ -1177,3 +1203,13 @@ describe('groupView for a person with their own group permissions', () => {
 		}
 	);
 });
+
+vi.mock('./projection', () => ({
+	groupIndex: (origin: string) => origin,
+	indexedRoles: async (_: string, group: unknown, caller: unknown) => {
+		const answer = await mocks.isMember(caller, group);
+		return Array.isArray(answer) ? answer : answer ? ['member'] : null;
+	}
+}));
+
+vi.mock('./confirmation', () => ({ hasConfirmation: mocks.hasConfirmation }));
