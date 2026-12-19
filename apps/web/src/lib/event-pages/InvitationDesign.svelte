@@ -48,7 +48,8 @@
 		return did !== presetPublisher && pinned(item, did)?.did === presetPublisher;
 	}
 	let cursor = $state<string>();
-	let allowed = $state(false);
+	let allowed = $state<boolean>();
+	let requesting = $state(false);
 	let busy = $state('Loading templates…');
 	let message = $state('');
 	let failure = $state('');
@@ -64,7 +65,7 @@
 		preparing = false;
 		failure = '';
 	}
-	let picker: HTMLInputElement;
+	let picker = $state<HTMLInputElement>();
 	let preview = $state(false);
 	let previewRef = $state<PageRef>();
 	let consent = $state(false);
@@ -162,8 +163,20 @@
 			void host?.then((runtime) => runtime?.host.stopAll()).catch(() => {});
 		};
 	});
+	async function allowPublishing() {
+		if (allowed !== false || requesting || busy || preparing) return;
+		requesting = true;
+		failure = '';
+		try {
+			await requestPermissions(publishScopes, { returnTo: location.pathname });
+		} catch {
+			failure = 'Could not request permission.';
+		} finally {
+			requesting = false;
+		}
+	}
 	async function openFolder(read: () => Promise<Folder>) {
-		if (busy || preparing || folder) return;
+		if (!allowed || busy || preparing || folder) return;
 		busy = 'Reading folder…';
 		message = failure = '';
 		try {
@@ -319,20 +332,7 @@
 				personal details and private event information.
 			</p>
 			<div class="flex flex-wrap gap-2">
-				{#if allowed}
-					<Button disabled={!!busy || preparing} onclick={publish}>Publish template</Button>
-				{:else}
-					<p class="w-full text-sm">
-						After granting permission, choose the folder again. Nothing is published automatically.
-					</p>
-					<Button
-						disabled={!!busy || preparing}
-						onclick={() =>
-							requestPermissions(publishScopes, { returnTo: location.pathname }).catch(
-								() => (failure = 'Could not request permission.')
-							)}>Allow publishing</Button
-					>
-				{/if}
+				<Button disabled={!!busy || preparing} onclick={publish}>Publish template</Button>
 				<Button variant="ghost" disabled={!!busy} onclick={closeFolder}>Cancel</Button>
 			</div>
 		</div>
@@ -446,7 +446,7 @@
 				</div>
 			{/if}
 		{/snippet}
-		{#if !choices.length && !busy && !loadFailed && !cursor}
+		{#if allowed && !choices.length && !busy && !loadFailed && !cursor}
 			<p class="text-base-500 mb-3 text-sm">No templates yet.</p>
 		{/if}
 		{#if loadFailed}<p role="alert" class="text-sm">Could not load templates.</p>{/if}
@@ -454,33 +454,45 @@
 				>{loadFailed ? 'Retry' : 'Load more'}</Button
 			>{/if}
 		{@render selectionActions()}
-		<button
-			type="button"
-			disabled={!!busy || preparing}
-			class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
-			class:dragging
-			onclick={() => picker.click()}
-			ondragover={(e) => {
-				e.preventDefault();
-				dragging = true;
-			}}
-			ondragleave={() => (dragging = false)}
-			ondrop={(e) => {
-				e.preventDefault();
-				dragging = false;
-				const items = e.dataTransfer?.items;
-				const root = items?.length === 1 ? items[0].webkitGetAsEntry?.() : null;
-				void openFolder(() => droppedFolder(root));
-			}}
-		>
-			<Icon img={FolderOpen} size={24} />
-			<span
-				>Drop a folder or <span class="text-accent-700 dark:text-accent-300 font-medium"
-					>choose one</span
-				></span
+		{#if allowed}
+			<button
+				type="button"
+				disabled={!!busy || preparing}
+				class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
+				class:dragging
+				onclick={() => picker?.click()}
+				ondragover={(e) => {
+					e.preventDefault();
+					dragging = true;
+				}}
+				ondragleave={() => (dragging = false)}
+				ondrop={(e) => {
+					e.preventDefault();
+					dragging = false;
+					const items = e.dataTransfer?.items;
+					const root = items?.length === 1 ? items[0].webkitGetAsEntry?.() : null;
+					void openFolder(() => droppedFolder(root));
+				}}
 			>
-			<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
-		</button>
+				<Icon img={FolderOpen} size={24} />
+				<span
+					>Drop a folder or <span class="text-accent-700 dark:text-accent-300 font-medium"
+						>choose one</span
+					></span
+				>
+				<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
+			</button>
+		{:else if allowed === false}
+			<section class="border-base-200 dark:border-base-800 mt-6 space-y-3 rounded-xl border p-5">
+				<h2 class="text-xl font-semibold">We need more permissions to add a custom event page</h2>
+				<p class="text-base-600 dark:text-base-400 text-sm">
+					Allow atmo.rsvp to upload files and publish templates on your account.
+				</p>
+				<Button disabled={!!busy || preparing || requesting} onclick={allowPublishing}>
+					{requesting ? 'Requesting permission…' : 'Allow publishing'}
+				</Button>
+			</section>
+		{/if}
 		{#snippet selectionActions()}
 			{#if changed || showSelectedPreview || selected}
 				<div class="mt-4 space-y-3">
@@ -538,16 +550,19 @@
 			{/if}
 		{/snippet}
 	{/if}
-	<input
-		type="file"
-		hidden
-		webkitdirectory
-		multiple
-		bind:this={picker}
-		onchange={() => {
-			if (picker.files?.length) void openFolder(() => readFolder(picker.files!));
-		}}
-	/>
+	{#if allowed}
+		<input
+			type="file"
+			hidden
+			webkitdirectory
+			multiple
+			bind:this={picker}
+			onchange={() => {
+				const files = picker?.files;
+				if (files?.length) void openFolder(() => readFolder(files));
+			}}
+		/>
+	{/if}
 	{#if failure}<p class="mt-3 text-sm" role="alert">{failure}</p>{/if}
 	{#if busy || message}<p class="mt-3 text-sm" role="status">
 			{busy || message}

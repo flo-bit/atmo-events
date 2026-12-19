@@ -7,6 +7,7 @@ import InvitationDesign from './InvitationDesign.svelte';
 import '../../app.css';
 
 const mocks = vi.hoisted(() => ({
+	requestPermissions: vi.fn(),
 	ownPages: vi.fn(),
 	presetPages: vi.fn(),
 	uploadPage: vi.fn(),
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 	runtime: vi.fn(),
 	bridge: vi.fn()
 }));
+vi.mock('@svelte-atproto/oauth/client', () => ({ requestPermissions: mocks.requestPermissions }));
 vi.mock('./pages.remote', () => mocks);
 vi.mock('./creators', () => ({ creatorAllowed: (id: string) => id === did }));
 vi.mock('../contrail', () => ({ notifyContrailOfUpdate: mocks.notify }));
@@ -54,6 +56,30 @@ beforeEach(() => {
 		},
 		host: { stopAll: vi.fn() }
 	});
+});
+
+it('gates only folder uploads and requests publishing access before file selection', async () => {
+	const pending = Promise.withResolvers<{ choices: unknown[]; allowed: boolean }>();
+	mocks.ownPages.mockReturnValue(pending.promise);
+	await render(InvitationDesign, data);
+	const grant = button('Allow publishing');
+	expect(grant.query()).toBeNull();
+	expect(document.querySelector('input[webkitdirectory]')).toBeNull();
+	pending.resolve({ choices: [{ name: 'Orchard', ...pin }], allowed: false });
+	await expect.element(grant).toBeVisible();
+	await expect.element(button('Orchard')).toBeEnabled();
+	expect(page.getByText('Drop a folder', { exact: false }).query()).toBeNull();
+	expect(document.querySelector('input[webkitdirectory]')).toBeNull();
+	expect(mocks.requestPermissions).not.toHaveBeenCalled();
+	mocks.requestPermissions.mockRejectedValueOnce(new Error());
+	await grant.click();
+	expect(mocks.requestPermissions).toHaveBeenCalledWith(
+		['repo:ing.dasl.masl?action=create', 'blob:application/octet-stream'],
+		{ returnTo: location.pathname }
+	);
+	await expect.element(page.getByText('Could not request permission.')).toBeVisible();
+	await expect.element(grant).toBeEnabled();
+	expect(mocks.uploadPage).not.toHaveBeenCalled();
 });
 
 it('previews only after consent with real private details, then saves and removes explicitly', async () => {
