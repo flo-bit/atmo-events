@@ -368,6 +368,36 @@ async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicR
 	return within(reading, PUBLIC_READ_LIMIT_MS, () => 'no-answer' as const);
 }
 
+/** Groups the index was asked for and still lacked, by when, so a page nobody can find a
+ *  declaration for (a concealed group, an account that is none) is not asked for on every view:
+ *  each ask costs a DID lookup, a read of the record and several queries. Kept per isolate, so
+ *  nothing is written; one that restarts or another that serves the next view asks again. */
+const missedDeclarations = new Map<string, number>();
+export const MISSED_DECLARATION_MS = 10 * 60 * 1000;
+export const MISSED_DECLARATIONS_MAX = 500;
+
+function recentlyMissed(did: string): boolean {
+	const at = missedDeclarations.get(did);
+	if (at === undefined) return false;
+	if (Date.now() - at < MISSED_DECLARATION_MS) return true;
+	missedDeclarations.delete(did);
+	return false;
+}
+
+function noteMissed(did: string): void {
+	// Re-adding puts it last, so the first key is always the oldest.
+	missedDeclarations.delete(did);
+	missedDeclarations.set(did, Date.now());
+	while (missedDeclarations.size > MISSED_DECLARATIONS_MAX) {
+		missedDeclarations.delete(missedDeclarations.keys().next().value as string);
+	}
+}
+
+/** For tests: forget every miss. */
+export function forgetMissedDeclarations(): void {
+	missedDeclarations.clear();
+}
+
 /** `person` is the caller's own session, for the page that reads the group as they may see it. */
 export async function groupView(
 	actor: string,
@@ -452,9 +482,11 @@ export async function groupView(
 			// reaches it, so a group at a host this site asks, and not found, is asked for once. A
 			// group whose host deleted its declaration (it is concealed) has none to find, and
 			// stays not found.
-			if (!declared && hostOrigin !== null) {
+			if (!declared && hostOrigin !== null && !recentlyMissed(group.did)) {
 				await notifyIndex(declarationUri(group.did));
 				declared = await isDeclared(group.did);
+				if (declared) missedDeclarations.delete(group.did);
+				else noteMissed(group.did);
 			}
 		} catch (e) {
 			console.error(`[groups] the declaration could not be read: ${errorKind(e)}`);

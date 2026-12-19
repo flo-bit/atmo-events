@@ -71,10 +71,13 @@ vi.mock('./groups', async (actual) => {
 import {
 	GROUP_NOT_FOUND,
 	GROUP_UNCHECKED,
+	forgetMissedDeclarations,
 	groupHome,
 	groupHostSite,
 	groupView,
 	LINKED_READ_LIMIT_MS,
+	MISSED_DECLARATION_MS,
+	MISSED_DECLARATIONS_MAX,
 	PUBLIC_READ_LIMIT_MS,
 	requireGroupWriter,
 	requireLinkedAbilities,
@@ -134,6 +137,7 @@ const linkedSession = (scope = ADMIN_SCOPE, aud = 'https://host.example') => ({
 const resolved = { did: GROUP, handle: 'knit.example', pds: 'https://host.example' };
 const meta = { profile: { name: 'Knitters', description: 'Yarn' }, public: true };
 beforeEach(() => {
+	forgetMissedDeclarations();
 	vi.resetAllMocks();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
@@ -343,9 +347,57 @@ describe('groupView for a group the index may not hold yet', () => {
 				body: { message: GROUP_NOT_FOUND }
 			});
 		}
-		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		// The second view, by anyone, does not ask again.
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
 		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
 		expect(mocks.readCachedProfiles).not.toHaveBeenCalled();
+	});
+
+	it('asks again for a group still not found only after ten minutes, and not for each view', async () => {
+		vi.useFakeTimers();
+		try {
+			mocks.isDeclared.mockResolvedValue(false);
+			for (let view = 0; view < 3; view++) {
+				await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			}
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+			expect(mocks.isDeclared).toHaveBeenCalledTimes(4);
+
+			vi.advanceTimersByTime(MISSED_DECLARATION_MS - 1);
+			await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(1);
+			await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('remembers a miss for another group separately, and keeps at most a bounded number', async () => {
+		mocks.isDeclared.mockResolvedValue(false);
+		const other = 'did:plc:otherotherotherother';
+		mocks.resolveGroup.mockImplementation(async (actor: string) => ({
+			...resolved,
+			did: actor === other ? other : GROUP
+		}));
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		await expect(groupView(other, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		await expect(groupView(other, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+
+		// Past the bound the oldest is forgotten first.
+		for (let n = 0; n < MISSED_DECLARATIONS_MAX; n++) {
+			const did = `did:plc:fill${n}`;
+			mocks.resolveGroup.mockResolvedValue({ ...resolved, did });
+			await expect(groupView(did, null)).rejects.toMatchObject({ status: 404 });
+		}
+		mocks.notifyIndex.mockClear();
+		mocks.resolveGroup.mockResolvedValue(resolved);
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
 	});
 
 	it('does not ask for a group at a host this site does not ask', async () => {
