@@ -13,6 +13,7 @@ import { checkCover, picture, visuals } from './cover-fixture.mjs';
 import { designPreviewFixture } from './design-preview-fixture.mjs';
 
 const covers = process.env.TEST_COVER === '1';
+const fullGallery = process.env.TEST_GALLERY === '1';
 const folderPreview = process.env.TEST_FOLDER_PREVIEW;
 if (folderPreview) assert.match(folderPreview, /^[a-z0-9-]+$/);
 const renderer = process.env.TEST_LINK_PREVIEW;
@@ -64,9 +65,14 @@ try {
 		'/src/lib/event-pages/publish.server.ts'
 	);
 	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
-	const gallery = folderPreview ? [] : ['orchard', renderer || 'phase', 'wish', 'cipher'];
+	const gallery = folderPreview
+		? []
+		: fullGallery
+			? ['bloom', 'liquid', 'postcard', 'signal', 'confetti', 'magazine', 'lucid', 'trace']
+			: ['orchard', renderer || 'phase', 'wish', 'cipher'];
+	const presetCount = fullGallery ? gallery.length : 2;
 	for (const key of gallery) {
-		const author = ['orchard', renderer || 'phase'].includes(key) ? publisher : host;
+		const author = choices.length < presetCount ? publisher : host;
 		const path = resolve(dist, key);
 		const files = await Promise.all(
 			(await readdir(path)).map(
@@ -131,8 +137,8 @@ try {
 				load(id) {
 					if (id === '\0services')
 						return `import {stringify_command_arg} from '/node_modules/@sveltejs/kit/src/runtime/shared.js';
-							export const presetPages=async()=>${JSON.stringify(choices.slice(0, 2))};
-							export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});
+							export const presetPages=async()=>${JSON.stringify(choices.slice(0, presetCount))};
+							export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(presetCount))},allowed:true});
 							export const saveDesign=async input=>window.saveFixture(await stringify_command_arg(input));
 							export const notifyContrailOfUpdate=()=>{};
 							export const uploadPage=()=>{window.unexpectedPublish=true;throw Error('Unexpected publish')};
@@ -385,7 +391,9 @@ try {
 			await page.close();
 			continue;
 		}
-		await page.getByRole('button', { name: 'Orchard' }).click();
+		const started = Date.now();
+		await page.getByRole('button', { name: choices[0].name, exact: true }).click();
+		assert.equal(await page.locator('.template img').count(), privateEvent ? gallery.length : 0);
 		if (privateEvent) {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();
 			await page.getByText('This atmo.rsvp preset can send', { exact: false }).waitFor();
@@ -393,7 +401,7 @@ try {
 			assert.equal(transfers, 0);
 			await page.getByRole('button', { name: 'Preview with private details' }).click();
 		}
-		const target = privateEvent ? 1 : 4;
+		const target = privateEvent ? 1 : gallery.length;
 		const deadline = Date.now() + 30000;
 		let rendered = [];
 		while (Date.now() < deadline) {
@@ -412,6 +420,7 @@ try {
 			if (rendered.length >= target) break;
 			await page.waitForTimeout(100);
 		}
+		console.log(`Event visible in ${rendered.length} frames after ${Date.now() - started} ms`);
 		await page.waitForTimeout(450);
 		console.log(
 			'Preview viewports:',
@@ -427,7 +436,21 @@ try {
 			[390, 844]
 		]) {
 			await page.setViewportSize({ width, height });
+			if (!privateEvent) {
+				await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+				await page.waitForTimeout(200);
+				await page.evaluate(() => window.scrollTo(0, 0));
+			}
 			await page.waitForTimeout(300);
+			if (!privateEvent) {
+				const cards = await page.locator('.small.ready .screen').evaluateAll((screens) =>
+					screens.map((screen) => {
+						const { width, height } = screen.getBoundingClientRect();
+						return Math.abs(width - height * 2) < 1 && getComputedStyle(screen).opacity === '1';
+					})
+				);
+				assert.deepEqual(cards, Array(target).fill(true));
+			}
 			if (proof) await page.screenshot({ path: resolve(proof, `${label}-${width}.png`) });
 		}
 		assert.equal(
@@ -461,6 +484,15 @@ try {
 		assert.equal(store?.writes.length ?? 0, 0);
 		console.log(`${label}: ${target} pinned live previews, no writes`);
 		const button = (name) => page.getByRole('button', { name, exact: true });
+		if (fullGallery && !privateEvent) {
+			await button('Preview').click();
+			await page.locator('.stage.ready:not(.small) iframe').waitFor();
+			assert.equal(await page.locator('.stage iframe').count(), 9);
+			await button('Close preview').click();
+			await page.locator('.stage:not(.small) iframe').waitFor({ state: 'detached' });
+			assert(rendered.every((frame) => !frame.isDetached()));
+			assert.deepEqual(errors, []);
+		}
 		if (privateEvent) {
 			assert.equal(await button('Generate').count(), 0);
 			assert.equal(await button('Upload image').count(), 0);

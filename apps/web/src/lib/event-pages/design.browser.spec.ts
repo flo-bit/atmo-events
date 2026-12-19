@@ -189,6 +189,102 @@ const publicData = {
 		value: { ...data.details.value, name: 'Public dinner' }
 	}
 };
+const official = Array.from({ length: 8 }, (_, i) => ({
+	name: `Preset ${i}`,
+	uri: `at://did:plc:b63bmauox6z5rbibwrhxrdnw/ing.dasl.masl/demo${i}`,
+	cid: pin.cid,
+	artwork: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"/>'
+}));
+
+it('reserves the gallery when own pages arrive first and limits simultaneous startup', async () => {
+	const presets = Promise.withResolvers<typeof official>();
+	mocks.presetPages.mockReturnValue(presets.promise);
+	const mounts: { onready: () => void }[] = [];
+	mocks.runtime.mockResolvedValue({
+		readySignal: true,
+		Player: (_: unknown, props: (typeof mounts)[number]) => {
+			mounts.push(props);
+		},
+		host: { stopAll: vi.fn() }
+	});
+	await render(InvitationDesign, publicData);
+	await expect.element(button('Orchard')).toBeInTheDocument();
+	const position = () => button('Orchard').element().getBoundingClientRect().top + scrollY;
+	const before = position();
+	presets.resolve(official);
+	await expect.element(button('Preset 0')).toBeInTheDocument();
+	expect(position()).toBe(before);
+	button('Preset 0').element().scrollIntoView();
+	await expect.poll(() => mounts.length).toBe(3);
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	expect(mounts).toHaveLength(3);
+	mounts[0].onready();
+	await expect.poll(() => mounts.length).toBe(4);
+});
+
+it('keeps public cards inert until ready and retries in place without sample art', async () => {
+	const own = Promise.withResolvers<{ choices: unknown[]; allowed: boolean }>();
+	mocks.ownPages.mockReturnValue(own.promise);
+	mocks.presetPages.mockResolvedValue(official.slice(0, 1));
+	const mounts: { onready: () => void; onerror: () => void; atproto: unknown }[] = [];
+	mocks.runtime.mockResolvedValue({
+		readySignal: true,
+		Player: (_: unknown, props: (typeof mounts)[number]) => {
+			mounts.push(props);
+		},
+		host: { stopAll: vi.fn() }
+	});
+	await render(InvitationDesign, publicData);
+	await expect.poll(() => mounts.length).toBe(1);
+	const card = button('Preset 0');
+	await expect.element(card).toBeEnabled();
+	const height = card.element().getBoundingClientRect().height;
+	expect(card.element().querySelector('img')).toBeNull();
+	expect(document.querySelector('.small.ready')).toBeNull();
+	expect(mounts[0].atproto).toEqual({
+		network: 'standard',
+		access: 'context',
+		params: { record: publicData.details.uri, value: publicData.details.value, cid: 'old' }
+	});
+	own.resolve({ choices: [], allowed: true });
+	mounts[0].onerror();
+	await page.getByText('Preview unavailable. Retry').click();
+	await expect.poll(() => mounts.length).toBe(2);
+	mounts[0].onready();
+	expect(document.querySelector('.small.ready')).toBeNull();
+	mounts[1].onready();
+	await expect.poll(() => document.querySelectorAll('.small.ready').length).toBe(1);
+	expect(card.element().getBoundingClientRect().height).toBe(height);
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+});
+
+it('requires separate consent for private preset artwork even after another preview', async () => {
+	mocks.ownPages.mockResolvedValue({ choices: [], allowed: true });
+	mocks.presetPages.mockResolvedValue(official.slice(0, 2));
+	mocks.runtime.mockResolvedValue({
+		trustedPublisher: true,
+		Player: (_: unknown, props: { atproto: unknown }) => {
+			mocks.bridge(props.atproto);
+		},
+		host: { stopAll: vi.fn() }
+	});
+	await render(InvitationDesign, data);
+	await button('Preset 0').click();
+	expect(document.querySelectorAll('.template img')).toHaveLength(2);
+	await button('Preview').click();
+	expect(mocks.runtime).not.toHaveBeenCalled();
+	await button('Preview with private details').click();
+	await expect.poll(() => mocks.bridge).toHaveBeenCalledTimes(1);
+	expect(mocks.bridge.mock.calls[0][0].trustedTilePublisher).toBe(
+		'did:plc:b63bmauox6z5rbibwrhxrdnw'
+	);
+	await button('Close preview').click();
+	await button('Preset 1').click();
+	await button('Preview').click();
+	await expect.element(button('Preview with private details')).toBeVisible();
+	expect(mocks.bridge).toHaveBeenCalledTimes(1);
+});
+
 function folderRuntime() {
 	const mount = vi.fn().mockResolvedValue(vi.fn());
 	mocks.runtime.mockResolvedValue({
@@ -442,6 +538,34 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 	await button('Save preview').click();
 	expect(mocks.saveDesign.mock.calls[0][0].linkPreview).toEqual({ mode: 'default' });
+});
+
+it('ignores a queued player stop after its render request has resolved', async () => {
+	mocks.runtime.mockResolvedValue({
+		dataRequest: true,
+		Player: (
+			_: unknown,
+			props: {
+				dataRequest?: { payload: { requestId: string }; onPayload: (reply: unknown) => void };
+				onstop: () => void;
+			}
+		) => {
+			if (!props.dataRequest) return;
+			const request = props.dataRequest;
+			const stop = props.onstop;
+			queueMicrotask(() => {
+				stop();
+				request.onPayload({ type: 'preview-error', requestId: request.payload.requestId });
+			});
+		},
+		host: { stopAll: vi.fn() }
+	});
+	await render(InvitationDesign, { ...publicData, pin });
+	await button('Generate').click();
+	await expect
+		.element(page.getByText('This template could not generate', { exact: false }))
+		.toBeVisible();
+	await expect.element(button('Generate')).toBeEnabled();
 });
 
 it('reports an unusable generated image separately from a refusal', async () => {
