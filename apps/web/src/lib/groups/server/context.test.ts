@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	readGroupMeta: vi.fn(),
 	repoHasDeclaration: vi.fn(),
 	syncDeclarationIndex: vi.fn(),
+	notifyIndex: vi.fn(),
 	readCachedProfiles: vi.fn(),
 	storeCachedProfile: vi.fn(),
 	readPublicMeta: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('./group', async (actual) => ({
 	readLinkedMeta: mocks.readGroupMeta,
 	repoHasDeclaration: mocks.repoHasDeclaration,
 	syncDeclarationIndex: mocks.syncDeclarationIndex,
+	notifyIndex: mocks.notifyIndex,
 	readCachedProfiles: mocks.readCachedProfiles,
 	storeCachedProfile: mocks.storeCachedProfile,
 	readPublicMeta: mocks.readPublicMeta
@@ -313,6 +315,50 @@ describe('groupView for a visitor, reading a declared group as anyone', () => {
 
 		mocks.isDeclared.mockResolvedValue(true);
 		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
+	});
+});
+
+describe('groupView for a group the index may not hold yet', () => {
+	const DECLARATION_URI = `at://${GROUP}/org.atgrp.declaration/self`;
+
+	it('asks the index for the declaration once, and shows the group it then holds', async () => {
+		mocks.isDeclared.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
+		expect(mocks.notifyIndex).toHaveBeenCalledExactlyOnceWith(DECLARATION_URI);
+		expect(mocks.isDeclared).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not ask for a group the index already holds', async () => {
+		mocks.isDeclared.mockResolvedValue(true);
+		await groupView(GROUP, null);
+		expect(mocks.notifyIndex).not.toHaveBeenCalled();
+	});
+
+	it('is still not found for a concealed group, which has no declaration to find', async () => {
+		mocks.isDeclared.mockResolvedValue(false);
+		for (const caller of [null, ALICE]) {
+			await expect(groupView(GROUP, caller)).rejects.toMatchObject({
+				status: 404,
+				body: { message: GROUP_NOT_FOUND }
+			});
+		}
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
+		expect(mocks.readCachedProfiles).not.toHaveBeenCalled();
+	});
+
+	it('does not ask for a group at a host this site does not ask', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://host.example' });
+		mocks.isDeclared.mockResolvedValue(false);
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).not.toHaveBeenCalled();
+	});
+
+	it('answers 503 when the index cannot say after it was asked', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.isDeclared.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('index down'));
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 503 });
 	});
 });
 

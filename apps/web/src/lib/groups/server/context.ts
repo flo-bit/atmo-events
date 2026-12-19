@@ -24,6 +24,7 @@ import {
 	isDeclared,
 	linkHost,
 	linkStillAtHost,
+	notifyIndex,
 	readCachedProfiles,
 	readLinkedMeta,
 	readPublicMeta,
@@ -38,7 +39,7 @@ import {
 	type ResolvedGroup
 } from './group';
 import { PROFILE_FRESH_MS } from './declared';
-import { groupPicturePath } from '../ids';
+import { declarationUri, groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
 import { ACTOR_GROUPS_MAX, groups } from './groups';
 import { groupHostCheck } from './host-api';
@@ -447,6 +448,14 @@ export async function groupView(
 		let declared: boolean;
 		try {
 			declared = await isDeclared(group.did);
+			// A group made before groups were on is not in the index until the scheduled catch-up
+			// reaches it, so a group at a host this site asks, and not found, is asked for once. A
+			// group whose host deleted its declaration (it is concealed) has none to find, and
+			// stays not found.
+			if (!declared && hostOrigin !== null) {
+				await notifyIndex(declarationUri(group.did));
+				declared = await isDeclared(group.did);
+			}
 		} catch (e) {
 			console.error(`[groups] the declaration could not be read: ${errorKind(e)}`);
 			error(503, 'Groups are unavailable right now');
