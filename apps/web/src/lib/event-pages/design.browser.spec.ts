@@ -399,6 +399,9 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	} finally {
 		timeouts.mockRestore();
 	}
+	await expect
+		.element(page.getByText('The preview took too long.', { exact: false }))
+		.toBeVisible();
 	await expect.element(button('Generate')).toBeEnabled();
 	await button('Generate').click();
 	await expect.poll(() => requests.length).toBe(2);
@@ -415,11 +418,27 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	expect(mocks.saveDesign.mock.calls[0][0].linkPreview).toEqual({ mode: 'default' });
 });
 
+it('reports an unusable generated image separately from a refusal', async () => {
+	const requests = fakePlayer();
+	await render(InvitationDesign, { ...publicData, pin });
+	await button('Generate').click();
+	await expect.poll(() => requests.length).toBe(1);
+	requests[0].onPayload({
+		type: 'preview-image',
+		requestId: requests[0].payload.requestId,
+		image: await png(1199)
+	});
+	await expect
+		.element(page.getByText('This template returned an unusable image.', { exact: false }))
+		.toBeVisible();
+	expect(preview.query()).toBeNull();
+});
+
 it('allows a center-cropped upload without player support and keeps the draft on save failure', async () => {
 	await render(InvitationDesign, { ...publicData, pin });
 	await button('Generate').click();
 	await expect
-		.element(page.getByText('This template could not generate', { exact: false }))
+		.element(page.getByText('The preview stopped before it finished.', { exact: false }))
 		.toBeVisible();
 	const canvas = new OffscreenCanvas(100, 100);
 	const ctx = canvas.getContext('2d')!;

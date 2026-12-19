@@ -60,15 +60,25 @@
 	});
 	onDestroy(() => session?.abort());
 
+	// Distinct, fixed messages show which stage failed without exposing template output.
+	const failures = {
+		upload: 'Choose a smaller JPEG or PNG up to 10 MB.',
+		refused: 'This template could not generate a preview. Upload an image or use the default.',
+		invalid: 'This template returned an unusable image. Upload an image or use the default.',
+		stopped:
+			'The preview stopped before it finished. Try again, upload an image or use the default.',
+		timeout: 'The preview took too long. Try again, upload an image or use the default.'
+	};
+
 	function begin(file?: File) {
 		if (disabled || working) return;
 		failure = '';
 		working = file ? 'Preparing image…' : 'Generating preview…';
 		onpending(true);
 		const owner = (session = new AbortController());
-		const timeout = setTimeout(() => finish(), 15000);
+		const timeout = setTimeout(() => finish(undefined, 'timeout'), 15000);
 		owner.signal.onabort = () => clearTimeout(timeout);
-		function finish(image?: Blob) {
+		function finish(image?: Blob, reason: keyof typeof failures = file ? 'upload' : 'stopped') {
 			if (owner.signal.aborted) return;
 			owner.abort();
 			request = undefined;
@@ -79,15 +89,13 @@
 				return;
 			}
 			onpending(false);
-			failure = file
-				? 'Choose a smaller JPEG or PNG up to 10 MB.'
-				: 'This template could not generate a preview. Upload an image or use the default.';
+			failure = failures[reason];
 		}
 		if (file) {
 			void uploadImage(file).then(finish, () => finish());
 			return;
 		}
-		if (!crypto.randomUUID) return finish();
+		if (!crypto.randomUUID) return finish(undefined, 'stopped');
 		const requestId = crypto.randomUUID();
 		request = {
 			payload: { type: 'render-preview', requestId, width, height },
@@ -104,8 +112,11 @@
 				)
 					return;
 				request = undefined;
-				if (reply.type === 'preview-error') return finish();
-				void generatedImage(reply, requestId).then(finish, () => finish());
+				if (reply.type === 'preview-error') return finish(undefined, 'refused');
+				void generatedImage(reply, requestId).then(
+					(image) => finish(image),
+					() => finish(undefined, 'invalid')
+				);
 			}
 		};
 	}

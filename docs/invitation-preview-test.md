@@ -24,6 +24,8 @@ To test an unpublished folder, use a Kit build with `mountTilePreview` and a tem
 TEST_FOLDER_PREVIEW=trace TEST_COVER=1 node scripts/test-design.mjs /path/to/runtime /path/to/invitations/dist /path/to/screenshots
 ```
 
+`TEST_COVER` uses a 1 × 1 PNG. Add `TEST_COVER_FILE=/absolute/path/cover.jpg` (JPEG, PNG or WebP) to use a realistic synthetic cover instead.
+
 This mode starts with an empty gallery. It checks a cross-origin memory mount, the exact event presentation and cover, public-only 1200 × 630 generation, private consent, cancellation and no publication. Use `TEST_FOLDER_PREVIEW=bloom` without `TEST_COVER` for older designs. With the registry Kit, add `TEST_STATIC_PREVIEW=1` to verify the inert screenshot fallback instead. The component suite separately checks static fallback and the reviewed draft through a simulated publish, retry and explicit save.
 
 The last argument is optional. The script starts temporary loopback servers with pinned TLS, runs Chromium with synthetic host and publisher records, then disposes them. It mounts `InvitationDesign` and the real player, checks ordinary public and private previews receive no render request, generates twice with distinct IDs, saves the displayed PNG, reloads the stored preview, replaces it with a cropped JPEG and resets it. Screenshots are evidence only, not inputs to previews.
