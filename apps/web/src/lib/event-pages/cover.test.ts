@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EVENT_COLLECTION, eventUri, singleEvent } from '../private-events/ids';
+import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-events/ids';
 import {
 	currentCover,
 	eventCover,
@@ -94,7 +94,7 @@ describe('generated default cover', () => {
 			did: host,
 			key,
 			event: privateEvent,
-			space: 'ats://space',
+			space: eventSpace(singleEvent(host, key)),
 			value: presentationText({ ...value, media: [generated] }),
 			selection: page
 		};
@@ -106,6 +106,7 @@ describe('generated default cover', () => {
 				vi.fn(),
 				viewer ? undefined : 'a'.repeat(22)
 			);
+			expect(policy.params).toMatchObject({ value: { name: 'Dinner' } });
 			expect(JSON.stringify(policy)).not.toContain(cid);
 			expect(JSON.stringify(policy)).not.toContain('atmoGenerated');
 			expect(policy).not.toHaveProperty('blob');
