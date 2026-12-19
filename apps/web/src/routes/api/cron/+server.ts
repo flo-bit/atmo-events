@@ -1,4 +1,5 @@
 import { env, waitUntil } from 'cloudflare:workers';
+import { getServingSourcePosition } from '@atmo-dev/contrail';
 import { ensureInit } from '#lib/contrail/index.js';
 import { BOT_WAIT_MS } from '#lib/bot/config.js';
 import { processBotMentions } from '#lib/bot/process-mentions.js';
@@ -24,90 +25,76 @@ import type { RequestHandler } from './$types';
  */
 const INGEST_MAX_CANDIDATES = 2000;
 
+type Timing = { startMs: number; elapsedMs: number; status: 'ok' | 'failed' };
+
 export const POST: RequestHandler = async ({ request }) => {
 	if (!env.CRON_SECRET || request.headers.get('X-Cron-Secret') !== env.CRON_SECRET) {
 		return new Response('Unauthorized', { status: 401 });
 	}
 	const db = env.DB;
-	// The other jobs can outlast the minute this tick belongs to.
-	const startedAt = new Date();
-	// The bot goes to servers other people chose, so the jobs after it wait for it only so long.
-	// Past that it is left to finish beside them, kept alive until it does: a mention under way is
-	// never cut off.
-	const bot = processBotMentions(env, db).catch((error) => {
-		console.error('[bot] processBotMentions failed:', error);
-	});
+	const startedAtMs = Date.now();
+	const phases: Record<string, Timing> = {};
+	// One small summary per tick. Time the actual awaited work, not the configured budget.
+	// A phase returning normally includes no-ops (e.g. another worker holds its lease).
+	async function run<T>(phase: string, work: () => Promise<T>): Promise<T | undefined> {
+		const start = Date.now();
+		let status: Timing['status'] = 'ok';
+		try {
+			return await work();
+		} catch (error) {
+			status = 'failed';
+			// Provider errors can contain identifiers and payloads. Keep only a fixed category.
+			const failure =
+				error instanceof Error && /D1 DB is overloaded/i.test(error.message)
+					? 'd1-overload'
+					: 'other';
+			console.error({ message: 'cron.failed', startedAtMs, phase, failure });
+		} finally {
+			phases[phase] = { startMs: start - startedAtMs, elapsedMs: Date.now() - start, status };
+		}
+	}
+
+	// Never cut off a mention under way. Report its actual finish separately if we stop waiting.
+	const bot = run('bot', () => processBotMentions(env, db));
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const late = new Promise<'late'>((resolve) => {
 		timer = setTimeout(() => resolve('late'), BOT_WAIT_MS);
 	});
-	if ((await Promise.race([bot, late])) === 'late') {
-		console.warn('[cron] the bot is taking long; going on without waiting for it');
-		waitUntil(bot);
-	}
+	const botDeferred = (await Promise.race([bot, late])) === 'late';
 	clearTimeout(timer);
-
-	let contrail: Awaited<ReturnType<typeof ensureInit>> | undefined;
-	try {
-		contrail = await ensureInit(db);
-		// Contrail bounds retained records, identity updates, bytes and drain time,
-		// and commits projection/checkpoints transactionally. No uncancelled race.
-		await contrail.ingest({ maxDrainMs: 20_000, maxCandidates: INGEST_MAX_CANDIDATES }, db);
-	} catch (error) {
-		console.error('[cron] ingest cycle failed:', error);
+	if (botDeferred) {
+		waitUntil(
+			bot.then(() => console.info({ message: 'cron.bot-finished', startedAtMs, ...phases.bot }))
+		);
 	}
+
+	const contrail = await run('init', () => ensureInit(db));
+	let checkpointWriteAgeMs: number | null = null;
 	if (contrail) {
-		// After contrail made its tables; a no-op once the indexes exist.
-		try {
-			await ensureEventIndexes(db);
-		} catch (error) {
-			console.error('[cron] ensureEventIndexes failed:', error);
-		}
-		try {
-			await contrail.retryBackfill({ maxAccounts: 5 }, db);
-		} catch (error) {
-			console.error('[cron] backfill retries failed:', error);
-		}
-		if (groupsEnabled()) {
-			// Each group's next event, for the groups list to read instead of finding it on every
-			// view.
-			try {
-				await storeNextEvents(db, new Date().toISOString());
-			} catch (error) {
-				console.error("[cron] the groups' next events were not stored:", error);
-			}
-		}
+		// Contrail bounds the drain and commits projection/checkpoints transactionally. No uncancelled race.
+		await run('ingest', () =>
+			contrail.ingest({ maxDrainMs: 20_000, maxCandidates: INGEST_MAX_CANDIDATES }, db)
+		);
+		// A sequence cursor isn't a timestamp. Measure the age of the persisted write, not source lag.
+		const position = await run('checkpoint', () => getServingSourcePosition(db));
+		if (position) checkpointWriteAgeMs = Math.max(0, Date.now() - position.updatedAt);
+		await run('indexes', () => ensureEventIndexes(db));
+		await run('backfill', () => contrail.retryBackfill({ maxAccounts: 5 }, db));
+		if (groupsEnabled()) await run('groups', () => storeNextEvents(db, new Date().toISOString()));
 	}
-	// Which copies of an event the shared lists leave out, for what this tick indexed. Before the
-	// topic counts and the city snapshot, which count and list only the copies kept.
-	try {
-		await refreshEventDuplicates(db);
-	} catch (error) {
-		console.error('[cron] refreshEventDuplicates failed:', error);
-	}
-	// Public bot-owned packs reconcile after ingestion, independently of other jobs.
-	try {
-		await syncEventStarterPacks(env, db);
-	} catch (error) {
-		console.error('[starter-packs] sync failed:', error);
-	}
-	try {
-		await refreshTopicCounts(db);
-	} catch (error) {
-		console.error('[cron] refreshTopicCounts failed:', error);
-	}
-
-	// Periodic global city membership/catalog; failures preserve the previous version.
-	try {
-		await refreshCitySnapshot(db);
-	} catch (e) {
-		console.error('[cron] refreshCitySnapshot failed:', e);
-	}
-	// Once a day: sessions nobody used for 400 days, and rows of logins that never finished.
-	try {
-		await pruneOAuthSessions(env.OAUTH_DB, startedAt);
-	} catch (e) {
-		console.error('[cron] pruneOAuthSessions failed:', e instanceof Error ? e.name : typeof e);
-	}
+	// Collapse copies before the counts and snapshots that leave them out.
+	await run('duplicates', () => refreshEventDuplicates(db));
+	await run('packs', () => syncEventStarterPacks(env, db));
+	await run('topics', () => refreshTopicCounts(db));
+	await run('cities', () => refreshCitySnapshot(db));
+	await run('prune', () => pruneOAuthSessions(env.OAUTH_DB, new Date(startedAtMs)));
+	console.info({
+		message: 'cron.tick',
+		startedAtMs,
+		elapsedMs: Date.now() - startedAtMs,
+		botDeferred,
+		checkpointWriteAgeMs,
+		phases
+	});
 	return new Response('OK');
 };

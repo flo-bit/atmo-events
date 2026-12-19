@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
+	getServingSourcePosition: vi.fn(async () => ({ updatedAt: Date.now() - 1500 })),
 	ingest: vi.fn(async () => {}),
 	retryBackfill: vi.fn(async () => {}),
 	processBotMentions: vi.fn(async () => {}),
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 	pruneOAuthSessions: vi.fn(async () => null),
 	storeNextEvents: vi.fn(async () => {})
 }));
+vi.mock('@atmo-dev/contrail', () => ({ getServingSourcePosition: mocks.getServingSourcePosition }));
 vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
 vi.mock('#lib/contrail/index.js', () => ({ ensureInit: vi.fn(async () => mocks) }));
 vi.mock('#lib/bot/process-mentions.js', () => ({ processBotMentions: mocks.processBotMentions }));
@@ -89,6 +91,52 @@ describe('scheduled ingestion', () => {
 		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
 		expect(mocks.syncEventStarterPacks).toHaveBeenCalledTimes(3);
 	});
+	it('reports the failed phase, not sensitive error details or a successful ingest', async () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.useFakeTimers({ now: 100_000 });
+		try {
+			mocks.ingest.mockImplementationOnce(async () => {
+				vi.setSystemTime(101_000);
+				throw new Error('D1 DB is overloaded at://private');
+			});
+			expect((await POST(event())).status).toBe(200);
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({
+					message: 'cron.tick',
+					startedAtMs: 100_000,
+					elapsedMs: 1000,
+					checkpointWriteAgeMs: 1500,
+					phases: expect.objectContaining({
+						ingest: { startMs: 0, elapsedMs: 1000, status: 'failed' },
+						backfill: { startMs: 1000, elapsedMs: 0, status: 'ok' }
+					})
+				})
+			);
+			expect(error).toHaveBeenCalledWith(
+				expect.objectContaining({ phase: 'ingest', failure: 'd1-overload' })
+			);
+			expect(JSON.stringify([info.mock.calls, error.mock.calls])).not.toContain('private');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('keeps processing if checkpoint telemetry is unavailable', async () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.getServingSourcePosition.mockRejectedValueOnce(new Error('unavailable'));
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.ingest).toHaveBeenCalledOnce();
+		expect(mocks.retryBackfill).toHaveBeenCalledOnce();
+		expect(info).toHaveBeenCalledWith(
+			expect.objectContaining({
+				checkpointWriteAgeMs: null,
+				phases: expect.objectContaining({
+					checkpoint: expect.objectContaining({ status: 'failed' })
+				})
+			})
+		);
+	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.ingest.mockRejectedValueOnce(new Error('DB unavailable'));
@@ -144,6 +192,7 @@ describe('scheduled ingestion', () => {
 	});
 	it('goes on to ingestion without the bot once it has waited 30 seconds, and lets the bot finish', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 		vi.useFakeTimers();
 		let finish: () => void = () => {};
 		const slow = new Promise<void>((resolve) => (finish = resolve));
@@ -162,9 +211,13 @@ describe('scheduled ingestion', () => {
 			void (vi.mocked(waitUntil).mock.calls[0][0] as Promise<unknown>).then(() => (done = true));
 			await vi.advanceTimersByTimeAsync(0);
 			expect(done).toBe(false);
+			expect(info).toHaveBeenCalledWith(expect.objectContaining({ botDeferred: true }));
 			finish();
 			await vi.advanceTimersByTimeAsync(0);
 			expect(done).toBe(true);
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({ message: 'cron.bot-finished', status: 'ok' })
+			);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -184,6 +237,6 @@ describe('scheduled ingestion', () => {
 		mocks.processBotMentions.mockRejectedValueOnce(new Error('bot PDS unavailable'));
 		expect((await POST(event())).status).toBe(200);
 		expect(mocks.ingest).toHaveBeenCalledOnce();
-		expect(error).toHaveBeenCalledWith('[bot] processBotMentions failed:', expect.any(Error));
+		expect(error).toHaveBeenCalledWith(expect.objectContaining({ phase: 'bot', failure: 'other' }));
 	});
 });
