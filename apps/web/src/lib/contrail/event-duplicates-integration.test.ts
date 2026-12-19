@@ -4,7 +4,7 @@ import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { config } from '../contrail.config';
 import { refreshCitySnapshot } from '../server/cities';
-import { refreshEventDuplicates } from '../server/event-duplicates';
+import { ensureEventDedupSchema, refreshEventDuplicates } from '../server/event-duplicates';
 import {
 	PAGE_SIZE,
 	cityQuery,
@@ -312,6 +312,42 @@ describe('copies of an event in the shared lists', () => {
 		expect(listedUris).toContain(uri(MIRROR, 'm9'));
 		expect(listedUris).not.toContain(uri(VENUE, 'v9'));
 		expect(listedUris).not.toContain(uri(LISTING, 'l9'));
+	});
+
+	it('writes each new copy once, including its listing decision, and none on replay', async () => {
+		await ensureEventDedupSchema(db);
+		const changes = async () =>
+			(await db.prepare('SELECT total_changes() AS n').first<{ n: number }>())!.n;
+		const before = await changes();
+		await refreshEventDuplicates(db);
+		const filled = await changes();
+		await refreshEventDuplicates(db);
+		// Claim, checkpoint, daily pruning marker and release on first fill. No new horizon on replay.
+		expect(filled - before).toBe(SHOWS * 3 + 2 + 4);
+		expect((await changes()) - filled).toBe(2);
+		expect(uris(await all())).toHaveLength(SHOWS + 2);
+	});
+
+	it('recovers both buckets if interrupted just after moving a listed event', async () => {
+		await refreshEventDuplicates(db);
+		vi.setSystemTime(Date.now() + 180_000);
+		await put(VENUE, 'v7', show(8));
+		const position = () => db.prepare('SELECT changes_at, changes_uri FROM event_dedup_state').first();
+		const before = await position();
+		const interrupted = { ...db };
+		await ensureEventDedupSchema(interrupted);
+		// Lose the response to the first data batch, not schema initialization.
+		interrupted.batch = async (statements) => {
+			await db.batch(statements);
+			throw new Error('lost batch response');
+		};
+		await expect(refreshEventDuplicates(interrupted)).rejects.toThrow('lost batch response');
+		expect(await position()).toEqual(before);
+		await refreshEventDuplicates(db);
+		const recovered = uris(await all());
+		expect(recovered).toContain(uri(MIRROR, 'm7'));
+		expect(recovered).not.toContain(uri(LISTING, 'l7'));
+		expect(recovered).toHaveLength(SHOWS + 2);
 	});
 
 	it('keeps the steps it finished when a later one fails', async () => {
