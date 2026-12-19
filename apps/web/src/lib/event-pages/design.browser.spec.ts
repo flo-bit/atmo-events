@@ -503,6 +503,30 @@ it('strips WebKit canvas eXIf before decoding and saving, but rejects corrupt or
 	}
 });
 
+it('strips a CRC-valid Firefox deBG only immediately before IEND', async () => {
+	const source = await png();
+	const chunk = Uint8Array.from(atob('AAAABGRlQkd0ZXN0uXWcRA=='), (c) => c.charCodeAt(0));
+	const insert = (offset: number) =>
+		new Blob([source.slice(0, offset), chunk, source.slice(offset)], { type: 'image/png' });
+	const reply = (image: Blob) =>
+		generatedImage({ type: 'preview-image', requestId: 'id', image }, 'id');
+	const firefox = insert(source.size - 12);
+	const encode = vi.spyOn(OffscreenCanvas.prototype, 'convertToBlob').mockResolvedValue(firefox);
+	try {
+		const clean = await reply(firefox);
+		const view = new DataView(await clean.arrayBuffer());
+		for (let offset = 8; offset < view.byteLength; offset += 12 + view.getUint32(offset)) {
+			expect([0x49484452, 0x49444154, 0x49454e44]).toContain(view.getUint32(offset + 4));
+		}
+		await expect(reply(insert(33))).rejects.toThrow();
+		chunk[chunk.length - 1] ^= 1;
+		await expect(reply(insert(source.size - 12))).rejects.toThrow();
+		expect(encode).toHaveBeenCalledTimes(1);
+	} finally {
+		encode.mockRestore();
+	}
+});
+
 it('rejects untrusted replies before bitmap decoding', async () => {
 	const image = await png();
 	const valid = { type: 'preview-image', requestId: 'id', image };

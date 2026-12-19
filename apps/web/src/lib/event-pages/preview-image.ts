@@ -46,6 +46,10 @@ async function canvasPng(image: Blob) {
 		if (tag === 'IDAT') {
 			data += size;
 			parts.push(bytes.subarray(offset, end));
+		} else if (tag === 'deBG') {
+			// Firefox can append this ancillary chunk to cross-origin canvas exports.
+			// Discard it only between the final IDAT and the 12-byte IEND.
+			check(data && end === bytes.length - 12);
 		} else if (tag === 'IEND') {
 			check(data && size === 0 && end === bytes.length);
 			return new Blob([...parts, bytes.subarray(offset)], { type: 'image/png' });
