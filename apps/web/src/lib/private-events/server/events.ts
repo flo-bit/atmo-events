@@ -17,7 +17,7 @@ import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
 import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
-import { isGroupsError } from '@atmo-dev/groups/space';
+import { isGroupsError } from '@atmo-dev/groups';
 import {
 	credentialSpaceReader,
 	isSpaceAccessDenied,
@@ -925,10 +925,19 @@ export async function myPrivateEvents(
 ): Promise<MyPrivateEvents> {
 	// Without a guest's grant, the PDS answers only for their own spaces.
 	const listed = await listedSpaces(caller, !holdsGuestGrant(caller.scope));
+	const privateRead = projectionOn()
+		? projectedPrivateEvents(caller, listed)
+		: livePrivateEvents(caller, listed);
 	const [own, inGroups] = await Promise.all([
-		projectionOn() ? projectedPrivateEvents(caller, listed) : livePrivateEvents(caller, listed),
+		privateRead,
 		wanted.groups && holdsGuestGrant(caller.scope)
-			? myGroupEvents(caller, listed.spaces, wanted.groupsBy ?? Infinity, wanted.keepGoing)
+			? myGroupEvents(
+					caller,
+					listed.spaces,
+					wanted.groupsBy ?? Infinity,
+					wanted.keepGoing,
+					privateRead
+				)
 			: { events: [], cutOff: false }
 	]);
 	return {
