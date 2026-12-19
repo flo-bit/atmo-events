@@ -161,6 +161,40 @@ describe('scheduled ingestion', () => {
 		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
 		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(3);
 	});
+	it('catches the index up last, after every other job has had its share of the queries', async () => {
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+			mock.mock.invocationCallOrder[0];
+		for (const job of [
+			mocks.storeNextEvents,
+			mocks.refreshEventDuplicates,
+			mocks.syncEventStarterPacks,
+			mocks.refreshTopicCounts,
+			mocks.refreshCitySnapshot,
+			mocks.pruneOAuthSessions
+		]) {
+			expect(order(job)).toBeLessThan(order(mocks.catchUpDeclarations));
+		}
+	});
+	it('reports the catch-up as its own phase, and a failed one without details', async () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.catchUpDeclarations.mockRejectedValueOnce(new Error('relay down at://private'));
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(info).toHaveBeenCalledWith(
+			expect.objectContaining({
+				message: 'cron.tick',
+				phases: expect.objectContaining({
+					declarations: expect.objectContaining({ status: 'failed' }),
+					prune: expect.objectContaining({ status: 'ok' })
+				})
+			})
+		);
+		expect(error).toHaveBeenCalledWith(
+			expect.objectContaining({ phase: 'declarations', failure: 'other' })
+		);
+		expect(JSON.stringify(error.mock.calls)).not.toContain('private');
+	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.ingest.mockRejectedValueOnce(new Error('DB unavailable'));

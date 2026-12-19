@@ -96,8 +96,6 @@ export const POST: RequestHandler = async ({ request }) => {
 		await run('backfill', () => contrail.retryBackfill({ maxAccounts: 5 }, db));
 		if (groupsEnabled()) {
 			await run('groups', () => storeNextEvents(db, new Date().toISOString()));
-			// Groups made before groups were on, which Jetstream never carried to the index.
-			await run('declarations', () => catchUpDeclarations(contrail, db));
 		}
 	}
 	// Collapse copies before the counts and snapshots that leave them out.
@@ -106,6 +104,11 @@ export const POST: RequestHandler = async ({ request }) => {
 	await run('topics', () => refreshTopicCounts(db));
 	await run('cities', () => refreshCitySnapshot(db));
 	await run('prune', () => pruneOAuthSessions(env.OAUTH_DB, new Date(startedAtMs)));
+	// Last, so the jobs above keep their share of the 50 database queries and 50 requests a tick
+	// may make: this one takes what is left, and a few accounts a tick is enough. Groups made
+	// before groups were on, which Jetstream never carried to the index.
+	if (contrail && groupsEnabled())
+		await run('declarations', () => catchUpDeclarations(contrail, db));
 	console.info({
 		message: 'cron.tick',
 		startedAtMs,
