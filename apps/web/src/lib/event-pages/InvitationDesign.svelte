@@ -43,6 +43,7 @@
 	let preparing = $state(false);
 	let choices = $state<Choice[]>([]);
 	let presets = $state<Choice[]>([]);
+	let discovering = $state(true);
 	const all = $derived([...presets, ...choices]);
 	function isPreset(item: PageRef) {
 		return did !== presetPublisher && pinned(item, did)?.did === presetPublisher;
@@ -50,7 +51,8 @@
 	let cursor = $state<string>();
 	let allowed = $state<boolean>();
 	let requesting = $state(false);
-	let busy = $state('Loading templates…');
+	const loadingTemplates = 'Loading templates…';
+	let busy = $state(loadingTemplates);
 	let message = $state('');
 	let failure = $state('');
 	let loadFailed = $state(false);
@@ -76,32 +78,63 @@
 	}
 	const visible = new SvelteSet<Choice>();
 	const failed = new SvelteSet<Choice>();
-	const gallery = $derived(
-		all.filter((item) => item.artwork || (!privateEvent && !failed.has(item)))
-	);
-	const rows = $derived(all.filter((item) => !item.artwork && (privateEvent || failed.has(item))));
-	const live = $derived(
-		privateEvent || preview || folder
+	const gallery = $derived(all.filter((item) => !privateEvent || item.artwork));
+	const rows = $derived(all.filter((item) => privateEvent && !item.artwork));
+	// Keep resident frames across scrolling, selection and modal/export work. The
+	// public host reserves a ninth slot for one deliberate preview or export.
+	const capacity = 8;
+	const live = new SvelteSet<Choice>();
+	const starting = new SvelteSet<Choice>();
+	function priority(item: Choice) {
+		return (
+			Number(same(item, selected)) * 4 + Number(visible.has(item)) * 2 + Number(live.has(item))
+		);
+	}
+	const wanted = $derived(
+		privateEvent || folder
 			? []
 			: gallery
-					.filter((item) => visible.has(item) && !failed.has(item))
-					.sort((a, b) => Number(same(b, selected)) - Number(same(a, selected)))
-					.slice(0, preparing ? 3 : 4)
+					.filter(
+						(item) =>
+							!failed.has(item) && (visible.has(item) || live.has(item) || same(item, selected))
+					)
+					.sort((a, b) => priority(b) - priority(a))
+					.slice(0, capacity)
 	);
+	$effect(() => {
+		const next = wanted.find((item) => !live.has(item));
+		if (!next || starting.size >= 3) return;
+		const timer = setTimeout(
+			() => {
+				for (const item of live) {
+					if (!wanted.includes(item)) {
+						live.delete(item);
+						starting.delete(item);
+					}
+				}
+				live.add(next);
+				starting.add(next);
+			},
+			live.size ? 90 : 0
+		);
+		return () => clearTimeout(timer);
+	});
 	function observe(node: HTMLElement, item: Choice) {
 		if (privateEvent) return;
 		const observer = new IntersectionObserver(
 			([entry]) => {
-				if (entry.intersectionRatio >= 0.3) visible.add(item);
+				if (entry.isIntersecting) visible.add(item);
 				else visible.delete(item);
 			},
-			{ threshold: 0.3 }
+			{ rootMargin: '80px 0px' }
 		);
 		observer.observe(node);
 		return {
 			destroy() {
 				observer.disconnect();
 				visible.delete(item);
+				live.delete(item);
+				starting.delete(item);
 			}
 		};
 	}
@@ -133,7 +166,7 @@
 		message = failure = '';
 	}
 	async function load() {
-		busy = 'Loading templates…';
+		busy = loadingTemplates;
 		loadFailed = false;
 		try {
 			const result = await ownPages({ did, cursor });
@@ -158,7 +191,8 @@
 				})
 				.catch(() => {
 					/* An optional public source must not block the host's own designs. */
-				});
+				})
+				.finally(() => (discovering = false));
 		return () => {
 			void host?.then((runtime) => runtime?.host.stopAll()).catch(() => {});
 		};
@@ -365,11 +399,24 @@
 					onclick={() => choose(null)}>Remove</Button
 				>{/if}
 		</div>
-		{#if presets.length}
+		{#if presets.length || (discovering && did !== presetPublisher)}
 			<h2 class="mt-4 mb-3 font-semibold">
 				Presets <span class="text-base-500 text-sm font-normal">by atmo.rsvp</span>
 			</h2>
-			{@render templates(presets)}
+			{#if presets.length}
+				{@render templates(presets)}
+			{:else}
+				<!-- Reserve the current eight slots while the independent sources race. -->
+				<div class="grid grid-cols-2 gap-3 sm:gap-4" aria-hidden="true">
+					{#each Array(capacity).keys() as i (i)}
+						<div
+							class="border-base-200 dark:border-base-700 overflow-hidden rounded-xl border pb-9"
+						>
+							<div class="bg-base-100 dark:bg-base-800 aspect-2/1"></div>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		{/if}
 		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
 		{@render templates(choices)}
@@ -383,29 +430,41 @@
 							<button
 								type="button"
 								class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
-								disabled={!!busy}
+								disabled={!!busy && busy !== loadingTemplates}
 								aria-pressed={same(item, selected)}
-								onclick={() => choose(item)}
+								aria-label={failed.has(item)
+									? `${item.name}. Preview unavailable. Select to retry.`
+									: item.name}
+								onclick={() => {
+									failed.delete(item);
+									choose(item);
+								}}
 							>
-								{#if item.artwork}<img
+								{#if privateEvent && item.artwork}<img
 										src={item.artwork}
 										loading="lazy"
 										alt=""
 										referrerpolicy="no-referrer"
-										class={privateEvent
-											? 'aspect-2/1 w-full object-cover'
-											: 'aspect-3/2 w-full object-contain'}
+										class="aspect-2/1 w-full object-cover"
 										onerror={() => (item.artwork = undefined)}
-									/>{:else}<span class="bg-base-100 dark:bg-base-800 block aspect-3/2"></span>{/if}
+									/>{:else}
+									<span
+										class="bg-base-100 text-base-500 dark:bg-base-800 flex aspect-2/1 items-center justify-center text-xs"
+									>
+										{#if failed.has(item)}Preview unavailable. Retry
+										{:else if !wanted.includes(item) && live.size === capacity}Select to preview
+										{/if}
+									</span>
+								{/if}
 								<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
 								{#if same(item, selected)}<span
 										class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
 										><Icon img={Check} size={14} /></span
 									>{/if}
 							</button>
-							{#if live.includes(item)}
+							{#if live.has(item)}
 								<div
-									class="pointer-events-none absolute inset-x-px top-px aspect-3/2 overflow-hidden rounded-t-[11px]"
+									class="pointer-events-none absolute inset-x-px top-px aspect-2/1 overflow-hidden rounded-t-[11px]"
 								>
 									<LivePreview
 										{did}
@@ -413,7 +472,12 @@
 										{policy}
 										{start}
 										small
-										onfailure={() => failed.add(item)}
+										onready={() => starting.delete(item)}
+										onfailure={() => {
+											starting.delete(item);
+											live.delete(item);
+											failed.add(item);
+										}}
 									/>
 								</div>
 							{/if}

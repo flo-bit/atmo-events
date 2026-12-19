@@ -11,9 +11,12 @@ import {
 import { answerFor, eventPage, pinned, withPage, type TileWrite } from './page';
 import { authorizePage, writeAnswer, type Change } from './answer.server';
 import { bridge, publicHost } from './player';
+import { tileFetch } from './tile-fetch';
 
 vi.mock('@atmo-dev/kit/tiles', () => ({
 	TILE_ATPROTO_VERSION: 1,
+	TILE_VIEWPORT_READY_VERSION: undefined,
+	TILE_TRUSTED_EVENT_VERSION: 1,
 	TILE_DATA_REQUEST_VERSION: undefined,
 	TILE_WRITE_CONFIRMATION_VERSION: undefined,
 	TILE_TRUSTED_PUBLISHER_VERSION: undefined,
@@ -48,8 +51,14 @@ describe('public runtime', () => {
 		vi.stubEnv('DEV', false);
 		expect((await publicHost(did))?.host).toEqual({
 			loadDomain: 'load.atmotiles.party',
-			network: 'standard'
+			network: 'standard',
+			atFetch: tileFetch
 		});
+		expect((await publicHost(did))?.readySignal).toBe(false);
+		expect((await publicHost(did, false, true))?.host).toMatchObject({ maxRunning: 9 });
+		vi.stubEnv('VITE_PRIVATE_EVENT_TILES', '1');
+		vi.stubEnv('VITE_PRIVATE_INVITATION_HOST', did);
+		expect((await publicHost(did, true, true))?.host).toEqual((await publicHost(did))?.host);
 		expect((await publicHost(did))?.structuredConfirmation).toBe(false);
 		expect((await publicHost(did))?.dataRequest).toBe(false);
 		expect(await publicHost(account)).toBeNull();

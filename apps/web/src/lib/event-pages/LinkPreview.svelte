@@ -99,7 +99,10 @@
 		const requestId = crypto.randomUUID();
 		request = {
 			payload: { type: 'render-preview', requestId, width, height },
-			fail: () => finish(),
+			fail: () => {
+				// A reply tears down the player before PNG validation finishes.
+				if (request) finish();
+			},
 			onPayload(reply) {
 				if (owner.signal.aborted || !request) return;
 				if (
@@ -189,16 +192,8 @@
 				? 'Publish the template, then save the design to make this image public.'
 				: 'Saving makes this image public.'}
 		</p>{/if}
-	{#if request}
-		{#key request}
-			<LivePreview
-				{did}
-				{selection}
-				{policy}
-				{start}
-				dataRequest={request}
-				onfailure={request.fail}
-			/>
-		{/key}
-	{/if}
+	<!-- Bind callbacks to this session even if a stop arrives during teardown. -->
+	{#each request ? [request] : [] as active (active)}
+		<LivePreview {did} {selection} {policy} {start} dataRequest={active} onfailure={active.fail} />
+	{/each}
 </section>

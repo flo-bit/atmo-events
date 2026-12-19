@@ -33,6 +33,22 @@
 	);
 	let width = $state(0);
 	let closed = false;
+	let ready = $state(false);
+	function reveal() {
+		if (closed || ready) return;
+		ready = true;
+		onready?.();
+	}
+	// Older players have no handshake callback. A frame load is a visual
+	// fallback only, never a permission check or a successful export.
+	function loaded(event: Event) {
+		if (
+			event.target instanceof HTMLIFrameElement &&
+			runtime &&
+			!Reflect.get(runtime, 'readySignal')
+		)
+			reveal();
+	}
 	function failed() {
 		// Player also emits stop as its keyed frame is being destroyed.
 		queueMicrotask(() => {
@@ -95,14 +111,17 @@
 	class="stage"
 	bind:clientWidth={width}
 	class:small
+	class:ready
+	onloadcapture={loaded}
 	class:exporting={!!dataRequest}
 >
 	{#if 'files' in selection}
 		<div class="screen" bind:this={container}></div>
 	{:else if runtime && boundPolicy && pointer && width}
-		<div class="screen" style:transform={`scale(${small ? width / 1080 : 1})`}>
+		<div class="screen pinned" style:transform={`scale(${small ? width / 1080 : 1})`}>
 			<runtime.Player
 				{pointer}
+				{...{ onready: reveal }}
 				{...dataRequest ? { dataRequest, theme: false as const } : {}}
 				host={runtime.host}
 				pin
@@ -114,6 +133,11 @@
 				onerror={failed}
 			/>
 		</div>
+	{/if}
+	{#if !small && !ready && !dataRequest && pointer}
+		<span class="text-base-500 absolute inset-0 grid place-items-center text-sm"
+			>Loading preview…</span
+		>
 	{/if}
 </div>
 
@@ -145,7 +169,20 @@
 	}
 	.small .screen {
 		width: 1080px;
-		height: 720px;
+		height: 540px;
+	}
+	.pinned {
+		opacity: 0;
+	}
+	.ready .pinned {
+		opacity: 1;
+		/* Allow the tile to paint the context delivered at handshake. */
+		transition: opacity 160ms ease-out 120ms;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.ready .pinned {
+			transition-duration: 0s;
+		}
 	}
 	.screen :global(.tile-viewport) {
 		height: 100%;

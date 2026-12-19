@@ -3,6 +3,7 @@ import { creatorAllowed, privateCreatorAllowed } from './creators';
 import { pageScopes, publicRsvpScope } from './folder';
 import type { PrivatePresentation } from './private';
 import { coverPolicy } from './cover';
+import { tileFetch } from './tile-fetch';
 import { RSVP_COLLECTION } from '../private-events/ids';
 import { invitationValue } from '../private-events/pictures';
 import {
@@ -36,7 +37,9 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 	const options = {
 		loadDomain,
 		network: 'standard' as const,
-		...(gallery && !privateEvent && { maxRunning: 4 })
+		...(loadDomain === standard && { atFetch: tileFetch }),
+		// Eight public gallery cards and one explicit preview or export.
+		...(gallery && !privateEvent && { maxRunning: 9 })
 	};
 	const tiles = await import('@atmo-dev/kit/tiles');
 	if (Reflect.get(tiles, 'TILE_ATPROTO_VERSION') !== 1) return null;
@@ -47,6 +50,7 @@ export async function publicHost(did: string, privateEvent = false, gallery = fa
 			'mountTilePreview' in tiles ? Reflect.get(tiles, 'mountTilePreview') : undefined,
 		host: tiles.createTileHost(options),
 		Player: tiles.TilePlayer,
+		readySignal: Reflect.get(tiles, 'TILE_VIEWPORT_READY_VERSION') === 1,
 		dataRequest: Reflect.get(tiles, 'TILE_DATA_REQUEST_VERSION') === 1,
 		structuredConfirmation: Reflect.get(tiles, 'TILE_WRITE_CONFIRMATION_VERSION') === 1,
 		trustedPublisher: Reflect.get(tiles, 'TILE_TRUSTED_PUBLISHER_VERSION') === 1
