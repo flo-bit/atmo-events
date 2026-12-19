@@ -1,3 +1,9 @@
+<script lang="ts" module>
+	import type { PreviewImage } from './preview-image';
+	// A template choice can be pending generation, not yet a savable image.
+	export type PreviewChoice = PreviewImage | { mode: 'generated' } | { mode: 'default' };
+</script>
+
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { Button } from '@atmo-dev/kit';
@@ -6,15 +12,7 @@
 	import type { Folder } from './folder';
 	import type { publicHost } from './player';
 	import LivePreview from './LivePreview.svelte';
-	import {
-		generatedImage,
-		uploadImage,
-		width,
-		height,
-		type SavedPreview,
-		type PreviewImage,
-		type PreviewChange
-	} from './preview-image';
+	import { generatedImage, uploadImage, width, height, type SavedPreview } from './preview-image';
 
 	let {
 		did,
@@ -33,8 +31,8 @@
 		start: () => ReturnType<typeof publicHost>;
 		disabled: boolean;
 		saved: SavedPreview | PreviewImage | null;
-		draft?: PreviewChange;
-		onchange: (change?: PreviewChange) => void;
+		draft?: PreviewChoice;
+		onchange: (change?: PreviewChoice) => void;
 		onpending: (pending: boolean) => void;
 	} = $props();
 	let picker: HTMLInputElement;
@@ -45,8 +43,22 @@
 		onPayload: (reply: unknown) => void;
 		fail: () => void;
 	}>();
-	let session: AbortController | undefined;
+	let cancel: (() => void) | undefined;
 	const displayed = $derived(draft ?? saved);
+	const mode = $derived(displayed?.mode ?? 'default');
+	const folder = $derived('files' in selection);
+	const options = [
+		['generated', 'From template'],
+		['default', 'Use default'],
+		['uploaded', 'Upload image']
+	] as const;
+	function select(choice: PreviewChoice['mode']) {
+		if (choice === 'uploaded') return picker.click();
+		if (draft?.mode === choice) return;
+		failure = '';
+		onpending(false);
+		onchange(choice === 'default' ? { mode: 'default' } : { mode: 'generated' });
+	}
 	let src = $state('');
 	let broken = $state(false);
 	$effect(() => {
@@ -58,41 +70,61 @@
 		}
 		src = displayed && 'url' in displayed ? displayed.url : '';
 	});
-	onDestroy(() => session?.abort());
+	onDestroy(() => cancel?.());
 
 	// Distinct, fixed messages show which stage failed without exposing template output.
 	const failures = {
 		upload: 'Choose a smaller JPEG or PNG up to 10 MB.',
-		refused: 'This template could not generate a preview. Upload an image or use the default.',
-		invalid: 'This template returned an unusable image. Upload an image or use the default.',
-		stopped:
-			'The preview stopped before it finished. Try again, upload an image or use the default.',
-		timeout: 'The preview took too long. Try again, upload an image or use the default.'
+		refused: 'This template could not generate a preview.',
+		invalid: 'This template returned an unusable image.',
+		stopped: 'The preview stopped before it finished.',
+		timeout: 'The preview took too long.'
 	};
 
-	function begin(file?: File) {
-		if (disabled || working) return;
+	// Save waits for this exact session. Teardown settles the wait without a write.
+	export function generate() {
+		return new Promise<PreviewImage | undefined>((resolve) => begin(undefined, resolve));
+	}
+	function begin(file?: File, resolve?: (result?: PreviewImage) => void) {
+		if (working || (disabled && !resolve)) return resolve?.();
 		failure = '';
 		working = file ? 'Preparing image…' : 'Generating preview…';
-		onpending(true);
-		const owner = (session = new AbortController());
+		if (!resolve) onpending(true);
 		const timeout = setTimeout(() => finish(undefined, 'timeout'), 15000);
-		owner.signal.onabort = () => clearTimeout(timeout);
+		function stop() {
+			clearTimeout(timeout);
+			cancel = undefined;
+		}
+		cancel = () => {
+			stop();
+			resolve?.();
+		};
+		const session = cancel;
 		function finish(image?: Blob, reason: keyof typeof failures = file ? 'upload' : 'stopped') {
-			if (owner.signal.aborted) return;
-			owner.abort();
+			if (session !== cancel) return;
+			stop();
 			request = undefined;
 			working = '';
-			// Save stays disabled until the actual draft is visible, not just decoded.
 			if (image) {
-				onchange({ mode: file ? 'uploaded' : 'generated', image });
-				return;
+				const result: PreviewImage = { mode: file ? 'uploaded' : 'generated', image };
+				// Upload and folder drafts must be visible before save or publish.
+				if (resolve) resolve(result);
+				else onchange(result);
+			} else {
+				if (resolve) resolve();
+				else onpending(false);
+				failure = failures[reason];
+				if (!file)
+					failure += folder
+						? ' Retry or choose another option.'
+						: ' Retry with Save design or choose another option.';
 			}
-			onpending(false);
-			failure = failures[reason];
 		}
 		if (file) {
-			void uploadImage(file).then(finish, () => finish());
+			void uploadImage(file).then(
+				(image) => finish(image),
+				() => finish()
+			);
 			return;
 		}
 		if (!crypto.randomUUID) return finish(undefined, 'stopped');
@@ -104,7 +136,7 @@
 				if (request) finish();
 			},
 			onPayload(reply) {
-				if (owner.signal.aborted || !request) return;
+				if (session !== cancel || !request) return;
 				if (
 					!reply ||
 					typeof reply !== 'object' ||
@@ -127,6 +159,18 @@
 
 <section class="space-y-2">
 	<h2 class="font-semibold">Link preview</h2>
+	<div class="flex flex-wrap gap-1" role="group" aria-label="Link preview">
+		{#each options as [choice, label] (choice)}
+			<Button
+				size="sm"
+				variant={mode === choice ? 'primary' : 'secondary'}
+				class="px-2"
+				aria-pressed={mode === choice}
+				disabled={disabled || !!working}
+				onclick={() => select(choice)}>{label}</Button
+			>
+		{/each}
+	</div>
 	{#if src && !broken}
 		{#key src}
 			<img
@@ -138,7 +182,7 @@
 				}}
 				onerror={() => {
 					broken = true;
-					if (draft && draft.mode !== 'default') {
+					if (draft && 'image' in draft) {
 						if (!working) onpending(false);
 						onchange();
 						failure = 'Could not display this image.';
@@ -148,32 +192,16 @@
 		{/key}
 	{:else if broken}
 		<p class="text-sm" role="alert">Saved preview unavailable.</p>
-	{:else}
+	{:else if mode === 'default'}
 		<p class="text-base-500 text-sm">Uses the standard event image.</p>
+	{:else if mode === 'generated' && !working}
+		<p class="text-base-500 text-sm">Generates when you save.</p>
 	{/if}
-	<div class="flex flex-wrap gap-2">
+	{#if folder && mode === 'generated'}
 		<Button size="sm" variant="secondary" disabled={disabled || !!working} onclick={() => begin()}
-			>Generate</Button
+			>Preview image</Button
 		>
-		<Button
-			size="sm"
-			variant="secondary"
-			disabled={disabled || !!working}
-			onclick={() => picker.click()}>Upload image</Button
-		>
-		{#if displayed && displayed.mode !== 'default'}
-			<Button
-				size="sm"
-				variant="ghost"
-				disabled={disabled || !!working}
-				onclick={() => {
-					failure = '';
-					onpending(false);
-					onchange(saved ? { mode: 'default' } : undefined);
-				}}>Use default</Button
-			>
-		{/if}
-	</div>
+	{/if}
 	<input
 		type="file"
 		hidden
@@ -185,9 +213,9 @@
 			if (file) begin(file);
 		}}
 	/>
-	{#if working}<p class="text-sm" role="status">{working}</p>{/if}
+	{#if working && !disabled}<p class="text-sm" role="status">{working}</p>{/if}
 	{#if failure}<p class="text-sm" role="alert">{failure}</p>{/if}
-	{#if draft && draft.mode !== 'default'}<p class="text-sm">
+	{#if draft && 'image' in draft && !disabled}<p class="text-sm">
 			{'files' in selection
 				? 'Publish the template, then save the design to make this image public.'
 				: 'Saving makes this image public.'}

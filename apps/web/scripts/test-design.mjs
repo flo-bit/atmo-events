@@ -70,7 +70,8 @@ try {
 		: fullGallery
 			? ['bloom', 'liquid', 'postcard', 'signal', 'confetti', 'magazine', 'lucid', 'trace']
 			: ['orchard', renderer || 'phase', 'wish', 'cipher'];
-	const presetCount = fullGallery ? gallery.length : 2;
+	// Use a synthetic host-owned choice for generation, not a forged official pin.
+	const presetCount = fullGallery ? gallery.length : renderer ? 1 : 2;
 	for (const key of gallery) {
 		const author = choices.length < presetCount ? publisher : host;
 		const path = resolve(dist, key);
@@ -113,6 +114,7 @@ try {
 		const choice = invitationChoice(author, tiles.get(key));
 		assert.equal(choice.cid, saved.cid);
 		assert(choice.artwork);
+		if (key === renderer && author === host) assert.equal(choice.supportsPreview, true);
 		choices.push({ ...choice, artwork: `/${key}.webp` });
 	}
 	const built = await build({
@@ -359,7 +361,8 @@ try {
 			}
 			assert.deepEqual(requests, []);
 			if (!privateEvent) {
-				await button('Generate').click();
+				assert.equal(await button('From template').getAttribute('aria-pressed'), 'true');
+				await button('Preview image').click();
 				const preview = page.getByRole('img', { name: 'Invitation link preview' });
 				await preview.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
 				assert(await preview.isVisible(), await page.locator('body').innerText());
@@ -377,7 +380,7 @@ try {
 					width: 1200,
 					height: 630
 				});
-			} else assert.equal(await button('Generate').count(), 0);
+			} else assert.equal(await button('From template').count(), 0);
 			if (proof)
 				await page.screenshot({
 					path: resolve(proof, `${folderPreview}-folder-${label}.png`),
@@ -546,15 +549,15 @@ try {
 			console.log('Switched through all eight previews, one live card at a time');
 		}
 		if (privateEvent) {
-			assert.equal(await button('Generate').count(), 0);
+			assert.equal(await button('From template').count(), 0);
 			assert.equal(await button('Upload image').count(), 0);
 		} else if (store) {
 			await button(choices[1].name).click();
 			const preview = page.getByRole('img', { name: 'Invitation link preview' });
 			const saved = page.getByText('Invitation saved.');
-			async function save(name) {
-				await button(name).press('Enter');
-				await saved.or(page.getByRole('alert')).first().waitFor({ timeout: 10000 });
+			async function save() {
+				await button('Save design').press('Enter');
+				await saved.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
 				assert.deepEqual(errors, []);
 				assert(await saved.isVisible(), await page.locator('body').innerText());
 			}
@@ -573,22 +576,12 @@ try {
 			for (const mode of ['generated', 'uploaded']) {
 				const before = store.writes.length;
 				if (mode === 'generated') {
-					await button('Generate').click();
-					await preview.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
-					assert(await preview.isVisible(), await page.locator('body').innerText());
-					const previous = await preview.getAttribute('src');
-					await button('Generate').press('Enter');
-					await page.waitForFunction(
-						(old) =>
-							document.querySelector('img[alt="Invitation link preview"]')?.src !== old ||
-							document.querySelector('[role=alert]'),
-						previous
-					);
-					assert.notEqual(
-						await preview.getAttribute('src'),
-						previous,
-						await page.locator('body').innerText()
-					);
+					await page.getByText('Generates when you save.').waitFor();
+					assert.equal(await button('From template').getAttribute('aria-pressed'), 'true');
+					assert.deepEqual(requests, []);
+					assert.equal(store.writes.length + store.uploads.length, 0);
+					await save();
+					assert.equal(requests.length, 1);
 				} else {
 					const portrait = await preview.evaluate((img) => {
 						const canvas = document.createElement('canvas');
@@ -602,12 +595,10 @@ try {
 						mimeType: 'image/jpeg',
 						buffer: Buffer.from(portrait, 'base64')
 					});
+					await page.getByText('Saving makes this image public.').waitFor();
+					assert.equal(store.uploads.length, before);
+					assert.equal(store.writes.length, before);
 				}
-				await page
-					.getByText('Saving makes this image public.')
-					.or(page.getByRole('alert'))
-					.first()
-					.waitFor({ timeout: 20000 });
 				assert(await preview.isVisible(), await page.locator('body').innerText());
 				const reviewed = await preview.evaluate(async (img) => {
 					await img.decode();
@@ -615,10 +606,8 @@ try {
 						throw Error('Wrong preview size');
 					return new Uint8Array(await (await fetch(img.src)).arrayBuffer()).toBase64();
 				});
-				assert.equal(store.uploads.length, before);
-				assert.equal(store.writes.length, before);
-				if (mode === 'generated') await capture('review');
-				await save(before ? 'Save preview' : 'Save design');
+				if (mode === 'uploaded') await save();
+				else await capture('generated');
 				assert.equal(store.writes.length, before + 1);
 				assert.equal(store.uploads.length, before + 1);
 				assert(store.uploads[before].equals(Buffer.from(reviewed, 'base64')));
@@ -636,11 +625,10 @@ try {
 			}
 			await button('Use default').press('Enter');
 			assert.equal(store.writes.length, 2);
-			await save('Save preview');
+			await save();
 			assert.equal(store.writes.length, 3);
 			assert.equal(store.uploads.length, 2);
-			assert.equal(requests.length, 2);
-			assert.notEqual(requests[0].requestId, requests[1].requestId);
+			assert.equal(requests.length, 1);
 			for (const request of requests)
 				assert.deepEqual(request, {
 					type: 'render-preview',

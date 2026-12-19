@@ -10,9 +10,10 @@
 	import { ownPages, presetPages, saveDesign, uploadPage } from './pages.remote';
 	import { staticPreview } from './preview';
 	import LivePreview from './LivePreview.svelte';
-	import LinkPreview from './LinkPreview.svelte';
+	import LinkPreview, { type PreviewChoice } from './LinkPreview.svelte';
 	import { creatorAllowed } from './creators';
 	import type { PreviewChange, PreviewImage, SavedPreview } from './preview-image';
+	import { supportsLinkPreview } from './preview-support';
 	import { publicHost } from './player';
 	import { previewPolicy, type PreviewDetails } from './preview-policy';
 
@@ -38,7 +39,9 @@
 	let version = $derived(cid);
 	let selected = $derived(pin);
 	let saved: SavedPreview | PreviewImage | null = $derived(linkPreview);
-	let draft = $state.raw<PreviewChange>();
+	// No override means keep the saved image (including an intentional default).
+	let draft = $state.raw<PreviewChoice>();
+	let editor = $state<ReturnType<typeof LinkPreview>>();
 	let preparing = $state(false);
 	let choices = $state<Choice[]>([]);
 	let presets = $state<Choice[]>([]);
@@ -58,7 +61,7 @@
 	let loadFailed = $state(false);
 	let dragging = $state(false);
 	let folder = $state.raw<Folder>();
-	let folderDraft = $state.raw<PreviewChange>();
+	let folderDraft = $state.raw<PreviewChoice>();
 	let folderState = $state<'static' | 'loading' | 'live' | 'failed'>('static');
 	function closeFolder() {
 		folder = undefined;
@@ -72,6 +75,7 @@
 	let previewRef = $state<PageRef>();
 	let consent = $state(false);
 	const policy = $derived(previewPolicy(did, rkey, version, privateEvent, details));
+	let closed = false;
 	let host: ReturnType<typeof publicHost> | undefined;
 	function start() {
 		return (host ??= publicHost(did, privateEvent, true));
@@ -113,10 +117,13 @@
 		if (!ref) return 'Standard invitation';
 		return all.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
 	}
+	function initialPreview(item: PageRef | Folder): PreviewChoice {
+		return supportsLinkPreview(item, did) ? { mode: 'generated' } : { mode: 'default' };
+	}
 	function choose(item: PageRef | null, cancel = false) {
 		if (!cancel && same(item, selected)) return;
 		stopCard();
-		draft = undefined;
+		draft = item && !same(item, current) && !privateEvent ? initialPreview(item) : undefined;
 		preparing = false;
 		selected = item ? { uri: item.uri, cid: item.cid } : null;
 		message = failure = '';
@@ -150,6 +157,7 @@
 				})
 				.finally(() => (discovering = false));
 		return () => {
+			closed = true;
 			void host?.then((runtime) => runtime?.host.stopAll()).catch(() => {});
 		};
 	});
@@ -171,6 +179,7 @@
 		message = failure = '';
 		try {
 			folder = await read();
+			if (!privateEvent) folderDraft = initialPreview(folder);
 			stopCard();
 			folderState = privateEvent ? 'static' : 'loading';
 		} catch (e) {
@@ -200,7 +209,7 @@
 				pinned(item, did)?.did === did
 			) {
 				draft = reviewed;
-				preparing = true;
+				preparing = 'image' in reviewed;
 			}
 			message = 'Template published. Save to use it for this event.';
 		} catch {
@@ -214,7 +223,19 @@
 		busy = 'Saving…';
 		failure = message = '';
 		try {
-			const change = canPreview ? draft : undefined;
+			const ref = selected;
+			const context = canPreview;
+			let change: PreviewChange | undefined;
+			if (context && draft) {
+				if ('image' in draft) change = draft;
+				else if (draft.mode === 'generated') {
+					busy = 'Generating preview…';
+					const image = await editor?.generate();
+					if (closed || !image || selected !== ref || context !== canPreview) return;
+					draft = change = image;
+					busy = 'Saving…';
+				} else if (same(current, ref)) change = draft;
+			}
 			// SvelteKit commands serialize File, not a bare Blob. Never send the source file.
 			const update =
 				change && 'image' in change
@@ -299,7 +320,7 @@
 					>Retry live preview</Button
 				>
 			{/if}
-			{#if !privateEvent && policy && creatorAllowed(did) && (folderState === 'live' || folderDraft || preparing)}
+			{#if !privateEvent && policy && creatorAllowed(did) && (folderState === 'live' || (folderDraft && 'image' in folderDraft) || preparing)}
 				<LinkPreview
 					{did}
 					selection={folder}
@@ -525,6 +546,7 @@
 						{#key selected}
 							<LinkPreview
 								{did}
+								bind:this={editor}
 								selection={selected}
 								policy={canPreview}
 								{start}
@@ -536,7 +558,10 @@
 									if (pending) failure = message = '';
 								}}
 								onchange={(change) => {
-									draft = change;
+									draft =
+										change?.mode === 'default' && same(current, selected) && !saved
+											? undefined
+											: change;
 									failure = message = '';
 								}}
 							/>
@@ -558,13 +583,7 @@
 							>{/if}
 						{#if changed}
 							<Button disabled={!!busy || preparing} onclick={save}
-								>{!selected
-									? 'Save removal'
-									: same(current, selected)
-										? 'Save preview'
-										: current
-											? 'Replace design'
-											: 'Save design'}</Button
+								>{selected ? 'Save design' : 'Save removal'}</Button
 							>
 							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current, true)}
 								>Cancel</Button

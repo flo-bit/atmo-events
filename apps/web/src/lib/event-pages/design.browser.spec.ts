@@ -101,7 +101,7 @@ it('previews only after consent with real private details, then saves and remove
 	await button('Close preview').click();
 	expect(button('Save design').query()).toBeNull();
 	await button('Orchard').click();
-	expect(button('Generate').query()).toBeNull();
+	expect(button('From template').query()).toBeNull();
 	await button('Save design').click();
 	expect(mocks.saveDesign).toHaveBeenCalledWith({
 		did,
@@ -343,7 +343,7 @@ it('requires fresh private consent per folder and aborts on cancel', async () =>
 		params: { record: data.details.uri, value: data.details.value, space, cid: 'old' }
 	});
 	expect(options.dataRequest).toBeUndefined();
-	expect(button('Generate').query()).toBeNull();
+	expect(button('From template').query()).toBeNull();
 	await button('Cancel').click();
 	expect(options.signal.aborted).toBe(true);
 	await openFolder();
@@ -358,7 +358,7 @@ it('retries a failed mount without reusing the failed session', async () => {
 	await render(InvitationDesign, publicData);
 	await openFolder();
 	await button('Retry live preview').click();
-	await expect.element(button('Generate')).toBeEnabled();
+	await expect.element(button('From template')).toBeEnabled();
 	expect(mount.mock.calls[0][1].signal.aborted).toBe(true);
 	mount.mock.calls[0][1].onerror(Error());
 	await button('Cancel').click();
@@ -372,7 +372,7 @@ it('falls back to the inert proof with missing Kit support', async () => {
 	await openFolder();
 	await expect.element(button('Retry live preview')).toBeVisible();
 	expect(document.querySelector('iframe')?.getAttribute('sandbox')).toBe('');
-	expect(button('Generate').query()).toBeNull();
+	expect(button('From template').query()).toBeNull();
 	expect(mocks.uploadPage).not.toHaveBeenCalled();
 });
 
@@ -380,7 +380,8 @@ it('aborts pending folder exports and ignores late replies on reselection', asyn
 	const mount = folderRuntime();
 	await render(InvitationDesign, publicData);
 	await openFolder();
-	await button('Generate').click();
+	await button('From template').click();
+	await button('Preview image').click();
 	await expect.poll(() => mount).toHaveBeenCalledTimes(2);
 	const { signal, dataRequest } = mount.mock.calls[1][1];
 	await expect.element(button('Publish template')).toBeDisabled();
@@ -392,7 +393,7 @@ it('aborts pending folder exports and ignores late replies on reselection', asyn
 		requestId: dataRequest.payload.requestId,
 		image: await png()
 	});
-	await expect.element(button('Generate')).toBeEnabled();
+	await expect.element(button('Use default')).toHaveAttribute('aria-pressed', 'true');
 	expect(preview.query()).toBeNull();
 	expect(mocks.uploadPage).not.toHaveBeenCalled();
 });
@@ -402,7 +403,7 @@ it('carries reviewed folder pixels only across explicit successful publish and s
 	mocks.uploadPage.mockRejectedValueOnce(Error()).mockResolvedValue({ ...pin, name: 'Garden' });
 	await render(InvitationDesign, publicData);
 	await openFolder();
-	await expect.element(button('Generate')).toBeEnabled();
+	await button('From template').click();
 	const options = mount.mock.calls[0][1];
 	expect(options.loadDomain).toBe('load.plus.localhost:1234');
 	expect(options.files).toEqual([
@@ -414,7 +415,7 @@ it('carries reviewed folder pixels only across explicit successful publish and s
 		params: { record: publicData.details.uri, cid: 'old', value: publicData.details.value }
 	});
 	expect(options.dataRequest).toBeUndefined();
-	await button('Generate').click();
+	await button('Preview image').click();
 	await expect.poll(() => mount).toHaveBeenCalledTimes(2);
 	const { payload, onPayload } = mount.mock.calls[1][1].dataRequest;
 	expect(payload).toEqual({
@@ -466,14 +467,109 @@ function png(width = 1200) {
 	return canvas.convertToBlob();
 }
 
-it('only generates on request, then saves reviewed PNG bytes and resets explicitly', async () => {
+it.each(['generated', 'uploaded', 'default'] as const)(
+	'keeps saved %s through discovery and cancel',
+	async (mode) => {
+		const own = Promise.withResolvers<{ choices: unknown[]; allowed: boolean }>();
+		mocks.ownPages.mockReturnValue(own.promise);
+		const choice = button(
+			mode === 'generated' ? 'From template' : mode === 'uploaded' ? 'Upload image' : 'Use default'
+		);
+		await render(InvitationDesign, {
+			...publicData,
+			pin,
+			linkPreview: mode === 'default' ? null : { mode, url: official[0].artwork }
+		});
+		await expect.element(choice).toHaveAttribute('aria-pressed', 'true');
+		own.resolve({
+			choices: [
+				{ ...pin, name: 'Current', supportsPreview: true },
+				{ ...pin, name: 'Other', uri: `${pin.uri}2` }
+			],
+			allowed: true
+		});
+		await button('Current').click();
+		await expect.element(choice).toHaveAttribute('aria-pressed', 'true');
+		expect(button('Save design').query()).toBeNull();
+		await button('Other').click();
+		await expect.element(button('Use default')).toHaveAttribute('aria-pressed', 'true');
+		await button('From template').click();
+		const input = document.querySelector<HTMLInputElement>('input[accept="image/jpeg,image/png"]')!;
+		input.dispatchEvent(new Event('cancel'));
+		await expect.element(button('From template')).toHaveAttribute('aria-pressed', 'true');
+		await button('Cancel').click();
+		await expect.element(choice).toHaveAttribute('aria-pressed', 'true');
+		if (mode !== 'default') await expect.element(preview).toBeVisible();
+		expect(mocks.saveDesign).not.toHaveBeenCalled();
+		expect(mocks.runtime).not.toHaveBeenCalled();
+	}
+);
+
+it('keeps an explicit default across late presets and resets it only on a new selection', async () => {
+	const presets = Promise.withResolvers<typeof official>();
+	mocks.presetPages.mockReturnValue(presets.promise);
+	mocks.ownPages.mockResolvedValue({
+		choices: [{ name: 'Orchard', ...pin, supportsPreview: true }],
+		allowed: true
+	});
+	await render(InvitationDesign, publicData);
+	await button('Orchard').click();
+	await button('Use default').click();
+	presets.resolve(official);
+	await expect.element(button('Preset 0')).toBeVisible();
+	await expect.element(button('Use default')).toHaveAttribute('aria-pressed', 'true');
+	await button('Preset 0').click();
+	await button('Orchard').click();
+	await expect.element(button('From template')).toHaveAttribute('aria-pressed', 'true');
+	await button('Use default').click();
+	await button('Save design').click();
+	expect(mocks.saveDesign).toHaveBeenCalledWith({
+		did,
+		rkey: 'event',
+		privateEvent: false,
+		cid: 'old',
+		pin
+	});
+});
+
+it('keeps a folder choice through publication without requesting pixels', async () => {
+	const mount = folderRuntime();
+	mocks.uploadPage.mockResolvedValue({ ...pin, name: 'Garden', supportsPreview: true });
+	await render(InvitationDesign, publicData);
+	await openFolder();
+	await button('From template').click();
+	await button('Use default').click();
+	await button('Publish template').click();
+	await expect.element(button('Use default')).toHaveAttribute('aria-pressed', 'true');
+	expect(mount).toHaveBeenCalledTimes(1);
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	await button('Save design').click();
+	expect(mocks.saveDesign).toHaveBeenCalledWith({
+		did,
+		rkey: 'event',
+		privateEvent: false,
+		cid: 'old',
+		pin
+	});
+});
+
+it('defaults new capable choices to one generation on save, then resets explicitly', async () => {
 	const requests = fakePlayer();
+	mocks.ownPages.mockResolvedValue({
+		choices: [{ name: 'Orchard', ...pin, supportsPreview: true }],
+		allowed: true
+	});
 	await render(InvitationDesign, publicData);
 	await expect.element(button('Orchard')).toBeVisible();
-	expect(button('Generate').query()).toBeNull();
+	expect(button('From template').query()).toBeNull();
 	await button('Orchard').click();
+	await expect.element(button('From template')).toHaveAttribute('aria-pressed', 'true');
+	await expect.element(page.getByText('Generates when you save.')).toBeVisible();
 	expect(requests).toHaveLength(0);
-	await button('Generate').click();
+	const save = button('Save design').element() as HTMLButtonElement;
+	save.click();
+	save.click();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
 	await expect.poll(() => requests.length).toBe(1);
 	await expect.element(button('Save design')).toBeDisabled();
 	const { payload, onPayload } = requests[0];
@@ -493,43 +589,70 @@ it('only generates on request, then saves reviewed PNG bytes and resets explicit
 	onPayload({ type: 'preview-image', requestId: payload.requestId, image: await png() });
 	onPayload({ type: 'preview-error', requestId: payload.requestId });
 	await expect.element(preview).toBeVisible();
-	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	expect(mocks.saveDesign).toHaveBeenCalledTimes(1);
+	expect(mocks.saveDesign.mock.calls[0][0].pin).toEqual(pin);
+	expect(requests).toHaveLength(1);
 	const url = (preview.element() as HTMLImageElement).src;
 	const pixels = await (await fetch(url)).arrayBuffer();
-	await button('Save design').click();
 	const { linkPreview } = mocks.saveDesign.mock.calls[0][0];
 	expect(linkPreview.mode).toBe('generated');
 	expect(linkPreview.image).toBeInstanceOf(File);
 	expect(await linkPreview.image.arrayBuffer()).toEqual(pixels);
 	await button('Use default').click();
 	expect(mocks.saveDesign).toHaveBeenCalledTimes(1);
-	await button('Save preview').click();
+	await button('Save design').click();
 	expect(mocks.saveDesign).toHaveBeenLastCalledWith({
 		...{ did, pin, rkey: 'event', cid: 'new', privateEvent: false },
 		linkPreview: { mode: 'default' }
 	});
 });
 
-it('discards late replies, handles failed players and cancels unsaved changes', async () => {
+it('retries generation for an unknown template and reuses validated pixels after a failed write', async () => {
 	const requests = fakePlayer();
-	await render(InvitationDesign, { ...publicData, pin });
-	await button('Generate').click();
+	await render(InvitationDesign, publicData);
+	await button('Orchard').click();
+	await expect.element(button('Use default')).toHaveAttribute('aria-pressed', 'true');
+	await button('From template').click();
+	expect(requests).toHaveLength(0);
+	await button('Save design').click();
 	await expect.poll(() => requests.length).toBe(1);
-	await button('Remove').click();
-	await button('Cancel').click();
-	await button('Generate').click();
+	requests[0].onPayload({ type: 'preview-error', requestId: requests[0].payload.requestId });
+	await expect.element(page.getByText('Retry with Save design', { exact: false })).toBeVisible();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	mocks.saveDesign.mockRejectedValueOnce(Error());
+	await button('Save design').click();
 	await expect.poll(() => requests.length).toBe(2);
+	requests[1].onPayload({
+		type: 'preview-image',
+		requestId: requests[1].payload.requestId,
+		image: await png()
+	});
+	await expect.element(page.getByText('Could not save.', { exact: false })).toBeVisible();
+	await expect.element(preview).toBeVisible();
+	await button('Save design').click();
+	await expect.element(page.getByText('Invitation saved.')).toBeVisible();
+	expect(requests).toHaveLength(2);
+	expect(mocks.saveDesign).toHaveBeenCalledTimes(2);
+	const [first, retry] = mocks.saveDesign.mock.calls.map(([input]) => input.linkPreview.image);
+	expect(await retry.arrayBuffer()).toEqual(await first.arrayBuffer());
+});
+
+it('locks the selection and discards late replies on teardown', async () => {
+	const requests = fakePlayer();
+	const view = await render(InvitationDesign, { ...publicData, pin });
+	await button('From template').click();
+	await button('Save design').click();
+	await expect.poll(() => requests.length).toBe(1);
+	await expect.element(button('Remove')).toBeDisabled();
+	await expect.element(button('Cancel')).toBeDisabled();
+	await expect.element(button('Orchard')).toBeDisabled();
+	await view.unmount();
 	requests[0].onPayload({
 		type: 'preview-image',
 		requestId: requests[0].payload.requestId,
 		image: await png()
 	});
-	requests[1].onPayload({ type: 'preview-error', requestId: requests[1].payload.requestId });
-	await expect
-		.element(page.getByText('This template could not generate', { exact: false }))
-		.toBeVisible();
-	expect(preview.query()).toBeNull();
-	expect(button('Save preview').query()).toBeNull();
+	await new Promise(requestAnimationFrame);
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 });
 
@@ -543,7 +666,8 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	await expect.element(page.getByText('Saved preview unavailable.')).toBeVisible();
 	const timeouts = vi.spyOn(window, 'setTimeout');
 	try {
-		await button('Generate').click();
+		await button('From template').click();
+		await button('Save design').click();
 		await expect.poll(() => requests.length).toBe(1);
 		const deadline = timeouts.mock.calls.find(([, ms]) => ms === 15000)?.[0];
 		expect(deadline).toBeTypeOf('function');
@@ -554,8 +678,8 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	await expect
 		.element(page.getByText('The preview took too long.', { exact: false }))
 		.toBeVisible();
-	await expect.element(button('Generate')).toBeEnabled();
-	await button('Generate').click();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	await button('Save design').click();
 	await expect.poll(() => requests.length).toBe(2);
 	expect(requests[0].payload.requestId).not.toBe(requests[1].payload.requestId);
 	requests[0].onPayload({
@@ -566,7 +690,7 @@ it('expires an unsupported generation and lets the host retry or reset a missing
 	requests[1].onPayload({ type: 'preview-error', requestId: requests[1].payload.requestId });
 	await button('Use default').click();
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
-	await button('Save preview').click();
+	await button('Save design').click();
 	expect(mocks.saveDesign.mock.calls[0][0].linkPreview).toEqual({ mode: 'default' });
 });
 
@@ -591,17 +715,20 @@ it('ignores a queued player stop after its render request has resolved', async (
 		host: { stopAll: vi.fn() }
 	});
 	await render(InvitationDesign, { ...publicData, pin });
-	await button('Generate').click();
+	await button('From template').click();
+	await button('Save design').click();
 	await expect
 		.element(page.getByText('This template could not generate', { exact: false }))
 		.toBeVisible();
-	await expect.element(button('Generate')).toBeEnabled();
+	await expect.element(button('Save design')).toBeEnabled();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
 });
 
 it('reports an unusable generated image separately from a refusal', async () => {
 	const requests = fakePlayer();
 	await render(InvitationDesign, { ...publicData, pin });
-	await button('Generate').click();
+	await button('From template').click();
+	await button('Save design').click();
 	await expect.poll(() => requests.length).toBe(1);
 	requests[0].onPayload({
 		type: 'preview-image',
@@ -612,11 +739,14 @@ it('reports an unusable generated image separately from a refusal', async () => 
 		.element(page.getByText('This template returned an unusable image.', { exact: false }))
 		.toBeVisible();
 	expect(preview.query()).toBeNull();
+	expect(mocks.saveDesign).not.toHaveBeenCalled();
+	await expect.element(button('Save design')).toBeEnabled();
 });
 
 it('allows a center-cropped upload without player support and keeps the draft on save failure', async () => {
 	await render(InvitationDesign, { ...publicData, pin });
-	await button('Generate').click();
+	await button('From template').click();
+	await button('Save design').click();
 	await expect
 		.element(page.getByText('The preview stopped before it finished.', { exact: false }))
 		.toBeVisible();
@@ -632,7 +762,7 @@ it('allows a center-cropped upload without player support and keeps the draft on
 	await expect.element(preview).toBeVisible();
 	expect(mocks.saveDesign).not.toHaveBeenCalled();
 	mocks.saveDesign.mockRejectedValueOnce(Error());
-	await button('Save preview').click();
+	await button('Save design').click();
 	await expect.element(page.getByText('Could not save.', { exact: false })).toBeVisible();
 	const { mode, image } = mocks.saveDesign.mock.calls[0][0].linkPreview;
 	expect(mode).toBe('uploaded');
