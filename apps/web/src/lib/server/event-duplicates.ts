@@ -487,9 +487,12 @@ async function publishBuckets(
 	for (const row of rows.results) {
 		listed.set(row.uri, row.canonical);
 		if (replacing.has(row.uri)) continue;
-		// Its own delete on the change feed removes the row. Don't turn a recount into
-		// an unbounded cleanup transaction for unrelated records.
-		if (row.gone) continue;
+		if (row.gone) {
+			// A recreation may supersede this copy's delete before the feed sees it. Drop its
+			// old membership with the departing winner so an identical recreation is relisted.
+			if (row.canonical && replacing.has(row.canonical)) removed.push(row.uri);
+			continue;
+		}
 		add(row.bucket, {
 			uri: row.uri,
 			features: JSON.parse(row.features) as Features,
@@ -508,15 +511,35 @@ async function publishBuckets(
 		}
 	}
 	let relisted = 0;
-	const updates: [string, string | null][] = [];
-	for (const [uri, canonical] of decisions) {
-		if ((listed.get(uri) ?? null) === canonical) continue;
-		relisted++;
-		if (!replacing.has(uri)) updates.push([uri, canonical]);
+	// Keep each winner swap atomic, even for recounts: a deleted RSVP can replace the
+	// triggering version before a retry and leave two copies pointing at one another.
+	type Update = [string, string | null];
+	const groups: Update[][] = [];
+	let pending: Update[] = [];
+	let updateCount = 0;
+	for (const members of byBucket.values()) {
+		const updates: Update[] = [];
+		for (const { uri } of members) {
+			const canonical = decisions.get(uri) ?? null;
+			if ((listed.get(uri) ?? null) === canonical) continue;
+			relisted++;
+			if (!replacing.has(uri)) updates.push([uri, canonical]);
+		}
+		if (pending.length && pending.length + updates.length > WRITE_GROUP) {
+			groups.push(pending);
+			pending = [];
+		}
+		pending.push(...updates);
+		updateCount += updates.length;
 	}
+	if (pending.length) groups.push(pending);
 	// Count rows, not statements. Split independent edits before committing, recomputing the
 	// second half against the first if they share a bucket. Never tear one move in two.
-	if (changes.length + updates.length > WRITE_GROUP && changes.length > 1 && buckets.length > 1) {
+	if (
+		changes.length + removed.length + updateCount > WRITE_GROUP &&
+		changes.length > 1 &&
+		buckets.length > 1
+	) {
 		let total = 0;
 		for (const half of chunks(changes, Math.ceil(changes.length / 2))) {
 			total += await publishBuckets(db, touchedBuckets(half), half, token, oversized);
@@ -556,17 +579,17 @@ async function publishBuckets(
 				.bind(JSON.stringify(chunk), token)
 		);
 	}
-	for (const chunk of chunks(updates, WRITE_GROUP)) {
-		const update = db
-			.prepare(
-				`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
+	for (const group of groups) {
+		const statements = chunks(group, WRITE_GROUP).map((chunk) =>
+			db
+				.prepare(
+					`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
 				FROM json_each(?) j WHERE event_dedup.uri = json_extract(j.value, '$[0]') AND ${HOLDS_LEASE}`
-			)
-			.bind(JSON.stringify(chunk), token);
-		// An RSVP recount has no membership move to protect. Its feed position only advances
-		// after all chunks succeed, so an interruption replays any unfinished decisions.
-		if (!changes.length) await db.batch([update]);
-		else writes.push(update);
+				)
+				.bind(JSON.stringify(chunk), token)
+		);
+		if (!changes.length) await db.batch(statements);
+		else writes.push(...statements);
 	}
 	if (writes.length) await db.batch(writes);
 	return relisted;

@@ -65,13 +65,14 @@ async function remove(did: string, rkey: string) {
 	);
 }
 async function answer(n: number, subject: string) {
+	const rkey = `rsvp-${++clock}`;
 	await ingestRecords(
 		db,
 		[
 			createIngestEvent({
 				did: FAN(n),
 				collection: RSVP,
-				rkey: `rsvp-${++clock}`,
+				rkey,
 				cid: `cid-${clock}`,
 				operation: 'create',
 				timeUs: ++clock,
@@ -85,6 +86,7 @@ async function answer(n: number, subject: string) {
 		],
 		contrail.config
 	);
+	return rkey;
 }
 
 /** When show `n` starts: 02:00 UTC on a November night, which is 20:00 the evening before in
@@ -387,6 +389,60 @@ describe('copies of an event in the shared lists', () => {
 		for (const winner of winners) await remove(VENUE, winner.split('/').at(-1)!);
 		await reconcileEvents(measured, winners);
 		expect(sizes).toEqual([90, 90, 90, 90]);
+	});
+
+	it('relists a restored copy whose winner moved before its delete was consumed', async () => {
+		await refreshEventDuplicates(db);
+		await remove(MIRROR, 'm7');
+		await put(VENUE, 'v7', show(8));
+		// Only the move reached this step. The mirror then replaces its delete with a create.
+		await reconcileEvents(db, [uri(VENUE, 'v7')]);
+		await put(MIRROR, 'm7', mirrored(7));
+		await refreshEventDuplicates(db);
+		const restored = uris(await all());
+		expect(restored).toContain(uri(MIRROR, 'm7'));
+		expect(restored).not.toContain(uri(LISTING, 'l7'));
+		expect(restored).toHaveLength(SHOWS + 2);
+	});
+
+	it('cannot tear a winner swap if the triggering RSVP disappears before retry', async () => {
+		const winners: string[] = [];
+		for (const showId of [100, 101]) {
+			for (let i = 0; i < 90; i++) await put(VENUE, `swap${showId}-${pad(i)}`, show(showId));
+			winners.push(uri(VENUE, `swap${showId}-89`));
+		}
+		await refreshEventDuplicates(db);
+		await answer(1, winners[0]);
+		const lost = await answer(2, winners[1]);
+		const interrupted = { ...db };
+		await ensureEventDedupSchema(interrupted);
+		interrupted.batch = async (statements) => {
+			await db.batch(statements);
+			throw new Error('lost recount response');
+		};
+		await expect(refreshEventDuplicates(interrupted)).rejects.toThrow('lost recount response');
+		await ingestRecords(
+			db,
+			[
+				createIngestEvent({
+					did: FAN(2),
+					collection: RSVP,
+					rkey: lost,
+					operation: 'delete',
+					timeUs: ++clock
+				})
+			],
+			contrail.config
+		);
+		await refreshEventDuplicates(db);
+		const kept = (
+			await db
+				.prepare(
+					`SELECT uri FROM event_dedup WHERE canonical IS NULL AND uri LIKE '%/swap%' ORDER BY uri`
+				)
+				.all<{ uri: string }>()
+		).results;
+		expect(kept.map((row) => row.uri)).toEqual([winners[0], uri(VENUE, 'swap101-00')]);
 	});
 
 	it('recovers both buckets if interrupted just after moving a listed event', async () => {
