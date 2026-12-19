@@ -32,7 +32,8 @@ function markup(
 	description?: { description: string; facets?: Facet[] },
 	parsed = false,
 	custom = false,
-	viewport = custom
+	viewport = custom,
+	canEditAsGroup = false
 ) {
 	const did = custom ? 'did:plc:257wekqxg4hyapkq6k47igmp' : 'did:plc:host';
 	const record = {
@@ -105,6 +106,7 @@ function markup(
 					},
 					viewerRsvpStatus: null,
 					viewerRsvpRkey: null,
+					canEditAsGroup,
 					parentEvent: null,
 					parentEventActor: null,
 					vod: null,
@@ -171,6 +173,16 @@ it('does not server-render native content before custom playback', () => {
 		'Design invitation'
 	);
 	expect(markup()).not.toContain('Open invitation');
+});
+
+describe("a group's event page", () => {
+	it("sends those who post for the group to the group's edit form, and others nowhere", () => {
+		const html = markup(undefined, undefined, false, undefined, false, false, false, true);
+		expect(html).toContain('Edit event');
+		expect(html).toContain('href="/groups/did:plc:host/events/event/edit"');
+		expect(markup()).not.toContain('Edit event');
+		expect(markup()).not.toContain('/events/event/edit');
+	});
 });
 
 describe('event description security', () => {
