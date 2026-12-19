@@ -156,7 +156,8 @@ export async function loadMembersOnlyEventPage({
 		loggedIn: true,
 		/** Their own sign-in may RSVP; a link's admin without it is told how. */
 		canRsvp: holdsGuestGrant(person.scope),
-		/** Only the group's own: a member's event is edited where they posted it, in atmo.garden. */
+		/** Only the group's own, through a link. A member's event is edited by its author, who the view
+		 *  offers Edit itself (rsvp-adapter.ts): only they can write it. */
 		canEdit: own && Boolean(group.linked?.can.membersOnly)
 	};
 }

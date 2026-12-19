@@ -74,10 +74,38 @@ export const JOIN_SCOPES: readonly string[] = [
 	...MEMBERS_ONLY_PERSON_SCOPES
 ];
 
+/** A member changing the event they posted in a group's calendar: their own record there, written
+ *  with their own session, as atmo.garden writes it. Named to the calendar's `self` and to the event
+ *  collection alone, for any group, since a client's metadata names its scopes once for all of them.
+ *  Not part of joining: asked for only when someone sets out to edit such an event, since a member
+ *  who only reads and answers has no use for it. The group's host still decides, at each write,
+ *  whether the member may write there. */
+export const MEMBER_EVENT_SCOPE = `space:${CALENDAR_SPACE_TYPE}?authority=*&skey=${SELF_KEY}&collection=${GROUP_EVENT_COLLECTION}&action=read&action=create&action=update&action=delete`;
+
+/** What the person is asked for when they set out to edit an event they posted in a group. */
+export const MEMBER_EVENT_SCOPES: readonly string[] = [MEMBER_EVENT_SCOPE];
+
 /** Declared in the person's client metadata while groups are on; each asked for only when they
  *  first act in a group, never at sign-in. Private events declare the guest scope too: the OAuth
  *  config declares it once. */
-export const GROUP_PERSON_SCOPES: readonly string[] = [...PARTICIPATE_SCOPES, GUEST_SCOPE];
+export const GROUP_PERSON_SCOPES: readonly string[] = [
+	...PARTICIPATE_SCOPES,
+	GUEST_SCOPE,
+	MEMBER_EVENT_SCOPE
+];
+
+/** Whether the person's own sign-in lets atmo change their own events in `groupDid`'s calendar:
+ *  every write an edit makes, and the read of the record it starts from. */
+export function holdsMemberEventGrant(scope: string, groupDid: string, personDid: string): boolean {
+	const query = {
+		space: { authority: groupDid, type: CALENDAR_SPACE_TYPE, key: SELF_KEY },
+		self: personDid,
+		collection: GROUP_EVENT_COLLECTION
+	};
+	return (['read', 'create', 'update'] as const).every((action) =>
+		holdsSpace(scope, { ...query, action })
+	);
+}
 
 /** Whether the person's sign-in holds all a group page asks of it: the spec's set as a PDS hands it
  *  back expanded, or the same grants one by one, with "your groups" and their own request read

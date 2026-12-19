@@ -135,7 +135,7 @@ describe("a member's RSVP to a members-only event", () => {
 		expect(adapter.urls?.event?.(GROUP, RKEY)).toBe(`/(app)/groups/${GROUP}/events/${RKEY}`);
 	});
 
-	it("names a member's event by its author too, under the group, and offers no edit of it", async () => {
+	it("names a member's event by its author too, under the group, and offers no edit of it to anyone else", async () => {
 		const ALICE = 'did:plc:alice';
 		const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, viewer, ALICE);
 		// The kit asks with the host it shows, the member: the address stays under the group.
@@ -154,5 +154,19 @@ describe("a member's RSVP to a members-only event", () => {
 			author: ALICE,
 			viewerDid: BOB
 		});
+	});
+
+	it("offers the author, and no one else, an edit of a member's own event, under the group", () => {
+		const ALICE = 'did:plc:alice';
+		const own = createMembersOnlyRsvpAdapter(GROUP, RKEY, { ...viewer, did: ALICE }, ALICE);
+		expect(own.urls?.edit?.('alice.test', RKEY)).toBe(
+			`/(app)/groups/${GROUP}/events/${ALICE}/${RKEY}/edit`
+		);
+		// Neither another member nor someone not signed in, nor an admin: the group's link cannot
+		// write a member's repo.
+		for (const other of [viewer, { ...viewer, did: null }]) {
+			const adapter = createMembersOnlyRsvpAdapter(GROUP, RKEY, other, ALICE);
+			expect(adapter.urls?.edit?.('alice.test', RKEY)).toBeNull();
+		}
 	});
 });
