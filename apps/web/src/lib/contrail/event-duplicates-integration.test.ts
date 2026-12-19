@@ -4,7 +4,11 @@ import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { config } from '../contrail.config';
 import { refreshCitySnapshot } from '../server/cities';
-import { ensureEventDedupSchema, refreshEventDuplicates } from '../server/event-duplicates';
+import {
+	ensureEventDedupSchema,
+	reconcileEvents,
+	refreshEventDuplicates
+} from '../server/event-duplicates';
 import {
 	PAGE_SIZE,
 	cityQuery,
@@ -158,6 +162,8 @@ async function walk(page: (cursor: string | null) => Promise<EventsPage>) {
 }
 const uris = (pages: EventsPage[]) => pages.flatMap(({ events }) => events.map((e) => e.uri));
 const all = () => walk((cursor) => eventsQuery(client, { popular: false }, cursor));
+const changes = async () =>
+	(await db.prepare('SELECT total_changes() AS n').first<{ n: number }>())!.n;
 
 beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ['Date'] });
@@ -316,8 +322,6 @@ describe('copies of an event in the shared lists', () => {
 
 	it('writes each new copy once, including its listing decision, and none on replay', async () => {
 		await ensureEventDedupSchema(db);
-		const changes = async () =>
-			(await db.prepare('SELECT total_changes() AS n').first<{ n: number }>())!.n;
 		const before = await changes();
 		await refreshEventDuplicates(db);
 		const filled = await changes();
@@ -330,6 +334,59 @@ describe('copies of an event in the shared lists', () => {
 		await refreshEventDuplicates(db);
 		expect((await changes()) - replay).toBe(2);
 		expect(uris(await all())).toHaveLength(SHOWS + 2);
+	});
+
+	it('never writes provisional winners for a known oversized first fill', async () => {
+		const copies: string[] = [];
+		for (let i = 0; i < 201; i++) {
+			await put(VENUE, `large${i}`, show(100));
+			copies.push(uri(VENUE, `large${i}`));
+		}
+		await ensureEventDedupSchema(db);
+		const before = await changes();
+		await reconcileEvents(db, copies);
+		expect((await changes()) - before).toBe(201);
+		expect(
+			await db.prepare('SELECT COUNT(*) AS n FROM event_dedup WHERE canonical IS NULL').first()
+		).toEqual({ n: 201 });
+	});
+
+	it('bounds writes when many independent buckets change winners together', async () => {
+		const copies: string[] = [];
+		const winners: string[] = [];
+		for (let showId = 100; showId < 104; showId++) {
+			for (let i = 0; i < 90; i++) {
+				const rkey = `copy${showId}-${i}`;
+				await put(VENUE, rkey, show(showId));
+				copies.push(uri(VENUE, rkey));
+				if (i === 89) winners.push(uri(VENUE, rkey));
+			}
+		}
+		await reconcileEvents(db, copies);
+		for (const winner of winners) await answer(1, winner);
+		const measured = { ...db };
+		await ensureEventDedupSchema(measured);
+		const sizes: number[] = [];
+		measured.batch = async (statements) => {
+			const before = await changes();
+			const result = await db.batch(statements);
+			sizes.push((await changes()) - before);
+			return result;
+		};
+		await reconcileEvents(measured, [], winners);
+		expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+		expect(sizes.reduce((a, b) => a + b, 0)).toBe(360);
+		const kept = await db
+			.prepare('SELECT uri FROM event_dedup WHERE canonical IS NULL ORDER BY uri')
+			.all<{ uri: string }>();
+		expect(kept.results.map((row) => row.uri)).toEqual(winners);
+
+		// These membership changes also have to relist 89 neighbours per bucket. Each
+		// deletion and its relists belong together, not all four buckets in one batch.
+		sizes.length = 0;
+		for (const winner of winners) await remove(VENUE, winner.split('/').at(-1)!);
+		await reconcileEvents(measured, winners);
+		expect(sizes).toEqual([90, 90, 90, 90]);
 	});
 
 	it('recovers both buckets if interrupted just after moving a listed event', async () => {

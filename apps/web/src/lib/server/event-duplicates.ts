@@ -440,6 +440,16 @@ function chunks<T>(values: T[], size: number): T[][] {
 }
 
 type Change = { uri: string; previous?: string; next: (Member & { bucket: string }) | null };
+const WRITE_GROUP = 100;
+
+function touchedBuckets(changes: Change[]) {
+	const buckets = new Set<string>();
+	for (const { previous, next } of changes) {
+		if (previous) buckets.add(previous);
+		if (next) buckets.add(next.bucket);
+	}
+	return [...buckets];
+}
 
 // Check inside the same transaction, not in a separate read before it. A builder may resume
 // after a successor has already claimed and released the lease.
@@ -452,8 +462,9 @@ async function publishBuckets(
 	db: Database,
 	buckets: string[],
 	changes: Change[],
-	token: string | null
-) {
+	token: string | null,
+	oversized: ReadonlySet<string>
+): Promise<number> {
 	const rows = await db
 		.prepare(
 			`SELECT d.uri, d.bucket, d.ends, d.features, d.canonical, r.count_rsvp AS rsvps,
@@ -476,10 +487,9 @@ async function publishBuckets(
 	for (const row of rows.results) {
 		listed.set(row.uri, row.canonical);
 		if (replacing.has(row.uri)) continue;
-		if (row.gone) {
-			removed.push(row.uri);
-			continue;
-		}
+		// Its own delete on the change feed removes the row. Don't turn a recount into
+		// an unbounded cleanup transaction for unrelated records.
+		if (row.gone) continue;
 		add(row.bucket, {
 			uri: row.uri,
 			features: JSON.parse(row.features) as Features,
@@ -490,8 +500,28 @@ async function publishBuckets(
 	}
 	for (const { next } of changes) if (next) add(next.bucket, next);
 	const decisions = new Map<string, string | null>();
-	for (const members of byBucket.values()) {
-		for (const [uri, canonical] of assignCanonical(members)) decisions.set(uri, canonical);
+	for (const [bucket, members] of byBucket) {
+		if (oversized.has(bucket)) {
+			for (const member of members) decisions.set(member.uri, null);
+		} else {
+			for (const [uri, canonical] of assignCanonical(members)) decisions.set(uri, canonical);
+		}
+	}
+	let relisted = 0;
+	const updates: [string, string | null][] = [];
+	for (const [uri, canonical] of decisions) {
+		if ((listed.get(uri) ?? null) === canonical) continue;
+		relisted++;
+		if (!replacing.has(uri)) updates.push([uri, canonical]);
+	}
+	// Count rows, not statements. Split independent edits before committing, recomputing the
+	// second half against the first if they share a bucket. Never tear one move in two.
+	if (changes.length + updates.length > WRITE_GROUP && changes.length > 1 && buckets.length > 1) {
+		let total = 0;
+		for (const half of chunks(changes, Math.ceil(changes.length / 2))) {
+			total += await publishBuckets(db, touchedBuckets(half), half, token, oversized);
+		}
+		return total;
 	}
 	for (const { uri, next } of changes) {
 		if (!next) {
@@ -516,15 +546,8 @@ async function publishBuckets(
 				)
 		);
 	}
-	let relisted = 0;
-	const updates: [string, string | null][] = [];
-	for (const [uri, canonical] of decisions) {
-		if ((listed.get(uri) ?? null) === canonical) continue;
-		relisted++;
-		if (!replacing.has(uri)) updates.push([uri, canonical]);
-	}
 	// One move may change many neighbours. Keep the statements small and keyed by URI.
-	for (const chunk of chunks(removed, 100)) {
+	for (const chunk of chunks(removed, WRITE_GROUP)) {
 		writes.push(
 			db
 				.prepare(
@@ -533,15 +556,17 @@ async function publishBuckets(
 				.bind(JSON.stringify(chunk), token)
 		);
 	}
-	for (const chunk of chunks(updates, 100)) {
-		writes.push(
-			db
-				.prepare(
-					`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
-					FROM json_each(?) j WHERE event_dedup.uri = json_extract(j.value, '$[0]') AND ${HOLDS_LEASE}`
-				)
-				.bind(JSON.stringify(chunk), token)
-		);
+	for (const chunk of chunks(updates, WRITE_GROUP)) {
+		const update = db
+			.prepare(
+				`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
+				FROM json_each(?) j WHERE event_dedup.uri = json_extract(j.value, '$[0]') AND ${HOLDS_LEASE}`
+			)
+			.bind(JSON.stringify(chunk), token);
+		// An RSVP recount has no membership move to protect. Its feed position only advances
+		// after all chunks succeed, so an interruption replays any unfinished decisions.
+		if (!changes.length) await db.batch([update]);
+		else writes.push(update);
 	}
 	if (writes.length) await db.batch(writes);
 	return relisted;
@@ -607,13 +632,19 @@ export async function reconcileEvents(
 	// Keep copies together where possible, rather than writing one provisional winner per author.
 	const key = (change: Change) => change.next?.bucket ?? change.previous ?? '';
 	changes.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
-	for (const group of chunks(changes, 100)) {
-		const buckets = new Set<string>();
-		for (const { previous, next } of group) {
-			if (previous) buckets.add(previous);
-			if (next) buckets.add(next.bucket);
-		}
-		relisted += await publishBuckets(db, [...buckets], group, token);
+	// A first fill can span several transactions. If the incoming members alone exceed
+	// the cutoff, don't collapse the first groups just to undo it in the last one.
+	const incoming = new Map<string, number>();
+	const oversized = new Set<string>();
+	for (const { next } of changes) {
+		if (!next) continue;
+		const count = (incoming.get(next.bucket) ?? 0) + 1;
+		incoming.set(next.bucket, count);
+		if (count > MAX_BUCKET) oversized.add(next.bucket);
+	}
+	for (const group of chunks(changes, WRITE_GROUP)) {
+		const buckets = touchedBuckets(group);
+		relisted += await publishBuckets(db, buckets, group, token, oversized);
 		for (const bucket of buckets) refreshed.add(bucket);
 	}
 	const buckets = new Set<string>();
@@ -628,7 +659,7 @@ export async function reconcileEvents(
 		for (const { bucket } of stored.results) if (!refreshed.has(bucket)) buckets.add(bucket);
 	}
 	for (const chunk of chunks([...buckets], 200))
-		relisted += await publishBuckets(db, chunk, [], token);
+		relisted += await publishBuckets(db, chunk, [], token, oversized);
 	return { changed: changes.length, relisted };
 }
 
