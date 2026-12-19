@@ -374,6 +374,8 @@ export function notDuplicateSql(alias = 'r'): string {
 
 type FieldRow = {
 	uri: string;
+	rsvps: number;
+	timeUs: number;
 	name: unknown;
 	startsAt: unknown;
 	endsAt: unknown;
@@ -392,7 +394,7 @@ type FieldRow = {
 type StoredRow = { uri: string; bucket: string; ends: number; features: string };
 type VersionRow = { uri: string; collection: string; indexed_at: number };
 
-const FIELDS = `SELECT r.uri,
+const FIELDS = `SELECT r.uri, r.count_rsvp AS rsvps, r.time_us AS timeUs,
 	json_extract(r.record, '$.name') AS name,
 	json_extract(r.record, '$.startsAt') AS startsAt,
 	json_extract(r.record, '$.endsAt') AS endsAt,
@@ -437,8 +439,161 @@ function chunks<T>(values: T[], size: number): T[][] {
 	return out;
 }
 
-async function inChunks(db: Database, statements: ReturnType<Database['prepare']>[]) {
-	for (const chunk of chunks(statements, 100)) await db.batch(chunk);
+type Change = { uri: string; previous?: string; next: (Member & { bucket: string }) | null };
+const WRITE_GROUP = 100;
+
+function touchedBuckets(changes: Change[]) {
+	const buckets = new Set<string>();
+	for (const { previous, next } of changes) {
+		if (previous) buckets.add(previous);
+		if (next) buckets.add(next.bucket);
+	}
+	return [...buckets];
+}
+
+// Check inside the same transaction, not in a separate read before it. A builder may resume
+// after a successor has already claimed and released the lease.
+const HOLDS_LEASE = 'EXISTS (SELECT 1 FROM event_dedup_state WHERE id = 1 AND lease_token IS ?)';
+
+/** Decide against the proposed membership before writing anything. A move, its old bucket's
+ * replacement and its new bucket's winner must commit together: after a crash the change feed
+ * can replay the URI, but cannot tell us which bucket it used to belong to. */
+async function publishBuckets(
+	db: Database,
+	buckets: string[],
+	changes: Change[],
+	token: string | null,
+	oversized: ReadonlySet<string>
+): Promise<number> {
+	const rows = await db
+		.prepare(
+			`SELECT d.uri, d.bucket, d.ends, d.features, d.canonical, r.count_rsvp AS rsvps,
+				r.time_us AS timeUs, r.uri IS NULL AS gone
+			FROM event_dedup d LEFT JOIN records_event r ON r.uri = d.uri
+			WHERE d.bucket IN (SELECT value FROM json_each(?))`
+		)
+		.bind(JSON.stringify(buckets))
+		.all<StoredRow & { canonical: string | null; rsvps: number; timeUs: number; gone: number }>();
+	const replacing = new Set(changes.map(({ uri }) => uri));
+	const listed = new Map<string, string | null>();
+	const byBucket = new Map<string, Member[]>();
+	function add(bucket: string, member: Member) {
+		let members = byBucket.get(bucket);
+		if (!members) byBucket.set(bucket, (members = []));
+		members.push(member);
+	}
+	const writes: ReturnType<Database['prepare']>[] = [];
+	const removed: string[] = [];
+	for (const row of rows.results) {
+		listed.set(row.uri, row.canonical);
+		if (replacing.has(row.uri)) continue;
+		if (row.gone) {
+			// A recreation can supersede this delete. A departing member may have been the
+			// only bridge to the winner, so invalidate absent losers throughout the changed
+			// bucket, not just direct dependents. Oversized buckets have no losers.
+			if (changes.length && row.canonical) removed.push(row.uri);
+			continue;
+		}
+		add(row.bucket, {
+			uri: row.uri,
+			features: JSON.parse(row.features) as Features,
+			ends: Number(row.ends),
+			rsvps: Number(row.rsvps ?? 0),
+			timeUs: Number(row.timeUs ?? 0)
+		});
+	}
+	for (const { next } of changes) if (next) add(next.bucket, next);
+	const decisions = new Map<string, string | null>();
+	for (const [bucket, members] of byBucket) {
+		if (oversized.has(bucket)) {
+			for (const member of members) decisions.set(member.uri, null);
+		} else {
+			for (const [uri, canonical] of assignCanonical(members)) decisions.set(uri, canonical);
+		}
+	}
+	let relisted = 0;
+	// Keep each winner swap atomic, even for recounts: a deleted RSVP can replace the
+	// triggering version before a retry and leave two copies pointing at one another.
+	type Update = [string, string | null];
+	const groups: Update[][] = [];
+	let pending: Update[] = [];
+	let updateCount = 0;
+	for (const members of byBucket.values()) {
+		const updates: Update[] = [];
+		for (const { uri } of members) {
+			const canonical = decisions.get(uri) ?? null;
+			if ((listed.get(uri) ?? null) === canonical) continue;
+			relisted++;
+			if (!replacing.has(uri)) updates.push([uri, canonical]);
+		}
+		if (pending.length && pending.length + updates.length > WRITE_GROUP) {
+			groups.push(pending);
+			pending = [];
+		}
+		pending.push(...updates);
+		updateCount += updates.length;
+	}
+	if (pending.length) groups.push(pending);
+	// Count rows, not statements. Split independent edits before committing, recomputing the
+	// second half against the first if they share a bucket. Never tear one move in two.
+	if (
+		changes.length + removed.length + updateCount > WRITE_GROUP &&
+		changes.length > 1 &&
+		buckets.length > 1
+	) {
+		let total = 0;
+		for (const half of chunks(changes, Math.ceil(changes.length / 2))) {
+			total += await publishBuckets(db, touchedBuckets(half), half, token, oversized);
+		}
+		return total;
+	}
+	for (const { uri, next } of changes) {
+		if (!next) {
+			removed.push(uri);
+			continue;
+		}
+		writes.push(
+			db
+				.prepare(
+					`INSERT INTO event_dedup (uri, bucket, ends, features, canonical)
+					SELECT ?, ?, ?, ?, ? WHERE ${HOLDS_LEASE}
+					ON CONFLICT(uri) DO UPDATE SET bucket = excluded.bucket, ends = excluded.ends,
+						features = excluded.features, canonical = excluded.canonical`
+				)
+				.bind(
+					uri,
+					next.bucket,
+					next.ends,
+					JSON.stringify(next.features),
+					decisions.get(uri) ?? null,
+					token
+				)
+		);
+	}
+	// One move may change many neighbours. Keep the statements small and keyed by URI.
+	for (const chunk of chunks(removed, WRITE_GROUP)) {
+		writes.push(
+			db
+				.prepare(
+					`DELETE FROM event_dedup WHERE uri IN (SELECT value FROM json_each(?)) AND ${HOLDS_LEASE}`
+				)
+				.bind(JSON.stringify(chunk), token)
+		);
+	}
+	for (const group of groups) {
+		const statements = chunks(group, WRITE_GROUP).map((chunk) =>
+			db
+				.prepare(
+					`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
+				FROM json_each(?) j WHERE event_dedup.uri = json_extract(j.value, '$[0]') AND ${HOLDS_LEASE}`
+				)
+				.bind(JSON.stringify(chunk), token)
+		);
+		if (!changes.length) await db.batch(statements);
+		else writes.push(...statements);
+	}
+	if (writes.length) await db.batch(writes);
+	return relisted;
 }
 
 /**
@@ -451,14 +606,12 @@ export async function reconcileEvents(
 	db: Database,
 	events: string[],
 	recount: string[] = [],
-	now = Date.now()
+	now = Date.now(),
+	token: string | null = null
 ): Promise<{ changed: number; relisted: number }> {
 	await ensureEventDedupSchema(db);
-	const touched = unique([...events, ...recount]);
-	if (!touched.length) return { changed: 0, relisted: 0 };
-	const buckets = new Set<string>();
-	const writes: ReturnType<Database['prepare']>[] = [];
-	let changed = 0;
+	if (!events.length && !recount.length) return { changed: 0, relisted: 0 };
+	const changes: Change[] = [];
 
 	for (const chunk of chunks(unique(events), 500)) {
 		const list = JSON.stringify(chunk);
@@ -488,24 +641,37 @@ export async function reconcileEvents(
 				Number(old.ends) === entry.ends
 			)
 				continue;
-			changed++;
-			if (old) buckets.add(old.bucket);
-			if (entry) {
-				buckets.add(entry.bucket);
-				writes.push(
-					db
-						.prepare(
-							`INSERT INTO event_dedup (uri, bucket, ends, features) VALUES (?, ?, ?, ?)
-							ON CONFLICT(uri) DO UPDATE SET bucket = excluded.bucket,
-								ends = excluded.ends, features = excluded.features`
-						)
-						.bind(uri, entry.bucket, entry.ends, features)
-				);
-			} else {
-				writes.push(db.prepare('DELETE FROM event_dedup WHERE uri = ?').bind(uri));
-			}
+			changes.push({
+				uri,
+				previous: old?.bucket,
+				next:
+					entry && row
+						? { ...entry, uri, rsvps: Number(row.rsvps ?? 0), timeUs: Number(row.timeUs ?? 0) }
+						: null
+			});
 		}
 	}
+	let relisted = 0;
+	const refreshed = new Set<string>();
+	// Keep copies together where possible, rather than writing one provisional winner per author.
+	const key = (change: Change) => change.next?.bucket ?? change.previous ?? '';
+	changes.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+	// A first fill can span several transactions. If the incoming members alone exceed
+	// the cutoff, don't collapse the first groups just to undo it in the last one.
+	const incoming = new Map<string, number>();
+	const oversized = new Set<string>();
+	for (const { next } of changes) {
+		if (!next) continue;
+		const count = (incoming.get(next.bucket) ?? 0) + 1;
+		incoming.set(next.bucket, count);
+		if (count > MAX_BUCKET) oversized.add(next.bucket);
+	}
+	for (const group of chunks(changes, WRITE_GROUP)) {
+		const buckets = touchedBuckets(group);
+		relisted += await publishBuckets(db, buckets, group, token, oversized);
+		for (const bucket of buckets) refreshed.add(bucket);
+	}
+	const buckets = new Set<string>();
 	for (const chunk of chunks(unique(recount), 500)) {
 		const stored = await db
 			.prepare(
@@ -514,59 +680,11 @@ export async function reconcileEvents(
 			)
 			.bind(JSON.stringify(chunk))
 			.all<{ bucket: string }>();
-		for (const { bucket } of stored.results) buckets.add(bucket);
+		for (const { bucket } of stored.results) if (!refreshed.has(bucket)) buckets.add(bucket);
 	}
-	await inChunks(db, writes);
-
-	// `count_rsvp` is the column contrail keeps for the event's `rsvps` relation.
-	const relists: ReturnType<Database['prepare']>[] = [];
-	for (const chunk of chunks([...buckets], 200)) {
-		const rows = await db
-			.prepare(
-				`SELECT d.uri, d.bucket, d.ends, d.features, d.canonical, r.count_rsvp AS rsvps,
-					r.time_us AS timeUs, r.uri IS NULL AS gone
-				FROM event_dedup d LEFT JOIN records_event r ON r.uri = d.uri
-				WHERE d.bucket IN (SELECT value FROM json_each(?))`
-			)
-			.bind(JSON.stringify(chunk))
-			.all<{
-				uri: string;
-				bucket: string;
-				ends: number;
-				features: string;
-				canonical: string | null;
-				rsvps: number | null;
-				timeUs: number | null;
-				gone: number;
-			}>();
-		const byBucket = new Map<string, { members: Member[]; listed: Map<string, string | null> }>();
-		for (const row of rows.results) {
-			if (row.gone) {
-				relists.push(db.prepare('DELETE FROM event_dedup WHERE uri = ?').bind(row.uri));
-				continue;
-			}
-			let bucket = byBucket.get(row.bucket);
-			if (!bucket) byBucket.set(row.bucket, (bucket = { members: [], listed: new Map() }));
-			bucket.members.push({
-				uri: row.uri,
-				features: JSON.parse(row.features) as Features,
-				ends: Number(row.ends),
-				rsvps: Number(row.rsvps ?? 0),
-				timeUs: Number(row.timeUs ?? 0)
-			});
-			bucket.listed.set(row.uri, row.canonical);
-		}
-		for (const { members, listed } of byBucket.values()) {
-			for (const [uri, canonical] of assignCanonical(members)) {
-				if ((listed.get(uri) ?? null) === canonical) continue;
-				relists.push(
-					db.prepare('UPDATE event_dedup SET canonical = ? WHERE uri = ?').bind(canonical, uri)
-				);
-			}
-		}
-	}
-	await inChunks(db, relists);
-	return { changed, relisted: relists.length };
+	for (const chunk of chunks([...buckets], 200))
+		relisted += await publishBuckets(db, chunk, [], token, oversized);
+	return { changed: changes.length, relisted };
 }
 
 type Position = { at: number; uri: string };
@@ -581,7 +699,8 @@ async function step(
 	db: Database,
 	now: number,
 	limit: number,
-	from: Position
+	from: Position,
+	token: string
 ): Promise<Position | null> {
 	// (operation, indexed_at) is the one index contrail keeps on write time, so each kind of
 	// write is a range of it.
@@ -630,7 +749,7 @@ async function step(
 			.all<{ uri: string | null }>();
 		for (const { uri } of subjects.results) if (uri) recount.add(uri);
 	}
-	await reconcileEvents(db, [...events], [...recount], now);
+	await reconcileEvents(db, [...events], [...recount], now, token);
 	return end;
 }
 
@@ -642,28 +761,34 @@ async function step(
  * The saved position never passes `now - OVERLAP_US`: rows can still commit behind it up to
  * there, so that stretch is read again by the next run.
  */
-async function follow(db: Database, now: number, limit: number, deadline: number): Promise<void> {
+async function follow(
+	db: Database,
+	now: number,
+	limit: number,
+	deadline: number,
+	token: string
+): Promise<Position | undefined> {
 	const state = await db
 		.prepare('SELECT changes_at, changes_uri FROM event_dedup_state WHERE id = 1')
 		.first<{ changes_at: number; changes_uri: string }>();
 	let saved: Position = { at: Number(state?.changes_at ?? 0), uri: state?.changes_uri ?? '' };
 	const horizon: Position = { at: now * 1000 - OVERLAP_US, uri: '' };
-	// Saved after every step, so a step that fails costs that step and not the run before it.
+	// Save each intermediate step, so a failure costs that step and not the run before it.
 	const save = async (next: Position) => {
 		if (!after(next, saved)) return;
 		await db
-			.prepare('UPDATE event_dedup_state SET changes_at = ?, changes_uri = ? WHERE id = 1')
-			.bind(next.at, next.uri)
+			.prepare(
+				'UPDATE event_dedup_state SET changes_at = ?, changes_uri = ? WHERE id = 1 AND lease_token = ?'
+			)
+			.bind(next.at, next.uri, token)
 			.run();
 		saved = next;
 	};
 	let position = saved;
 	while (Date.now() < deadline) {
-		const end = await step(db, now, limit, position);
-		if (!end) {
-			await save(horizon);
-			return;
-		}
+		const end = await step(db, now, limit, position, token);
+		// On a caught-up tick, save the final position in the lease release itself.
+		if (!end) return after(horizon, saved) ? horizon : undefined;
 		position = end;
 		await save(after(horizon, position) ? position : horizon);
 	}
@@ -706,20 +831,27 @@ export async function refreshEventDuplicates(
 		.bind(token, now + LEASE_MS, now)
 		.first<{ pruned_at: number }>();
 	if (!claim) return;
+	let final: Position | undefined;
 	try {
-		await follow(db, now, limit, deadline);
+		final = await follow(db, now, limit, deadline, token);
 		if (Number(claim.pruned_at) <= now - PRUNE_INTERVAL_MS) {
 			await db.batch([
-				db.prepare('DELETE FROM event_dedup WHERE ends < ?').bind(now - KEEP_ENDED_MS),
-				db.prepare('UPDATE event_dedup_state SET pruned_at = ? WHERE id = 1').bind(now)
+				db
+					.prepare(`DELETE FROM event_dedup WHERE ends < ? AND ${HOLDS_LEASE}`)
+					.bind(now - KEEP_ENDED_MS, token),
+				db
+					.prepare('UPDATE event_dedup_state SET pruned_at = ? WHERE id = 1 AND lease_token = ?')
+					.bind(now, token)
 			]);
 		}
 	} finally {
 		await db
 			.prepare(
-				'UPDATE event_dedup_state SET lease_token = NULL, lease_until = 0 WHERE id = 1 AND lease_token = ?'
+				`UPDATE event_dedup_state SET lease_token = NULL, lease_until = 0,
+				changes_at = COALESCE(?, changes_at), changes_uri = COALESCE(?, changes_uri)
+				WHERE id = 1 AND lease_token = ?`
 			)
-			.bind(token)
+			.bind(final?.at ?? null, final?.uri ?? null, token)
 			.run();
 	}
 }

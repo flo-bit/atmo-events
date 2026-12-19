@@ -29,6 +29,7 @@ vi.mock('./db', () => ({
 }));
 import { processBotMentions } from './process-mentions';
 import { REPLIES } from './config';
+import { getProcessed } from './db';
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -175,6 +176,16 @@ describe('the bot’s share of a tick', () => {
 			vi.restoreAllMocks();
 			vi.useRealTimers();
 		}
+	});
+
+	it('does not repeat a reply on a later tick after its outcome was saved', async () => {
+		mocks.loadEvent.mockResolvedValue({ ...going, rsvpExpected: false });
+		await processBotMentions({} as Cloudflare.Env, {} as D1Database);
+		const [receipt] = mocks.recordOutcome.mock.calls;
+		vi.mocked(getProcessed).mockResolvedValueOnce(new Set([receipt[1].notifUri]));
+		await processBotMentions({} as Cloudflare.Env, {} as D1Database);
+		expect(mocks.replyToPost).toHaveBeenCalledOnce();
+		expect(mocks.recordOutcome).toHaveBeenCalledOnce();
 	});
 
 	it('handles them all when there is time', async () => {

@@ -4,7 +4,11 @@ import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { config } from '../contrail.config';
 import { refreshCitySnapshot } from '../server/cities';
-import { refreshEventDuplicates } from '../server/event-duplicates';
+import {
+	ensureEventDedupSchema,
+	reconcileEvents,
+	refreshEventDuplicates
+} from '../server/event-duplicates';
 import {
 	PAGE_SIZE,
 	cityQuery,
@@ -61,13 +65,14 @@ async function remove(did: string, rkey: string) {
 	);
 }
 async function answer(n: number, subject: string) {
+	const rkey = `rsvp-${++clock}`;
 	await ingestRecords(
 		db,
 		[
 			createIngestEvent({
 				did: FAN(n),
 				collection: RSVP,
-				rkey: `rsvp-${++clock}`,
+				rkey,
 				cid: `cid-${clock}`,
 				operation: 'create',
 				timeUs: ++clock,
@@ -81,6 +86,7 @@ async function answer(n: number, subject: string) {
 		],
 		contrail.config
 	);
+	return rkey;
 }
 
 /** When show `n` starts: 02:00 UTC on a November night, which is 20:00 the evening before in
@@ -158,6 +164,8 @@ async function walk(page: (cursor: string | null) => Promise<EventsPage>) {
 }
 const uris = (pages: EventsPage[]) => pages.flatMap(({ events }) => events.map((e) => e.uri));
 const all = () => walk((cursor) => eventsQuery(client, { popular: false }, cursor));
+const changes = async () =>
+	(await db.prepare('SELECT total_changes() AS n').first<{ n: number }>())!.n;
 
 beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ['Date'] });
@@ -312,6 +320,196 @@ describe('copies of an event in the shared lists', () => {
 		expect(listedUris).toContain(uri(MIRROR, 'm9'));
 		expect(listedUris).not.toContain(uri(VENUE, 'v9'));
 		expect(listedUris).not.toContain(uri(LISTING, 'l9'));
+	});
+
+	it('writes each new copy once, including its listing decision, and none on replay', async () => {
+		await ensureEventDedupSchema(db);
+		const before = await changes();
+		await refreshEventDuplicates(db);
+		const filled = await changes();
+		await refreshEventDuplicates(db);
+		// Claim, daily pruning marker and checkpoint with release. No new horizon on replay.
+		expect(filled - before).toBe(SHOWS * 3 + 2 + 3);
+		const replay = await changes();
+		expect(replay - filled).toBe(2);
+		vi.setSystemTime(Date.now() + 60_000);
+		await refreshEventDuplicates(db);
+		expect((await changes()) - replay).toBe(2);
+		expect(uris(await all())).toHaveLength(SHOWS + 2);
+	});
+
+	it('never writes provisional winners for a known oversized first fill', async () => {
+		const copies: string[] = [];
+		for (let i = 0; i < 201; i++) {
+			await put(VENUE, `large${i}`, show(100));
+			copies.push(uri(VENUE, `large${i}`));
+		}
+		await ensureEventDedupSchema(db);
+		const before = await changes();
+		await reconcileEvents(db, copies);
+		expect((await changes()) - before).toBe(201);
+		expect(
+			await db.prepare('SELECT COUNT(*) AS n FROM event_dedup WHERE canonical IS NULL').first()
+		).toEqual({ n: 201 });
+	});
+
+	it('bounds writes when many independent buckets change winners together', async () => {
+		const copies: string[] = [];
+		const winners: string[] = [];
+		for (let showId = 100; showId < 104; showId++) {
+			for (let i = 0; i < 90; i++) {
+				const rkey = `copy${showId}-${i}`;
+				await put(VENUE, rkey, show(showId));
+				copies.push(uri(VENUE, rkey));
+				if (i === 89) winners.push(uri(VENUE, rkey));
+			}
+		}
+		await reconcileEvents(db, copies);
+		for (const winner of winners) await answer(1, winner);
+		const measured = { ...db };
+		await ensureEventDedupSchema(measured);
+		const sizes: number[] = [];
+		measured.batch = async (statements) => {
+			const before = await changes();
+			const result = await db.batch(statements);
+			sizes.push((await changes()) - before);
+			return result;
+		};
+		await reconcileEvents(measured, [], winners);
+		expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+		expect(sizes.reduce((a, b) => a + b, 0)).toBe(360);
+		const kept = await db
+			.prepare('SELECT uri FROM event_dedup WHERE canonical IS NULL ORDER BY uri')
+			.all<{ uri: string }>();
+		expect(kept.results.map((row) => row.uri)).toEqual(winners);
+
+		// These membership changes also have to relist 89 neighbours per bucket. Each
+		// deletion and its relists belong together, not all four buckets in one batch.
+		sizes.length = 0;
+		for (const winner of winners) await remove(VENUE, winner.split('/').at(-1)!);
+		await reconcileEvents(measured, winners);
+		expect(sizes).toEqual([90, 90, 90, 90]);
+	});
+
+	it('relists a restored copy whose winner moved before its delete was consumed', async () => {
+		await refreshEventDuplicates(db);
+		await remove(MIRROR, 'm7');
+		await put(VENUE, 'v7', show(8));
+		// Only the move reached this step. The mirror then replaces its delete with a create.
+		await reconcileEvents(db, [uri(VENUE, 'v7')]);
+		await put(MIRROR, 'm7', mirrored(7));
+		await refreshEventDuplicates(db);
+		const restored = uris(await all());
+		expect(restored).toContain(uri(MIRROR, 'm7'));
+		expect(restored).not.toContain(uri(LISTING, 'l7'));
+		expect(restored).toHaveLength(SHOWS + 2);
+	});
+
+	it('rechecks a restored copy after its only connection to the winner moves away', async () => {
+		const event = (...links: string[]) => ({
+			name: 'Bridge',
+			startsAt: utc(starts(7)),
+			uris: links.map((key) => ({ uri: `https://venue.example/${key}` }))
+		});
+		await put(VENUE, 'a', event('x'));
+		await put(MIRROR, 'b', event('y'));
+		await put(LISTING, 'c', event('x', 'y'));
+		await answer(1, uri(VENUE, 'a'));
+		await refreshEventDuplicates(db);
+		expect(uris(await all())).not.toContain(uri(MIRROR, 'b'));
+		// Checkpoint past the original RSVP so it cannot force another recount.
+		vi.setSystemTime(Date.now() + 180_000);
+		await refreshEventDuplicates(db);
+		await remove(MIRROR, 'b');
+		await put(LISTING, 'c', show(8));
+		await reconcileEvents(db, [uri(LISTING, 'c')]);
+		await put(MIRROR, 'b', event('y'));
+		await refreshEventDuplicates(db);
+		expect(uris(await all())).toEqual(expect.arrayContaining([uri(VENUE, 'a'), uri(MIRROR, 'b')]));
+	});
+
+	it('cannot tear a winner swap if the triggering RSVP disappears before retry', async () => {
+		const winners: string[] = [];
+		for (const showId of [100, 101]) {
+			for (let i = 0; i < 90; i++) await put(VENUE, `swap${showId}-${pad(i)}`, show(showId));
+			winners.push(uri(VENUE, `swap${showId}-89`));
+		}
+		await refreshEventDuplicates(db);
+		await answer(1, winners[0]);
+		const lost = await answer(2, winners[1]);
+		const interrupted = { ...db };
+		await ensureEventDedupSchema(interrupted);
+		interrupted.batch = async (statements) => {
+			await db.batch(statements);
+			throw new Error('lost recount response');
+		};
+		await expect(refreshEventDuplicates(interrupted)).rejects.toThrow('lost recount response');
+		await ingestRecords(
+			db,
+			[
+				createIngestEvent({
+					did: FAN(2),
+					collection: RSVP,
+					rkey: lost,
+					operation: 'delete',
+					timeUs: ++clock
+				})
+			],
+			contrail.config
+		);
+		await refreshEventDuplicates(db);
+		const kept = (
+			await db
+				.prepare(
+					`SELECT uri FROM event_dedup WHERE canonical IS NULL AND uri LIKE '%/swap%' ORDER BY uri`
+				)
+				.all<{ uri: string }>()
+		).results;
+		expect(kept.map((row) => row.uri)).toEqual([winners[0], uri(VENUE, 'swap101-00')]);
+	});
+
+	it('recovers both buckets if interrupted just after moving a listed event', async () => {
+		await refreshEventDuplicates(db);
+		vi.setSystemTime(Date.now() + 180_000);
+		await put(VENUE, 'v7', show(8));
+		const position = () =>
+			db.prepare('SELECT changes_at, changes_uri FROM event_dedup_state').first();
+		const before = await position();
+		const interrupted = { ...db };
+		await ensureEventDedupSchema(interrupted);
+		// Lose the response to the first data batch, not schema initialization.
+		interrupted.batch = async (statements) => {
+			await db.batch(statements);
+			throw new Error('lost batch response');
+		};
+		await expect(refreshEventDuplicates(interrupted)).rejects.toThrow('lost batch response');
+		expect(await position()).toEqual(before);
+		await refreshEventDuplicates(db);
+		const recovered = uris(await all());
+		expect(recovered).toContain(uri(MIRROR, 'm7'));
+		expect(recovered).not.toContain(uri(LISTING, 'l7'));
+		expect(recovered).toHaveLength(SHOWS + 2);
+	});
+
+	it('does not publish an expired builder’s stale rows or roll back a newer checkpoint', async () => {
+		const paused = { ...db };
+		await ensureEventDedupSchema(paused);
+		let newerPosition: unknown;
+		const position = () =>
+			db.prepare('SELECT changes_at, changes_uri, pruned_at FROM event_dedup_state').first();
+		paused.batch = async (statements) => {
+			// Tick two gets a new lease and finishes before the first data batch reaches D1.
+			if (!newerPosition) {
+				vi.setSystemTime(Date.now() + 180_000);
+				await put(VENUE, 'v7', show(8));
+				await refreshEventDuplicates(db);
+				newerPosition = await position();
+			}
+			return db.batch(statements);
+		};
+		await refreshEventDuplicates(paused);
+		expect(await position()).toEqual(newerPosition);
+		expect(uris(await all())).toContain(uri(MIRROR, 'm7'));
 	});
 
 	it('keeps the steps it finished when a later one fails', async () => {
