@@ -322,9 +322,13 @@ describe('copies of an event in the shared lists', () => {
 		await refreshEventDuplicates(db);
 		const filled = await changes();
 		await refreshEventDuplicates(db);
-		// Claim, checkpoint, daily pruning marker and release on first fill. No new horizon on replay.
-		expect(filled - before).toBe(SHOWS * 3 + 2 + 4);
-		expect((await changes()) - filled).toBe(2);
+		// Claim, daily pruning marker and checkpoint with release. No new horizon on replay.
+		expect(filled - before).toBe(SHOWS * 3 + 2 + 3);
+		const replay = await changes();
+		expect(replay - filled).toBe(2);
+		vi.setSystemTime(Date.now() + 60_000);
+		await refreshEventDuplicates(db);
+		expect((await changes()) - replay).toBe(2);
 		expect(uris(await all())).toHaveLength(SHOWS + 2);
 	});
 
@@ -349,6 +353,27 @@ describe('copies of an event in the shared lists', () => {
 		expect(recovered).toContain(uri(MIRROR, 'm7'));
 		expect(recovered).not.toContain(uri(LISTING, 'l7'));
 		expect(recovered).toHaveLength(SHOWS + 2);
+	});
+
+	it('does not publish an expired builder’s stale rows or roll back a newer checkpoint', async () => {
+		const paused = { ...db };
+		await ensureEventDedupSchema(paused);
+		let newerPosition: unknown;
+		const position = () =>
+			db.prepare('SELECT changes_at, changes_uri, pruned_at FROM event_dedup_state').first();
+		paused.batch = async (statements) => {
+			// Tick two gets a new lease and finishes before the first data batch reaches D1.
+			if (!newerPosition) {
+				vi.setSystemTime(Date.now() + 180_000);
+				await put(VENUE, 'v7', show(8));
+				await refreshEventDuplicates(db);
+				newerPosition = await position();
+			}
+			return db.batch(statements);
+		};
+		await refreshEventDuplicates(paused);
+		expect(await position()).toEqual(newerPosition);
+		expect(uris(await all())).toContain(uri(MIRROR, 'm7'));
 	});
 
 	it('keeps the steps it finished when a later one fails', async () => {
