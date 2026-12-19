@@ -25,7 +25,7 @@ function nothingElse(): never {
  *  refusal throws, so the view never shows an RSVP that was not saved, and reloads the page's data;
  *  `onRefusal` lets the page rebuild the view, which would else keep what it showed. No key is
  *  sent: the server finds their answer. `author` is who posted it: the group, or a member, whose
- *  event is answered here and edited only in atmo.garden. */
+ *  event is answered here, and edited here by its author alone. */
 export function createMembersOnlyRsvpAdapter(
 	groupDid: string,
 	rkey: string,
@@ -57,8 +57,17 @@ export function createMembersOnlyRsvpAdapter(
 							author,
 							rkey
 						}),
+			// A member's event is edited by its author alone, who is the only one who can write it.
 			edit: () =>
-				own ? resolve('/(app)/groups/[actor]/events/[rkey]/edit', { actor: groupDid, rkey }) : null
+				own
+					? resolve('/(app)/groups/[actor]/events/[rkey]/edit', { actor: groupDid, rkey })
+					: viewerDid === author
+						? resolve('/(app)/groups/[actor]/events/[author]/[rkey]/edit', {
+								actor: groupDid,
+								author,
+								rkey
+							})
+						: null
 		},
 		linkedRecords: undefined,
 		features: { delete: false, recurring: false, images: false, visibility: false },

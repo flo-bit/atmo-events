@@ -13,7 +13,10 @@ import {
 	PARTICIPATE_SCOPES,
 	YOUR_GROUPS_SCOPE,
 	JOIN_REQUEST_SCOPE,
-	holdsJoin
+	holdsJoin,
+	holdsMemberEventGrant,
+	MEMBER_EVENT_SCOPE,
+	GROUP_PERSON_SCOPES
 } from './scopes';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
@@ -295,4 +298,34 @@ describe('what joining asks for', () => {
 			expect(holdsJoin(before)).toBe(false);
 		}
 	);
+});
+
+describe("what writing a member's own events in a group's calendar asks for", () => {
+	const ALICE = 'did:plc:alice';
+	const held = (...scopes: string[]) => holdsMemberEventGrant(scopes.join(' '), GROUP, ALICE);
+
+	it("is held by the grant, and declared with the person's others, but not part of joining", () => {
+		expect(held('atproto', MEMBER_EVENT_SCOPE)).toBe(true);
+		expect(GROUP_PERSON_SCOPES).toContain(MEMBER_EVENT_SCOPE);
+		expect(JOIN_SCOPES).not.toContain(MEMBER_EVENT_SCOPE);
+	});
+
+	it('is not held by the RSVP grant alone, the event grant of their own calendars, or one that cannot write', () => {
+		expect(held('atproto', GUEST_SCOPE)).toBe(false);
+		expect(
+			held(
+				'space:community.lexicon.calendar.collection?authority=self&collection=community.lexicon.calendar.event&action=read&action=create&action=update&action=delete'
+			)
+		).toBe(false);
+		expect(held(MEMBER_EVENT_SCOPE.replace(/&action=(create|update)/g, ''))).toBe(false);
+		expect(
+			held(
+				MEMBER_EVENT_SCOPE.replace(
+					'collection=community.lexicon.calendar.event',
+					'collection=community.lexicon.calendar.rsvp'
+				)
+			)
+		).toBe(false);
+		expect(held(MEMBER_EVENT_SCOPE.replace('skey=self', 'skey=other'))).toBe(false);
+	});
 });

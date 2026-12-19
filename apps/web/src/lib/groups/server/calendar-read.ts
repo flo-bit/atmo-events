@@ -161,15 +161,16 @@ export function membersOnlyEvent(
  *  would go. Null for what isn't an event, as the event's own page has it. */
 export function storedMembersOnlyEvent(
 	groupDid: string,
-	record: SpaceRecord
+	record: SpaceRecord,
+	author = groupDid
 ): FlatEventRecord | null {
-	if (!membersOnlyEvent(groupDid, record)) return null;
+	if (!membersOnlyEvent(groupDid, record, author)) return null;
 	return {
 		...(record.value as unknown as FlatEventRecord),
 		cid: record.cid,
-		did: groupDid,
+		did: author,
 		rkey: record.rkey,
-		uri: eventUri(groupDid, groupDid, record)
+		uri: eventUri(groupDid, author, record)
 	};
 }
 
