@@ -405,6 +405,29 @@ describe('copies of an event in the shared lists', () => {
 		expect(restored).toHaveLength(SHOWS + 2);
 	});
 
+	it('rechecks a restored copy after its only connection to the winner moves away', async () => {
+		const event = (...links: string[]) => ({
+			name: 'Bridge',
+			startsAt: utc(starts(7)),
+			uris: links.map((key) => ({ uri: `https://venue.example/${key}` }))
+		});
+		await put(VENUE, 'a', event('x'));
+		await put(MIRROR, 'b', event('y'));
+		await put(LISTING, 'c', event('x', 'y'));
+		await answer(1, uri(VENUE, 'a'));
+		await refreshEventDuplicates(db);
+		expect(uris(await all())).not.toContain(uri(MIRROR, 'b'));
+		// Checkpoint past the original RSVP so it cannot force another recount.
+		vi.setSystemTime(Date.now() + 180_000);
+		await refreshEventDuplicates(db);
+		await remove(MIRROR, 'b');
+		await put(LISTING, 'c', show(8));
+		await reconcileEvents(db, [uri(LISTING, 'c')]);
+		await put(MIRROR, 'b', event('y'));
+		await refreshEventDuplicates(db);
+		expect(uris(await all())).toEqual(expect.arrayContaining([uri(VENUE, 'a'), uri(MIRROR, 'b')]));
+	});
+
 	it('cannot tear a winner swap if the triggering RSVP disappears before retry', async () => {
 		const winners: string[] = [];
 		for (const showId of [100, 101]) {

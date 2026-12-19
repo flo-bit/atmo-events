@@ -488,9 +488,10 @@ async function publishBuckets(
 		listed.set(row.uri, row.canonical);
 		if (replacing.has(row.uri)) continue;
 		if (row.gone) {
-			// A recreation may supersede this copy's delete before the feed sees it. Drop its
-			// old membership with the departing winner so an identical recreation is relisted.
-			if (row.canonical && replacing.has(row.canonical)) removed.push(row.uri);
+			// A recreation can supersede this delete. A departing member may have been the
+			// only bridge to the winner, so invalidate absent losers throughout the changed
+			// bucket, not just direct dependents. Oversized buckets have no losers.
+			if (changes.length && row.canonical) removed.push(row.uri);
 			continue;
 		}
 		add(row.bucket, {
