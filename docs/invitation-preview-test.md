@@ -11,7 +11,7 @@ The component suite stubs tile playback and the command. It covers late, duplica
 
 ## Cross-origin loopback
 
-Build the standard tile runtime (`dist/worker.mjs`) and build invitations with `node build.mjs` in the invitations checkout. Use a built local Kit exporting `TILE_DATA_REQUEST_VERSION = 1` from `@atmo-dev/kit/tiles` (see the README for `kit:local`). The pinned older Kit still supports upload and reset but cannot generate an image. From `apps/web`, supplying absolute paths and an existing screenshot directory:
+Build the standard tile runtime (`dist/worker.mjs`) and build invitations with `node build.mjs` in the invitations checkout. The pinned Kit 0.56.0 exports `TILE_DATA_REQUEST_VERSION = 1` from `@atmo-dev/kit/tiles` and supports both generation and folder previews. From `apps/web`, supplying absolute paths and an existing screenshot directory:
 
 ```sh
 TEST_LINK_PREVIEW=trace TEST_COVER=1 node scripts/test-design.mjs /path/to/runtime /path/to/invitations/dist /path/to/screenshots
