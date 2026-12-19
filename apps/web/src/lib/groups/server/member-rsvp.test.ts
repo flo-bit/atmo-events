@@ -9,13 +9,13 @@ import {
 	fakeCalendar,
 	GROUP,
 	HOST,
-	LISTING_SCOPE,
 	PINNED,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
 import { createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
 import * as TID from '@atcute/tid';
-import { forgetGroups, groups } from './groups';
+import { forgetGroups } from './groups';
+import { indexFault, indexTold } from './__fixtures__/projected-calendar';
 
 const mocks = vi.hoisted(() => ({
 	networkFetch: vi.fn<typeof fetch>(),
@@ -49,12 +49,7 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import {
-	LISTED_ANSWERS_LIMIT,
-	OWN_PAGES_MAX,
-	readEventAnswers,
-	readListedEventAnswers
-} from './calendar-read';
+import { OWN_PAGES_MAX } from './calendar-read';
 import {
 	deleteMembersOnlyRsvp,
 	putMembersOnlyRsvp,
@@ -82,6 +77,7 @@ beforeEach(() => {
 	mocks.unresolvable.clear();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	vi.spyOn(console, 'info').mockImplementation(() => {});
+	indexFault.changed = null;
 	forgetGroups();
 	calendar = fakeCalendar();
 	calendar.state.policy = READY_POLICY;
@@ -900,11 +896,12 @@ describe('the most answers of theirs in the calendar that atmo reads', () => {
 		expect(calendar.state.rsvps.size).toBe(999);
 	}, 60_000);
 
-	it('changes nothing at 1,001, which another app made, and the page says there may be more', async () => {
+	it('changes nothing at 1,001, which another app made', async () => {
 		answered(1001);
 		calendar.state.rsvps.set(`${BOB}/3lm0500`, answerTo('r1', 'interested'));
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
-		expect(page?.answersPartial).toBe(true);
+		// Ten pages of 200 hold all of them.
+		expect(page?.answersPartial).toBe(false);
 		const cid = page!.event.cid!;
 		calendar.state.sent.length = 0;
 		await expect(
@@ -1088,244 +1085,79 @@ describe("who is going, on a members-only event's page", () => {
 	});
 
 	it('says there may be more when a member wrote more answers there than are read', async () => {
-		for (let i = 0; i <= 1000; i++) answer(CAROL, 'going', `other${i}`);
+		// Ten pages of 200 are read.
+		for (let i = 0; i <= 2000; i++) answer(CAROL, 'going', `other${i}`);
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
 		expect(page?.answersPartial).toBe(true);
-	});
+	}, 60_000);
 
-	it("shows the answers read in time, and no longer waits on a member's server that hangs", async () => {
-		answer(BOB, 'going');
-		answer(CAROL, 'interested');
-		const hangs = (input: RequestInfo | URL) =>
-			decodeURIComponent(String(input)).includes(`repo=${CAROL}`) &&
-			String(input).includes('listRecords');
-		mocks.networkFetch.mockImplementation((input, init) =>
-			hangs(input) ? new Promise<Response>(() => {}) : calendar.fetch(input, init)
-		);
-		const started = Date.now();
-		const found = await readEventAnswers(groups().person(bob()).reader(PINNED), GROUP, CALENDAR, {
-			event: EVENT_URI,
-			waitMs: 200
-		});
-		expect(Date.now() - started).toBeLessThan(2000);
-		expect([...found.byMember]).toEqual([[BOB, 'going']]);
-		expect(found.partial).toBe(true);
-	});
-
-	it("reads a few members' answers at a time", async () => {
-		for (let i = 0; i < 20; i++) answer(`did:plc:member${i}`, 'going');
-		let inFlight = 0;
-		let most = 0;
-		mocks.networkFetch.mockImplementation(async (input, init) => {
-			const theirs = String(input).includes('listRecords');
-			if (theirs) most = Math.max(most, ++inFlight);
-			try {
-				await new Promise((resolve) => setTimeout(resolve, 5));
-				return await calendar.fetch(input, init);
-			} finally {
-				if (theirs) inFlight--;
-			}
-		});
-		const found = await readEventAnswers(groups().person(bob()).reader(PINNED), GROUP, CALENDAR, {
-			event: EVENT_URI,
-			atOnce: 4
-		});
-		expect(found.byMember.size).toBe(20);
-		expect(found.partial).toBe(false);
-		expect(most).toBeLessThanOrEqual(4);
-	});
-
-	it("reads the viewer's own answers once, and says there may be more when that read fails", async () => {
-		answer(BOB, 'going');
-		answer(CAROL, 'interested');
-		const ownReads = () =>
-			mocks.networkFetch.mock.calls.filter(([input]) => {
-				const url = decodeURIComponent(String(input));
-				return url.includes('listRecords') && url.includes(`repo=${BOB}`);
-			}).length;
+	it('still shows the viewer their own answer when it lies past the answers that are read', async () => {
+		for (let i = 0; i <= 2000; i++) answer(CAROL, 'going', `other${i}`);
+		answer(BOB, 'interested');
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
-		expect(page?.attendees).toMatchObject({ goingCount: 1, interestedCount: 1 });
-		expect(ownReads()).toBe(1);
-		mocks.networkFetch.mockImplementation((input, init) =>
-			decodeURIComponent(String(input)).includes(`repo=${BOB}`)
-				? Promise.resolve(new Response('', { status: 502 }))
-				: calendar.fetch(input, init)
-		);
-		expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toMatchObject({
-			viewerStatus: null,
-			attendees: { goingCount: 0, interestedCount: 1 },
-			answersPartial: true
-		});
-	});
-
-	it("says there may be more when a member's answers or the list of writers could not be read", async () => {
-		answer(CAROL, 'going');
-		calendar.state.refuse.set('com.atproto.space.listWriters', new Response('', { status: 502 }));
-		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
-		expect(page?.event).toMatchObject({ name: 'Supper' });
 		expect(page?.answersPartial).toBe(true);
-	});
+		expect(page).toMatchObject({ viewerStatus: 'interested', viewerKey: `3l${BOB.slice(8)}r1` });
+	}, 60_000);
 });
 
-describe("who is going, read from the host's listing of the calendar", () => {
-	const LISTING = 'org.atgrp.internal.listSpaceRecords';
-	const RSVP = 'community.lexicon.calendar.rsvp';
-	/** Bob, with a sign-in that also holds the host's listing. */
-	const lister = () => bob(`${LISTING_SCOPE} ${GUEST_SCOPE}`);
-	const answer = (
-		did: string,
-		status: string,
-		{
-			to = 'r1',
-			key,
-			createdAt = '2026-11-01T00:00:00.000Z'
-		}: { to?: string; key?: string; createdAt?: string } = {}
-	) =>
-		calendar.state.rsvps.set(`${did}/${key ?? `3l${did.slice(8)}${to}`}`, {
-			$type: RSVP,
-			status: `${RSVP}#${status}`,
-			subject: {
-				uri: `${CALENDAR}/${GROUP}/community.lexicon.calendar.event/${to}`,
-				cid: ANSWER_CID
-			},
-			createdAt
-		});
-	const asked = () => mocks.networkFetch.mock.calls.map(([input]) => new URL(String(input)));
-	const pages = () => asked().filter((url) => url.pathname.endsWith(LISTING));
-	/** Other members' repos asked for their answers, and the authority's list of writers. */
-	const repoReads = () =>
-		asked().filter(
-			(url) =>
-				url.pathname.endsWith('listWriters') ||
-				(url.pathname.endsWith('listRecords') &&
-					url.searchParams.get('collection') === RSVP &&
-					url.searchParams.get('repo') !== BOB)
-		);
+vi.mock('./projection', async (actual) => {
+	const { projectedCalendar } = await import('./__fixtures__/projected-calendar');
+	return {
+		...(await actual<typeof import('./projection')>()),
+		groupIndex: () => projectedCalendar(calendar.state)
+	};
+});
 
-	it("is every member's newest valid answer to the event in one read, the viewer's own from their repo", async () => {
-		answer(BOB, 'going');
-		answer(CAROL, 'going', { key: '3lold', createdAt: '2026-11-01T00:00:00.000Z' });
-		answer(CAROL, 'interested', { key: '3lnew', createdAt: '2026-11-02T00:00:00.000Z' });
-		answer(DAN, 'notgoing');
-		answer(DAN, 'going', { to: 'r2' });
-		// What another app may have written there: no answer of anyone's.
-		calendar.state.rsvps.set('did:plc:erin/3lbad', {
-			$type: RSVP,
-			status: 'com.example#maybe',
-			subject: { uri: EVENT_URI, cid: ANSWER_CID }
+describe('when the index cannot be told of an RSVP the server took', () => {
+	// What a failure may hold, which no log may repeat.
+	const SECRET = `${BOB} 3lsecretkey`;
+	const answerTo = (status = 'going', createdAt = '2026-11-01T00:00:00.000Z') => ({
+		$type: 'community.lexicon.calendar.rsvp',
+		status: `community.lexicon.calendar.rsvp#${status}`,
+		subject: { uri: EVENT_URI, cid: ANSWER_CID },
+		createdAt
+	});
+	const logged = () => vi.mocked(console.error).mock.calls.flat().join('\n');
+
+	it('reports a save as done, and logs only the kind of failure', async () => {
+		const cid = await shownCid();
+		indexFault.changed = new Error(SECRET);
+		const key = await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		expect(calendar.state.rsvps.get(`${BOB}/${key}`)).toMatchObject({
+			status: 'community.lexicon.calendar.rsvp#going'
 		});
-		calendar.state.rsvps.set('did:plc:frank/3lnocid', {
-			$type: RSVP,
-			status: `${RSVP}#going`,
-			subject: { uri: EVENT_URI }
-		});
-		const page = await readMembersOnlyEventPage(lister(), PINNED, 'r1');
-		expect(page?.attendees).toMatchObject({
-			going: [{ did: BOB }],
-			interested: [{ did: CAROL, name: 'Carol' }],
-			goingCount: 1,
-			interestedCount: 1
-		});
-		expect(page).toMatchObject({ viewerStatus: 'going', answersPartial: false });
-		// One listing, of the answers that name this event; no writers, no other member's repo.
-		expect(pages().map((url) => Object.fromEntries(url.searchParams))).toEqual([
-			{
-				group: GROUP,
-				space: CALENDAR,
-				collection: RSVP,
-				limit: '100',
-				field: 'subject.uri',
-				equals: EVENT_URI
-			}
-		]);
-		expect(repoReads()).toEqual([]);
+		expect(logged()).toContain('index');
+		expect(logged()).not.toContain(SECRET);
+		expect(logged()).not.toContain(BOB);
 	});
 
-	it("shows the viewer's own answer before the host's listing has it", async () => {
-		answer(BOB, 'going');
-		const honest = calendar.fetch;
-		// The host's index has not read Bob's repo yet.
-		mocks.networkFetch.mockImplementation(async (input, init) =>
-			String(input).includes(LISTING) ? Response.json({ records: [] }) : honest(input, init)
+	it('does not count a record it deleted as left behind', async () => {
+		calendar.state.rsvps.set(`${BOB}/3lnewer`, answerTo('interested', '2026-11-02T00:00:00Z'));
+		calendar.state.rsvps.set(`${BOB}/3lolder`, answerTo('going'));
+		const cid = await shownCid();
+		indexFault.changed = new Error(SECRET);
+		expect(await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid })).toBe(
+			'3lnewer'
 		);
-		expect(await readMembersOnlyEventPage(lister(), PINNED, 'r1')).toMatchObject({
-			viewerStatus: 'going',
-			attendees: { goingCount: 1 },
-			answersPartial: false
-		});
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lnewer`]);
 	});
 
-	it.each([
-		['a sign-in granted before the listing was asked for', () => bob()],
-		[
-			'a person whose own server will not vouch for it',
-			() => {
-				calendar.state.noListingAuth.add(BOB);
-				return lister();
-			}
-		],
-		[
-			'a host that has no such method',
-			() => {
-				calendar.state.listing = false;
-				return lister();
-			}
-		]
-	])("reads each member's repo instead for %s", async (_, given) => {
-		answer(CAROL, 'interested');
-		const page = await readMembersOnlyEventPage(given(), PINNED, 'r1');
-		expect(page).toMatchObject({ attendees: { interestedCount: 1 }, answersPartial: false });
-		expect(repoReads().map((url) => url.searchParams.get('repo') ?? 'writers')).toEqual([
-			'writers',
-			CAROL
+	it('tells the index whose write it was, with their own delegation to read it back by', async () => {
+		indexTold.length = 0;
+		const cid = await shownCid();
+		await putMembersOnlyRsvp(bob(), GROUP, { rkey: 'r1', status: 'going', cid });
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(indexTold).toEqual([
+			{ group: GROUP, space: CALENDAR, repo: BOB, delegation: expect.any(Function) },
+			{ group: GROUP, space: CALENDAR, repo: BOB, delegation: expect.any(Function) }
 		]);
 	});
 
-	it.each([
-		['refuses the listing', () => Response.json({ error: 'NotAuthorized' }, { status: 401 })],
-		['is down', () => new Response('', { status: 502 })]
-	])('says there may be more when the host %s, and reads no repo around it', async (_, fail) => {
-		answer(CAROL, 'interested');
-		const honest = calendar.fetch;
-		mocks.networkFetch.mockImplementation(async (input, init) =>
-			String(input).includes(LISTING) ? fail() : honest(input, init)
-		);
-		const page = await readMembersOnlyEventPage(lister(), PINNED, 'r1');
-		expect(page).toMatchObject({ attendees: { interestedCount: 0 }, answersPartial: true });
-		expect(repoReads()).toEqual([]);
-	});
-
-	it('reads a page at a time, and says there may be more past the most it reads', async () => {
-		for (let i = 0; i < 250; i++) answer(`did:plc:member${i}`, 'going');
-		const some = await readListedEventAnswers(lister(), PINNED, CALENDAR, { event: EVENT_URI });
-		expect(some?.byMember.size).toBe(250);
-		expect(some?.partial).toBe(false);
-		expect(pages().map((url) => url.searchParams.get('cursor'))).toEqual([null, '100', '200']);
-
-		for (let i = 250; i <= LISTED_ANSWERS_LIMIT; i++) answer(`did:plc:member${i}`, 'going');
-		const most = await readListedEventAnswers(lister(), PINNED, CALENDAR, {
-			event: EVENT_URI,
-			waitMs: 20_000
-		});
-		expect(most?.byMember.size).toBe(LISTED_ANSWERS_LIMIT);
-		expect(most?.partial).toBe(true);
-	}, 30_000);
-
-	it('shows the answers listed in time, and no longer waits on a host that hangs', async () => {
-		for (let i = 0; i < 150; i++) answer(`did:plc:member${i}`, 'going');
-		const honest = calendar.fetch;
-		mocks.networkFetch.mockImplementation((input, init) =>
-			String(input).includes(LISTING) && String(input).includes('cursor=')
-				? new Promise<Response>(() => {})
-				: honest(input, init)
-		);
-		const started = Date.now();
-		const found = await readListedEventAnswers(lister(), PINNED, CALENDAR, {
-			event: EVENT_URI,
-			waitMs: 300
-		});
-		expect(Date.now() - started).toBeLessThan(2000);
-		expect(found?.byMember.size).toBe(100);
-		expect(found?.partial).toBe(true);
+	it('reports a withdrawal as done', async () => {
+		calendar.state.rsvps.set(`${BOB}/3lgarden`, answerTo('going'));
+		indexFault.changed = new Error(SECRET);
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect(calendar.state.rsvps.size).toBe(0);
+		expect(logged()).not.toContain(SECRET);
 	});
 });

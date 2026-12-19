@@ -1,7 +1,6 @@
 // A repo host's side of the record MAC, for fakes: one KEM key that every fake repo publishes
 // as `#atproto_kem`, and a record read's answer as a host gives it, computed by @atproto/space as
-// on a real host, so the reader (@atmo-dev/groups/space, on @atcute/space) is checked against
-// another implementation.
+// on a real host. Contrail Spaces verifies these responses in the reader tests.
 import { encode } from '@atcute/cbor';
 import { CODEC_DCBOR, create, toString } from '@atcute/cid';
 import { P256Keypair } from '@atproto/crypto';

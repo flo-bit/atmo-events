@@ -1,3 +1,7 @@
+import { testCredential } from './__fixtures__/credential';
+import { fakeKemHost } from './__fixtures__/space-mac-host';
+import * as CID from '@atcute/cid';
+import { LtHash } from '@atproto/space';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	clearSpaceLookups,
@@ -39,10 +43,10 @@ function network(answers: {
 	exchange?: Response;
 	read?: Response;
 }): SpaceHolder {
-	vi.stubGlobal('fetch', async (input: URL | string) => {
+	vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) => {
 		const { pathname } = new URL(String(input));
 		if (pathname.endsWith('.authorizeSpaceSync')) {
-			return answers.exchange ?? json(200, { credential: 'a-credential' });
+			return answers.exchange ?? json(200, { credential: testCredential(init?.body) });
 		}
 		if (pathname.endsWith('.getRecord')) {
 			return answers.read ?? json(400, { error: 'RecordNotFound' });
@@ -140,4 +144,71 @@ describe('where each repo is looked up', () => {
 		);
 		await expect(didSpaceHosts.repoHost('did:web:stalled.test')).rejects.toBeDefined();
 	});
+});
+
+it('preserves verified picture links, rejects tampering and scopes credentials to the reader', async () => {
+	const kem = await fakeKemHost();
+	const link = await CID.create(CID.CODEC_RAW, new Uint8Array([1, 2, 3]));
+	const uri = [MEMBERS, GROUP_DID, READ.collection, READ.rkey].join('/');
+	let exchanges = 0;
+	let tamper = false;
+	vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit) => {
+		if (String(input).endsWith('authorizeSpaceSync')) {
+			exchanges++;
+			return json(200, { credential: testCredential(init.body) });
+		}
+		const signed = await kem.recordAnswer(new Headers(init.headers), {
+			uri,
+			cid: '',
+			value: { ref: CID.toCidLink(link) }
+		});
+		return Response.json(
+			{ uri, cid: signed.cid, value: tamper ? {} : { ref: { $link: CID.toString(link) } } },
+			{ headers: signed.headers }
+		);
+	});
+	const make = () => credentialSpaceReader(null, { ...hosts, kemKey: async () => kem.did });
+	const reader = make();
+	expect((await reader.get(READ))?.value).toEqual({ ref: { $link: CID.toString(link) } });
+	tamper = true;
+	await expect(reader.get(READ)).rejects.toMatchObject({ kind: 'unavailable' });
+	expect(exchanges).toBe(1);
+	await expect(make().get(READ)).rejects.toMatchObject({ kind: 'unavailable' });
+	expect(exchanges).toBe(2);
+});
+
+it('lists the writers with records, marking one whose repo was emptied and dropping one removed', async () => {
+	const bytes = (data: Uint8Array) => ({
+		$bytes: Buffer.from(data).toString('base64').replace(/=+$/, '')
+	});
+	const row = (repo: string, data?: Uint8Array) => ({
+		$type: `com.atproto.space.defs#${data ? 'repoWrite' : 'repoRemoved'}`,
+		repo,
+		repoRev: '3lrev',
+		spaceRev: '3lrev',
+		...(data ? { data: bytes(data) } : {})
+	});
+	// As a group host pages: a cursor with every page that has entries, so the last one is empty.
+	const pages: Record<string, unknown> = {
+		'': {
+			repos: [
+				row('did:plc:alice', new Uint8Array(32).fill(1)),
+				row('did:plc:bob', new Uint8Array(32).fill(2)),
+				row('did:plc:carol', new LtHash().digest())
+			],
+			cursor: 'a'
+		},
+		a: { repos: [row('did:plc:bob')], cursor: 'b' },
+		b: { repos: [] }
+	};
+	vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) => {
+		const { pathname, searchParams } = new URL(String(input));
+		return pathname.endsWith('.authorizeSpaceSync')
+			? json(200, { credential: testCredential(init?.body) })
+			: json(200, pages[searchParams.get('cursor') ?? '']);
+	});
+	expect(await credentialSpaceReader(null, hosts).writers(MEMBERS)).toEqual([
+		{ did: 'did:plc:alice', empty: false },
+		{ did: 'did:plc:carol', empty: true }
+	]);
 });

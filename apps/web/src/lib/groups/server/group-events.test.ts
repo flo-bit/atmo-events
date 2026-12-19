@@ -10,10 +10,14 @@ import {
 	READY_POLICY
 } from './__fixtures__/group-calendar';
 import { memoryKV } from './__fixtures__/kv';
+import { indexFault } from './__fixtures__/projected-calendar';
 import { forgetGroups } from './groups';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
-const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>() }));
+const mocks = vi.hoisted(() => ({
+	networkFetch: vi.fn<typeof fetch>(),
+	indexChanged: vi.fn()
+}));
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
 		fetch: (input: RequestInfo | URL, init?: RequestInit) => mocks.networkFetch(input, init),
@@ -65,6 +69,7 @@ const reasonOf = (run: Promise<unknown>) =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	indexFault.changed = null;
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	forgetGroups();
 	calendar = fakeCalendar();
@@ -331,6 +336,19 @@ describe('a members-only event', () => {
 		]);
 	});
 
+	it('is saved and taken back as done when the index cannot be told, and logs only the kind', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		indexFault.changed = new Error(`${GROUP} r1`);
+		const saved = await putMembersOnlyEvent(writer(), { rkey: 'r1', record: event('Supper') });
+		expect(saved).toEqual({ uri: `${CALENDAR}/${GROUP}/${EVENT}/r1`, cid: 'cid' });
+		await deleteMembersOnlyEvent(writer(), 'r1');
+		expect(calendar.state.events.size).toBe(0);
+		expect(mocks.indexChanged).toHaveBeenCalledTimes(2);
+		expect(mocks.indexChanged).toHaveBeenCalledWith({ group: GROUP, space: CALENDAR, repo: GROUP });
+		expect(error).toHaveBeenCalledTimes(2);
+		expect(error.mock.calls.flat().join('')).not.toContain('did:plc');
+	});
+
 	it.each([
 		['missing', null, 'no-calendar-space'],
 		['readable', { ...READY_POLICY, publicRead: true }, 'calendar-space-readable'],
@@ -377,3 +395,16 @@ describe('a members-only event', () => {
 		expect(await readMembersOnlyEventAsGroup(writer(), 'r1')).toBeNull();
 	});
 });
+vi.mock('./projection', async (importActual) => ({
+	...(await importActual<typeof import('./projection')>()),
+	groupIndex: () => ({
+		changed: async (...args: unknown[]) => {
+			mocks.indexChanged(...args);
+			if (indexFault.changed) throw indexFault.changed;
+		}
+	}),
+	indexedRoles: async (_index: unknown, _group: unknown, { did }: { did: string }) =>
+		calendar.state.membersSpaceReaders.has(did)
+			? (calendar.state.memberships.get(did) ?? null)
+			: null
+}));

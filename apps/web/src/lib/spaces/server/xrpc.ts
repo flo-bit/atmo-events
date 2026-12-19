@@ -1,6 +1,6 @@
 // One way to send an XRPC call and read its answer. A PDS's error message is
 // never kept, since it can carry what a user typed: callers match on the error's name.
-import { describeError, isGroupsError } from '@atmo-dev/groups/space';
+import { describeError, isGroupsError } from '@atmo-dev/groups';
 
 export type XrpcHandle = (pathname: string, init: RequestInit) => Promise<Response>;
 
