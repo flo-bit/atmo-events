@@ -1,6 +1,6 @@
 import { isCid, isRecordKey } from '@atcute/lexicons/syntax';
 import { accentColors, type FlatEventRecord } from '@atmo-dev/kit/events-data';
-import { eventCover } from '../private-events/pictures';
+import { invitationCover } from '../private-events/pictures';
 import { EVENT_COLLECTION, eventSpace, eventUri, singleEvent } from '../private-events/ids';
 import { privateCreatorAllowed } from './creators';
 import { acceptsAnswers, eventPage } from './page';
@@ -54,7 +54,8 @@ export function presentationText(
 			})
 		);
 	const place = event.locations?.[0];
-	const cover = eventCover(event.media);
+	// Only the copied role and blob. The generated default and its marker never reach a template.
+	const cover = invitationCover(event.media);
 	const accentColor = accentColors.find(
 		(label) => label === (event.theme as { accentColor?: unknown } | null)?.accentColor
 	);

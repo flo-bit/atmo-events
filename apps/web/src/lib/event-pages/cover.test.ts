@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EVENT_COLLECTION, eventUri, singleEvent } from '../private-events/ids';
-import { MAX_PICTURE_BYTES } from '../private-events/pictures';
+import {
+	currentCover,
+	eventCover,
+	invitationValue,
+	MAX_PICTURE_BYTES
+} from '../private-events/pictures';
+import { bridge, privateBridge } from './player';
 import { coverPolicy } from './cover';
 import { presentationText } from './private';
 import { presetPublisher } from './page';
@@ -20,6 +26,92 @@ const image = () =>
 const signal = () => new AbortController().signal;
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('generated default cover', () => {
+	const other = cid.replace('hdwd', 'adwd');
+	const generated = { ...item('thumbnail'), atmoGenerated: 'default' };
+	const flyer = { role: 'flyer', content: { ...content, ref: { $link: other } } };
+	const policyCid = (media: unknown[], source: Parameters<typeof coverPolicy>[3]) =>
+		coverPolicy(host, source === 'public' ? event : privateEvent, { ...value, media }, source).blob
+			?.cid;
+
+	it('stays the native cover but is never an invitation cover, grant or template value', () => {
+		expect(eventCover([generated])?.content.ref.$link).toBe(cid);
+		for (const source of ['public', 'member', { inviteId: 'a'.repeat(22) }] as const)
+			expect(policyCid([generated], source)).toBeUndefined();
+		expect(presentationText({ ...value, media: [generated] })).not.toHaveProperty('media');
+		expect(currentCover([generated], cid, version, version)).toBeNull();
+		const record = { ...value, $type: EVENT_COLLECTION, media: [generated] };
+		const played = bridge({ event, value: record, rsvp: null, rsvpRkey: key }, vi.fn());
+		expect(played.params).toMatchObject({ value: { name: 'Dinner' } });
+		expect(played.params).not.toHaveProperty('value.media');
+		expect(JSON.stringify(played)).not.toContain(cid);
+		const preview = previewPolicy(host, key, version, false, {
+			uri: event.uri,
+			value: presentationText(record)
+		});
+		expect(JSON.stringify(preview)).not.toContain(cid);
+		// The stored record is left as it was.
+		expect(record.media).toEqual([generated]);
+	});
+
+	it('falls back to the normal priorities among unmarked images', () => {
+		const media = [generated, item('header'), flyer];
+		expect(eventCover(media)?.role).toBe('thumbnail');
+		expect(presentationText({ ...value, media }).media).toEqual([flyer]);
+		expect(policyCid(media, 'public')).toBe(other);
+		expect(policyCid(media, 'member')).toBe(other);
+		expect(currentCover(media, other, version, version)?.role).toBe('flyer');
+		expect(currentCover(media, cid, version, version)).toBeNull();
+		const header = { ...flyer, role: 'header' };
+		expect(presentationText({ ...value, media: [generated, header] }).media).toEqual([header]);
+		const played = bridge(
+			{ event, value: { ...value, media, extra: 'kept' }, rsvp: null, rsvpRkey: key },
+			vi.fn()
+		);
+		expect(played.params).toMatchObject({
+			value: { extra: 'kept', media: [item('header'), flyer] }
+		});
+	});
+
+	it('leaves explicit, legacy and other markers unchanged', () => {
+		for (const marker of [undefined, 'Default', 'preset', true, { default: true }]) {
+			const media = [
+				{ ...item('thumbnail'), ...(marker !== undefined && { atmoGenerated: marker }) }
+			];
+			expect(invitationValue({ ...value, media }).media).toBe(media);
+			expect(policyCid(media, 'public')).toBe(cid);
+			expect(presentationText({ ...value, media }).media).toEqual([item('thumbnail')]);
+			expect(currentCover(media, cid, version, version)).not.toBeNull();
+		}
+		const unchanged = { ...value };
+		expect(invitationValue(unchanged)).toBe(unchanged);
+	});
+
+	it('omits it from private member and link playback without leaking the marker', () => {
+		const page = { uri: `at://${presetPublisher}/ing.dasl.masl/page`, cid: version };
+		const presentation = {
+			did: host,
+			key,
+			event: privateEvent,
+			space: 'ats://space',
+			value: presentationText({ ...value, media: [generated] }),
+			selection: page
+		};
+		for (const viewer of [null, { account: host, profile: null, rsvp: null }]) {
+			const policy = privateBridge(
+				presentation as never,
+				viewer,
+				vi.fn(),
+				vi.fn(),
+				viewer ? undefined : 'a'.repeat(22)
+			);
+			expect(JSON.stringify(policy)).not.toContain(cid);
+			expect(JSON.stringify(policy)).not.toContain('atmoGenerated');
+			expect(policy).not.toHaveProperty('blob');
+		}
+	});
+});
 
 describe('invitation presentation', () => {
 	it('projects only a known accent and the one native cover, not extensions or image URLs', () => {

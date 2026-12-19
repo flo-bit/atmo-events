@@ -4,6 +4,7 @@ import { pageScopes, publicRsvpScope } from './folder';
 import type { PrivatePresentation } from './private';
 import { coverPolicy } from './cover';
 import { RSVP_COLLECTION } from '../private-events/ids';
+import { invitationValue } from '../private-events/pictures';
 import {
 	acceptsAnswers,
 	pinned,
@@ -120,7 +121,7 @@ export function bridge(
 	const params = {
 		record: event.uri,
 		cid: event.cid,
-		value,
+		value: invitationValue(value),
 		...(space && { space }),
 		rsvp,
 		rsvpRkey,
