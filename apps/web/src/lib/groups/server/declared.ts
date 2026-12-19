@@ -31,6 +31,8 @@ const DECLARATIONS = recordsTableName('declaration');
 const EVENTS = recordsTableName('event');
 const PROFILES = 'group_profiles';
 const NEXT_EVENTS = 'group_next_events';
+/** Read and written by the declaration catch-up (declaration-catchup.ts). */
+export const CATCHUP = 'group_declaration_catchup';
 
 /** The table groups add to the database, made when a group list or page first needs it, so only
  *  while groups are on: the profiles cached for visitors. Small, and made in one quick statement,
@@ -58,6 +60,14 @@ const NEXT_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS ${NEXT_EVENTS} (
 		uri TEXT NOT NULL
 	)`;
 
+/** Where the walk through a relay's list of declaring accounts stands (declaration-catchup.ts), per
+ *  relay: the cursor its next page starts at, and when the last walk reached the end (ms). */
+const CATCHUP_TABLE = `CREATE TABLE IF NOT EXISTS ${CATCHUP} (
+		relay TEXT PRIMARY KEY,
+		cursor TEXT,
+		done_at INTEGER
+	)`;
+
 const schemaReady = new WeakMap<object, Promise<void>>();
 
 /** Once per database, after contrail has made its tables. */
@@ -67,6 +77,7 @@ export function ensureGroupSchema(db: Database): Promise<void> {
 		ready = (async () => {
 			await db.prepare(PROFILES_TABLE).run();
 			await db.prepare(NEXT_EVENTS_TABLE).run();
+			await db.prepare(CATCHUP_TABLE).run();
 		})().catch((e) => {
 			schemaReady.delete(db);
 			throw e;

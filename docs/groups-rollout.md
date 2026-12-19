@@ -84,6 +84,12 @@ Stop on unexpected disclosure, a failed access check, or lost private data.
    invitations, private event reads and RSVP edits still work. Retain the
    isolated failed databases for restricted investigation.
 
+Groups made before Groups was turned on need no manual step. From the first
+scheduled run with Groups on, the cron asks the index for their declarations
+from the relay's list, five accounts a minute (a few hundred groups take about
+an hour), and walks the list again each day. A group page asks for its own
+declaration on a visit, so it can appear sooner.
+
 ## Interrupted leaves
 
 RSVP writes one row per operation in `GROUPS_DB.rsvp_group_leaves` before

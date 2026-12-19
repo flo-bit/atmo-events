@@ -12,6 +12,7 @@ import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
 import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { storeNextEvents } from '#lib/groups/server/declared.js';
+import { catchUpDeclarations } from '#lib/groups/server/declaration-catchup.js';
 import type { RequestHandler } from './$types';
 
 /**
@@ -93,7 +94,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 		await run('indexes', () => ensureEventIndexes(db));
 		await run('backfill', () => contrail.retryBackfill({ maxAccounts: 5 }, db));
-		if (groupsEnabled()) await run('groups', () => storeNextEvents(db, new Date().toISOString()));
+		if (groupsEnabled()) {
+			await run('groups', () => storeNextEvents(db, new Date().toISOString()));
+			// Groups made before groups were on, which Jetstream never carried to the index.
+			await run('declarations', () => catchUpDeclarations(contrail, db));
+		}
 	}
 	// Collapse copies before the counts and snapshots that leave them out.
 	await run('duplicates', () => refreshEventDuplicates(db));
