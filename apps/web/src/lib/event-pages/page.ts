@@ -8,7 +8,7 @@ export const publishScopes = [
 	'blob:application/octet-stream'
 ];
 export type PageRef = { uri: string; cid: string };
-export type Choice = PageRef & { name: string; artwork?: string };
+export type Choice = PageRef & { name: string; artwork?: string; supportsPreview?: true };
 export type Answer = 'going' | 'interested';
 export type AnswerState = { rkey: string; status: Answer } | null;
 export type Counts = { going: number; interested: number };
@@ -57,6 +57,8 @@ export function withPage(
 			if (input.collection !== EVENT_COLLECTION) return adapter.putRecord(input);
 			const record = { ...input.record };
 			delete record.atmoPage;
+			// The server restores eligible pixels from the live record, never the draft.
+			delete record.atmoLinkPreview;
 			const selected = page();
 			if (selected) {
 				if (!pinned(selected, did)) throw new Error('Choose a supported invitation.');

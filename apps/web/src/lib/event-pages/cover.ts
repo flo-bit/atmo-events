@@ -1,6 +1,6 @@
 import { isRecordKey } from '@atcute/lexicons/syntax';
 import { EVENT_COLLECTION, eventUri, singleEvent } from '../private-events/ids';
-import { eventCover, invitePictureUrl, pictureUrl } from '../private-events/pictures';
+import { invitationCover, invitePictureUrl, pictureUrl } from '../private-events/pictures';
 import type { PageRef } from './page';
 
 // Structural so Kit versions without the optional adapter still typecheck.
@@ -23,7 +23,7 @@ export function coverPolicy(
 	value: Record<string, unknown>,
 	source: 'public' | 'member' | { inviteId: string }
 ): CoverPolicy {
-	const cover = eventCover(value.media);
+	const cover = invitationCover(value.media);
 	const key = event.uri.split('/').pop();
 	if (!cover || !key || !isRecordKey(key) || !event.cid) return {};
 	const expected =

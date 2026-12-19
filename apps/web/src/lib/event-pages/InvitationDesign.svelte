@@ -9,8 +9,11 @@
 	import { droppedFolder, readFolder, type Folder } from './folder';
 	import { ownPages, presetPages, saveDesign, uploadPage } from './pages.remote';
 	import { staticPreview } from './preview';
-	import { SvelteSet } from 'svelte/reactivity';
 	import LivePreview from './LivePreview.svelte';
+	import LinkPreview, { type PreviewChoice } from './LinkPreview.svelte';
+	import { creatorAllowed } from './creators';
+	import type { PreviewChange, PreviewImage, SavedPreview } from './preview-image';
+	import { supportsLinkPreview } from './preview-support';
 	import { publicHost } from './player';
 	import { previewPolicy, type PreviewDetails } from './preview-policy';
 
@@ -20,7 +23,8 @@
 		privateEvent,
 		details,
 		cid,
-		pin
+		pin,
+		linkPreview = null
 	}: {
 		did: string;
 		rkey: string;
@@ -28,66 +32,72 @@
 		details: PreviewDetails;
 		cid: string;
 		pin: PageRef | null;
+		linkPreview?: SavedPreview | null;
 	} = $props();
 	const back = $derived(privateEvent ? privateEventPath(did, rkey) : `/p/${did}/e/${rkey}`);
 	let current = $derived(pin);
 	let version = $derived(cid);
 	let selected = $derived(pin);
+	let saved: SavedPreview | PreviewImage | null = $derived(linkPreview);
+	// No override means keep the saved image (including an intentional default).
+	let draft = $state.raw<PreviewChoice>();
+	let editor = $state<ReturnType<typeof LinkPreview>>();
+	let preparing = $state(false);
 	let choices = $state<Choice[]>([]);
 	let presets = $state<Choice[]>([]);
+	let discovering = $state(true);
 	const all = $derived([...presets, ...choices]);
+	const names = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 	function isPreset(item: PageRef) {
 		return did !== presetPublisher && pinned(item, did)?.did === presetPublisher;
 	}
 	let cursor = $state<string>();
-	let allowed = $state(false);
-	let busy = $state('Loading templates…');
+	let allowed = $state<boolean>();
+	let requesting = $state(false);
+	const loadingTemplates = 'Loading templates…';
+	let busy = $state(loadingTemplates);
 	let message = $state('');
 	let failure = $state('');
 	let loadFailed = $state(false);
 	let dragging = $state(false);
 	let folder = $state.raw<Folder>();
-	let picker: HTMLInputElement;
+	let folderDraft = $state.raw<PreviewChoice>();
+	let folderState = $state<'static' | 'loading' | 'live' | 'failed'>('static');
+	function closeFolder() {
+		folder = undefined;
+		folderDraft = undefined;
+		folderState = 'static';
+		preparing = false;
+		failure = '';
+	}
+	let picker = $state<HTMLInputElement>();
 	let preview = $state(false);
 	let previewRef = $state<PageRef>();
 	let consent = $state(false);
 	const policy = $derived(previewPolicy(did, rkey, version, privateEvent, details));
+	let closed = false;
 	let host: ReturnType<typeof publicHost> | undefined;
 	function start() {
 		return (host ??= publicHost(did, privateEvent, true));
 	}
-	const visible = new SvelteSet<Choice>();
-	const failed = new SvelteSet<Choice>();
-	const gallery = $derived(
-		all.filter((item) => item.artwork || (!privateEvent && !failed.has(item)))
-	);
-	const rows = $derived(all.filter((item) => !item.artwork && (privateEvent || failed.has(item))));
-	const live = $derived(
-		privateEvent || preview || folder
-			? []
-			: gallery
-					.filter((item) => visible.has(item) && !failed.has(item))
-					.sort((a, b) => Number(same(b, selected)) - Number(same(a, selected)))
-					.slice(0, 4)
-	);
-	function observe(node: HTMLElement, item: Choice) {
-		if (privateEvent) return;
-		const observer = new IntersectionObserver(
-			([entry]) => {
-				if (entry.intersectionRatio >= 0.3) visible.add(item);
-				else visible.delete(item);
-			},
-			{ threshold: 0.3 }
-		);
-		observer.observe(node);
-		return {
-			destroy() {
-				observer.disconnect();
-				visible.delete(item);
-			}
-		};
+	// A saved pin, a canceled change and a published folder can all change the
+	// selection. Only a deliberate public card click starts an inline player.
+	let live = $state.raw<Choice>();
+	let revealed = $state(false);
+	let failed = $state.raw<Choice>();
+	function stopCard() {
+		live = failed = undefined;
+		revealed = false;
 	}
-	const showSelectedPreview = $derived(selected && !rows.some((item) => same(item, selected)));
+	function activate(item: Choice) {
+		choose(item);
+		if (privateEvent || live === item) return;
+		stopCard();
+		live = item;
+	}
+	const showSelectedPreview = $derived(
+		selected && !all.some((item) => !item.artwork && same(item, selected))
+	);
 	function showPreview(ref: PageRef) {
 		previewRef = { uri: ref.uri, cid: ref.cid };
 		unavailable = false;
@@ -96,7 +106,10 @@
 	}
 	let unavailable = $state(false);
 	const proof = $derived(folder && staticPreview(folder));
-	const changed = $derived(!same(current, selected));
+	const changed = $derived(!same(current, selected) || !!draft);
+	const canPreview = $derived(
+		!privateEvent && creatorAllowed(did) && pinned(selected, did) && policy
+	);
 	function same(a: PageRef | null, b: PageRef | null) {
 		return a?.uri === b?.uri && a?.cid === b?.cid;
 	}
@@ -104,12 +117,19 @@
 		if (!ref) return 'Standard invitation';
 		return all.find((item) => same(item, ref))?.name || ref.uri.split('/').pop();
 	}
-	function choose(item: PageRef | null) {
+	function initialPreview(item: PageRef | Folder): PreviewChoice {
+		return supportsLinkPreview(item, did) ? { mode: 'generated' } : { mode: 'default' };
+	}
+	function choose(item: PageRef | null, cancel = false) {
+		if (!cancel && same(item, selected)) return;
+		stopCard();
+		draft = item && !same(item, current) && !privateEvent ? initialPreview(item) : undefined;
+		preparing = false;
 		selected = item ? { uri: item.uri, cid: item.cid } : null;
 		message = failure = '';
 	}
 	async function load() {
-		busy = 'Loading templates…';
+		busy = loadingTemplates;
 		loadFailed = false;
 		try {
 			const result = await ownPages({ did, cursor });
@@ -134,17 +154,34 @@
 				})
 				.catch(() => {
 					/* An optional public source must not block the host's own designs. */
-				});
+				})
+				.finally(() => (discovering = false));
 		return () => {
+			closed = true;
 			void host?.then((runtime) => runtime?.host.stopAll()).catch(() => {});
 		};
 	});
+	async function allowPublishing() {
+		if (allowed !== false || requesting || busy || preparing) return;
+		requesting = true;
+		failure = '';
+		try {
+			await requestPermissions(publishScopes, { returnTo: location.pathname });
+		} catch {
+			failure = 'Could not request permission.';
+		} finally {
+			requesting = false;
+		}
+	}
 	async function openFolder(read: () => Promise<Folder>) {
-		if (busy) return;
+		if (!allowed || busy || preparing || folder) return;
 		busy = 'Reading folder…';
 		message = failure = '';
 		try {
 			folder = await read();
+			if (!privateEvent) folderDraft = initialPreview(folder);
+			stopCard();
+			folderState = privateEvent ? 'static' : 'loading';
 		} catch (e) {
 			failure = e instanceof Error ? e.message : 'Could not open this folder.';
 		} finally {
@@ -153,14 +190,27 @@
 		}
 	}
 	async function publish() {
-		if (!folder || busy || !allowed) return;
+		if (!folder || busy || preparing || !allowed) return;
+		const source = folder;
+		const reviewed = folderDraft;
 		busy = 'Publishing…';
 		failure = '';
 		try {
-			const item = await uploadPage({ did, ...folder });
+			const item = await uploadPage({ did, ...source });
+			if (folder !== source) return;
 			choices = [item, ...choices];
-			folder = undefined;
-			choose(item);
+			closeFolder();
+			choose(item, true);
+			if (
+				reviewed &&
+				!privateEvent &&
+				policy &&
+				creatorAllowed(did) &&
+				pinned(item, did)?.did === did
+			) {
+				draft = reviewed;
+				preparing = 'image' in reviewed;
+			}
 			message = 'Template published. Save to use it for this event.';
 		} catch {
 			failure = 'Could not publish. Check your files and permissions.';
@@ -169,11 +219,41 @@
 		}
 	}
 	async function save() {
-		if (!changed || busy || folder) return;
+		if (!changed || busy || folder || preparing) return;
 		busy = 'Saving…';
 		failure = message = '';
 		try {
-			version = await saveDesign({ did, rkey, privateEvent, cid: version, pin: selected });
+			const ref = selected;
+			const context = canPreview;
+			let change: PreviewChange | undefined;
+			if (context && draft) {
+				if ('image' in draft) change = draft;
+				else if (draft.mode === 'generated') {
+					busy = 'Generating preview…';
+					const image = await editor?.generate();
+					if (closed || !image || selected !== ref || context !== canPreview) return;
+					draft = change = image;
+					busy = 'Saving…';
+				} else if (same(current, ref)) change = draft;
+			}
+			// SvelteKit commands serialize File, not a bare Blob. Never send the source file.
+			const update =
+				change && 'image' in change
+					? {
+							mode: change.mode,
+							image: new File([change.image], 'preview.png', { type: 'image/png' })
+						}
+					: change;
+			version = await saveDesign({
+				did,
+				rkey,
+				privateEvent,
+				cid: version,
+				pin: selected,
+				...(update && { linkPreview: update })
+			});
+			if (change || !same(selected, current)) saved = change && 'image' in change ? change : null;
+			draft = undefined;
 			current = selected;
 			message = 'Invitation saved.';
 			if (!privateEvent) void notifyContrailOfUpdate(details.uri);
@@ -198,7 +278,17 @@
 	{#if folder}
 		<div class="mt-7 space-y-4">
 			<h2 class="text-lg font-semibold wrap-anywhere">{folder.name}</h2>
-			{#if proof}
+			{#if folderState === 'loading' || folderState === 'live'}
+				<LivePreview
+					{did}
+					selection={folder}
+					{policy}
+					{start}
+					onready={() => (folderState = 'live')}
+					onfailure={() => (folderState = 'failed')}
+				/>
+				{#if folderState === 'loading'}<p role="status" class="text-sm">Loading preview…</p>{/if}
+			{:else if proof}
 				<iframe
 					title="Static folder preview"
 					class="border-base-200 h-80 w-full rounded-xl border bg-white"
@@ -216,6 +306,33 @@
 						folder.files.find((file) => file.path === 'index.html')?.bytes.slice(0, 8000)
 					)}</pre>
 			{/if}
+			{#if folderState === 'static'}
+				<p class="text-sm">
+					This folder’s code can send private event details, including the location and original
+					cover image, to other services. Preview only if you trust it.
+				</p>
+				<Button disabled={!!busy} onclick={() => (folderState = 'loading')}
+					>Preview with private details</Button
+				>
+			{:else if folderState === 'failed'}
+				<p role="status" class="text-sm">Live preview unavailable.</p>
+				<Button variant="secondary" disabled={!!busy} onclick={() => (folderState = 'loading')}
+					>Retry live preview</Button
+				>
+			{/if}
+			{#if !privateEvent && policy && creatorAllowed(did) && (folderState === 'live' || (folderDraft && 'image' in folderDraft) || preparing)}
+				<LinkPreview
+					{did}
+					selection={folder}
+					{policy}
+					{start}
+					disabled={!!busy}
+					saved={null}
+					draft={folderDraft}
+					onpending={(pending) => (preparing = pending)}
+					onchange={(change) => (folderDraft = change)}
+				/>
+			{/if}
 			<details class="text-sm">
 				<summary class="cursor-pointer">Files to publish ({folder.files.length})</summary>
 				<ul class="mt-2 max-h-44 overflow-auto">
@@ -227,28 +344,8 @@
 				personal details and private event information.
 			</p>
 			<div class="flex flex-wrap gap-2">
-				{#if allowed}
-					<Button disabled={!!busy} onclick={publish}>Publish template</Button>
-				{:else}
-					<p class="w-full text-sm">
-						After granting permission, choose the folder again. Nothing is published automatically.
-					</p>
-					<Button
-						disabled={!!busy}
-						onclick={() =>
-							requestPermissions(publishScopes, { returnTo: location.pathname }).catch(
-								() => (failure = 'Could not request permission.')
-							)}>Allow publishing</Button
-					>
-				{/if}
-				<Button
-					variant="ghost"
-					disabled={!!busy}
-					onclick={() => {
-						folder = undefined;
-						failure = '';
-					}}>Cancel</Button
-				>
+				<Button disabled={!!busy || preparing} onclick={publish}>Publish template</Button>
+				<Button variant="ghost" disabled={!!busy} onclick={closeFolder}>Cancel</Button>
 			</div>
 		</div>
 	{:else}
@@ -266,7 +363,7 @@
 				{#if current && isPreset(current)}<span class="text-base-500 text-xs"
 						>Preset by atmo.rsvp</span
 					>{/if}
-				{#if current && !all.some((item) => same(current, item))}
+				{#if current && !(discovering && isPreset(current)) && !all.some( (item) => same(current, item) )}
 					<details class="text-base-500 text-xs">
 						<summary class="cursor-pointer">Pinned version</summary>
 						<p class="break-all">{current.uri}<br />{current.cid}</p>
@@ -280,58 +377,98 @@
 					onclick={() => choose(null)}>Remove</Button
 				>{/if}
 		</div>
-		{#if presets.length}
+		{#if presets.length || (discovering && did !== presetPublisher)}
 			<h2 class="mt-4 mb-3 font-semibold">
 				Presets <span class="text-base-500 text-sm font-normal">by atmo.rsvp</span>
 			</h2>
-			{@render templates(presets)}
+			{#if presets.length}
+				{@render templates(presets)}
+			{:else}
+				<!-- Reserve the current eight slots while the independent sources race. -->
+				<div class="template-strip" aria-hidden="true">
+					{#each Array(8).keys() as i (i)}
+						<div
+							class="border-base-200 dark:border-base-700 overflow-hidden rounded-xl border pb-9"
+						>
+							<div class="bg-base-100 dark:bg-base-800 aspect-2/1"></div>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		{/if}
-		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
+		<div class="mt-4 mb-3 flex flex-wrap items-baseline justify-between gap-2">
+			<h2 class="font-semibold">Your templates</h2>
+			<a
+				href="/docs/invitations"
+				target="_blank"
+				rel="noopener noreferrer"
+				class="text-base-600 dark:text-base-400 text-sm underline underline-offset-4"
+				>How to create a WebTile<span class="sr-only"> (opens in a new tab)</span></a
+			>
+		</div>
 		{@render templates(choices)}
 		{#snippet templates(items: Choice[])}
-			{@const cards = gallery.filter((item) => items.includes(item))}
-			{@const compact = rows.filter((item) => items.includes(item))}
+			{@const sorted = [...items].sort((a, b) => names.compare(a.name, b.name))}
+			{@const cards = sorted.filter((item) => item.artwork)}
+			{@const compact = sorted.filter((item) => !item.artwork)}
 			{#if cards.length}
-				<div class="grid grid-cols-2 gap-3 sm:gap-4">
+				<div class="template-strip">
 					{#each cards as item (item)}
-						<div class="relative min-w-0" use:observe={item}>
+						<div class="relative min-w-0">
 							<button
 								type="button"
 								class="template border-base-200 hover:border-base-400 dark:border-base-700 relative block w-full overflow-hidden rounded-xl border text-left"
-								disabled={!!busy}
+								disabled={!!busy && busy !== loadingTemplates}
 								aria-pressed={same(item, selected)}
-								onclick={() => choose(item)}
+								aria-busy={live === item && !revealed}
+								onclick={() => activate(item)}
 							>
-								{#if item.artwork}<img
-										src={item.artwork}
-										loading="lazy"
-										alt=""
-										referrerpolicy="no-referrer"
-										class={privateEvent
-											? 'aspect-2/1 w-full object-cover'
-											: 'aspect-3/2 w-full object-contain'}
-										onerror={() => (item.artwork = undefined)}
-									/>{:else}<span class="bg-base-100 dark:bg-base-800 block aspect-3/2"></span>{/if}
+								<span class="block aspect-2/1"></span>
 								<span class="block truncate py-2 pr-9 pl-3 text-sm font-medium">{item.name}</span>
-								{#if same(item, selected)}<span
-										class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
+								{#if live === item && !revealed}
+									<span
+										aria-hidden="true"
+										class="border-accent-600 absolute right-3 bottom-2.5 size-4 rounded-full border-2 border-r-transparent motion-safe:animate-spin"
+									></span>
+								{:else if same(item, selected)}
+									<span class="bg-accent-600 absolute right-2 bottom-2 rounded-full p-1 text-white"
 										><Icon img={Check} size={14} /></span
-									>{/if}
+									>
+								{/if}
 							</button>
-							{#if live.includes(item)}
-								<div
-									class="pointer-events-none absolute inset-x-px top-px aspect-3/2 overflow-hidden rounded-t-[11px]"
-								>
+							<div
+								class="pointer-events-none absolute inset-x-px top-px isolate aspect-2/1 overflow-hidden rounded-t-[11px]"
+							>
+								{#if live === item}
 									<LivePreview
 										{did}
 										selection={item}
 										{policy}
 										{start}
 										small
-										onfailure={() => failed.add(item)}
+										onready={() => {
+											if (live === item) revealed = true;
+										}}
+										onfailure={() => {
+											if (live !== item) return;
+											stopCard();
+											failed = item;
+										}}
 									/>
-								</div>
-							{/if}
+								{/if}
+								<img
+									src={item.artwork}
+									loading="lazy"
+									alt=""
+									referrerpolicy="no-referrer"
+									class="artwork bg-base-100 dark:bg-base-800 absolute inset-0 z-10 size-full object-cover"
+									class:revealed={live === item && revealed}
+									onerror={() => {
+										if (live === item || failed === item) stopCard();
+										item.artwork = undefined;
+									}}
+								/>
+							</div>
 						</div>
 					{/each}
 				</div>
@@ -350,52 +487,95 @@
 								<Icon img={same(item, selected) ? Check : Mail} size={16} />
 								<span class="truncate">{item.name}</span>
 							</button>
-							<Button variant="ghost" size="sm" disabled={!!busy} onclick={() => showPreview(item)}
-								><Icon img={Eye} size={16} /> Preview</Button
+							<Button
+								variant="ghost"
+								size="sm"
+								disabled={!!busy || preparing}
+								onclick={() => showPreview(item)}><Icon img={Eye} size={16} /> Preview</Button
 							>
 						</div>
 					{/each}
 				</div>
 			{/if}
 		{/snippet}
-		{#if !choices.length && !busy && !loadFailed && !cursor}
+		{#if allowed && !choices.length && !busy && !loadFailed && !cursor}
 			<p class="text-base-500 mb-3 text-sm">No templates yet.</p>
 		{/if}
 		{#if loadFailed}<p role="alert" class="text-sm">Could not load templates.</p>{/if}
 		{#if cursor || loadFailed}<Button variant="ghost" disabled={!!busy} onclick={load}
 				>{loadFailed ? 'Retry' : 'Load more'}</Button
 			>{/if}
+		{#if failed}<p class="mt-3 text-sm" role="status">
+				Live preview unavailable. Select the template to retry.
+			</p>{/if}
 		{@render selectionActions()}
-		<button
-			type="button"
-			disabled={!!busy}
-			class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
-			class:dragging
-			onclick={() => picker.click()}
-			ondragover={(e) => {
-				e.preventDefault();
-				dragging = true;
-			}}
-			ondragleave={() => (dragging = false)}
-			ondrop={(e) => {
-				e.preventDefault();
-				dragging = false;
-				const items = e.dataTransfer?.items;
-				const root = items?.length === 1 ? items[0].webkitGetAsEntry?.() : null;
-				void openFolder(() => droppedFolder(root));
-			}}
-		>
-			<Icon img={FolderOpen} size={24} />
-			<span
-				>Drop a folder or <span class="text-accent-700 dark:text-accent-300 font-medium"
-					>choose one</span
-				></span
+		{#if allowed}
+			<button
+				type="button"
+				disabled={!!busy || preparing}
+				class="drop border-base-300 dark:border-base-700 hover:bg-base-50 dark:hover:bg-base-900 mt-4 flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-3 py-5 text-sm"
+				class:dragging
+				onclick={() => picker?.click()}
+				ondragover={(e) => {
+					e.preventDefault();
+					dragging = true;
+				}}
+				ondragleave={() => (dragging = false)}
+				ondrop={(e) => {
+					e.preventDefault();
+					dragging = false;
+					const items = e.dataTransfer?.items;
+					const root = items?.length === 1 ? items[0].webkitGetAsEntry?.() : null;
+					void openFolder(() => droppedFolder(root));
+				}}
 			>
-			<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
-		</button>
+				<Icon img={FolderOpen} size={24} />
+				<span
+					>Drop a folder or <span class="text-accent-700 dark:text-accent-300 font-medium"
+						>choose one</span
+					></span
+				>
+				<span class="text-base-500 text-xs">Include index.html · Up to 10 MB</span>
+			</button>
+		{:else if allowed === false}
+			<section class="border-base-200 dark:border-base-800 mt-6 space-y-3 rounded-xl border p-5">
+				<h2 class="text-xl font-semibold">We need more permissions to add a custom event page</h2>
+				<p class="text-base-600 dark:text-base-400 text-sm">
+					Allow atmo.rsvp to upload files and publish templates on your account.
+				</p>
+				<Button disabled={!!busy || preparing || requesting} onclick={allowPublishing}>
+					{requesting ? 'Requesting permission…' : 'Allow publishing'}
+				</Button>
+			</section>
+		{/if}
 		{#snippet selectionActions()}
-			{#if changed || showSelectedPreview || (selected && privateEvent)}
+			{#if changed || showSelectedPreview || selected}
 				<div class="mt-4 space-y-3">
+					{#if selected && canPreview}
+						{#key selected}
+							<LinkPreview
+								{did}
+								bind:this={editor}
+								selection={selected}
+								policy={canPreview}
+								{start}
+								disabled={!!busy}
+								saved={same(current, selected) ? saved : null}
+								{draft}
+								onpending={(pending) => {
+									preparing = pending;
+									if (pending) failure = message = '';
+								}}
+								onchange={(change) => {
+									draft =
+										change?.mode === 'default' && same(current, selected) && !saved
+											? undefined
+											: change;
+									failure = message = '';
+								}}
+							/>
+						{/key}
+					{/if}
 					{#if changed && !selected}<p class="font-medium">
 							Switch to the standard invitation?
 						</p>{/if}
@@ -406,15 +586,15 @@
 					<div class="flex flex-wrap gap-2">
 						{#if showSelectedPreview}<Button
 								variant="secondary"
-								disabled={!!busy}
+								disabled={!!busy || preparing}
 								onclick={() => selected && showPreview(selected)}
 								><Icon img={Eye} size={16} /> Preview</Button
 							>{/if}
 						{#if changed}
-							<Button disabled={!!busy} onclick={save}
-								>{!selected ? 'Save removal' : current ? 'Replace design' : 'Save design'}</Button
+							<Button disabled={!!busy || preparing} onclick={save}
+								>{selected ? 'Save design' : 'Save removal'}</Button
 							>
-							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current)}
+							<Button variant="ghost" disabled={!!busy} onclick={() => choose(current, true)}
 								>Cancel</Button
 							>
 						{/if}
@@ -423,16 +603,19 @@
 			{/if}
 		{/snippet}
 	{/if}
-	<input
-		type="file"
-		hidden
-		webkitdirectory
-		multiple
-		bind:this={picker}
-		onchange={() => {
-			if (picker.files?.length) void openFolder(() => readFolder(picker.files!));
-		}}
-	/>
+	{#if allowed}
+		<input
+			type="file"
+			hidden
+			webkitdirectory
+			multiple
+			bind:this={picker}
+			onchange={() => {
+				const files = picker?.files;
+				if (files?.length) void openFolder(() => readFolder(files));
+			}}
+		/>
+	{/if}
 	{#if failure}<p class="mt-3 text-sm" role="alert">{failure}</p>{/if}
 	{#if busy || message}<p class="mt-3 text-sm" role="status">
 			{busy || message}
@@ -466,6 +649,34 @@
 </Modal>
 
 <style>
+	.template-strip {
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: min(78%, 17rem);
+		gap: 0.75rem;
+		overflow-x: auto;
+		overscroll-behavior-x: contain;
+		scroll-snap-type: x proximity;
+		scroll-padding-inline: 4px;
+		margin: -4px;
+		padding: 4px;
+		scrollbar-width: thin;
+	}
+	.template-strip > div {
+		scroll-snap-align: start;
+	}
+	/* Only fade out. Switching cards or losing a player restores the image immediately. */
+	.artwork {
+		transition-property: none;
+	}
+	.artwork.revealed {
+		opacity: 0;
+	}
+	@media (prefers-reduced-motion: no-preference) {
+		.artwork.revealed {
+			transition: opacity 180ms ease-out;
+		}
+	}
 	.template[aria-pressed='true'],
 	.dragging {
 		border-color: var(--color-accent-500);

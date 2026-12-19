@@ -65,6 +65,36 @@ export function isPicture(item: unknown): item is Picture {
 	);
 }
 
+/** The cover Kit drew for a new event without the host choosing one. Only this exact marker
+ *  counts; native pages keep showing it, custom invitations never see it. */
+export function isGeneratedDefault(item: unknown): boolean {
+	return !!item && typeof item === 'object' && Reflect.get(item, 'atmoGenerated') === 'default';
+}
+
+/** `media` as an invitation may use it: without the generated default. The same array comes back
+ *  when there is nothing to leave out, and the stored record is never changed. */
+export function invitationMedia(media: unknown): unknown {
+	if (!Array.isArray(media) || !media.some(isGeneratedDefault)) return media;
+	return media.filter((item) => !isGeneratedDefault(item));
+}
+
+/** The event as an invitation template receives it: the whole record except the generated
+ *  default, so neither old nor third-party templates can select it. */
+export function invitationValue<T extends Record<string, unknown>>(value: T): T {
+	const media = invitationMedia(value.media);
+	if (media === value.media) return value;
+	const shown: Record<string, unknown> = { ...value };
+	if (Array.isArray(media) && media.length > 0) shown.media = media;
+	else delete shown.media;
+	return shown as T;
+}
+
+/** An invitation's cover: EventView's normal priorities among the images that are not the
+ *  generated default. */
+export function invitationCover(media: unknown) {
+	return eventCover(invitationMedia(media));
+}
+
 /** EventView's native cover only. Never copy other fields, even inside the blob reference. */
 export function eventCover(media: unknown) {
 	if (!Array.isArray(media)) return;
@@ -84,7 +114,8 @@ export function eventCover(media: unknown) {
 	};
 }
 
-/** A tile request is bound to the exact event version, not just any cited picture. */
+/** A tile request is bound to the exact event version, not just any cited picture, and never to
+ *  the generated default. */
 export function currentCover(
 	media: unknown,
 	cid: string,
@@ -92,7 +123,7 @@ export function currentCover(
 	expected: string
 ) {
 	if (!expected || version !== expected) return null;
-	const cover = eventCover(media);
+	const cover = invitationCover(media);
 	return cover?.content.ref.$link === cid ? cover : null;
 }
 

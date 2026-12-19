@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 
@@ -16,6 +16,9 @@ vi.mock('#lib/atproto/auth.svelte.js', () => ({
 vi.mock('#lib/components/AppFooter.svelte', () => ({ default: () => {} }));
 vi.mock('#lib/private-events/server/spaces-server.js', () => ({ spacesServer: () => null }));
 
+const native = vi.hoisted(() => vi.fn());
+vi.mock('./p/[actor]/e/[rkey]/+page.server', () => ({ load: native }));
+const { load: invitation } = await import('./p/[actor]/page/[rkey]/+page.server');
 const Layout = (await import('./+layout.svelte')).default;
 const { load } = await import('./invite/[id]/+page.server');
 
@@ -35,6 +38,41 @@ function invite(id: string) {
 
 beforeEach(() => {
 	page.data = {};
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+it('uses the invitation URL’s image for both social tags but leaves native links alone', async () => {
+	const did = 'did:plc:hosthosthosthosthosthost';
+	vi.stubEnv('VITE_EVENT_TILES', '1');
+	vi.stubEnv('VITE_EVENT_TILE_CREATORS', did);
+	const url = new URL('https://atmo.example/p/host.test/page/dinner');
+	const ogImage = 'https://atmo.example/p/host.test/e/dinner/og.png';
+	const custom = '/p/host/page/dinner/og.png?cid=version';
+	const previews = await import('#lib/event-pages/link-preview.server.js');
+	const preview = vi
+		.spyOn(previews, 'linkPreview')
+		.mockResolvedValue({ mode: 'generated', url: custom });
+	native.mockResolvedValue({
+		actorDid: did,
+		rkey: 'dinner',
+		pageRecord: {},
+		invitationPath: url.pathname,
+		ogImage
+	});
+	try {
+		for (const bypass of [false, true]) {
+			if (bypass) url.searchParams.set('native', '');
+			const data = await invitation({ url } as never);
+			const tags = head(data, url.href);
+			const expected = bypass ? ogImage : url.origin + custom;
+			expect(tags).toContain(`<meta property="og:image" content="${expected}"/>`);
+			expect(tags).toContain(`<meta name="twitter:image" content="${expected}"/>`);
+		}
+		expect(preview).toHaveBeenCalledOnce();
+	} finally {
+		preview.mockRestore();
+	}
 });
 
 describe('an invite link’s preview', () => {

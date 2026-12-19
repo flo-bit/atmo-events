@@ -8,6 +8,7 @@ import { creatorAllowed } from './creators';
 import { maxFiles, maxScreenshots, maxCategories } from './folder';
 import { invitationChoice, publishPage } from './publish.server';
 import { savePublicDesign } from './design.server';
+import { previewChange } from './link-preview.server';
 import { currentPreset, listPresets } from './presets.server';
 import { savePrivateDesign } from '../private-events/server/events';
 import { asCaller } from '../private-events/server/command';
@@ -36,10 +37,13 @@ export const saveDesign = command(
 		),
 		cid: v.string(),
 		privateEvent: v.boolean(),
+		linkPreview: v.optional(previewChange),
 		pin: v.nullable(v.strictObject({ uri: v.string(), cid: v.string() }))
 	}),
-	async ({ did, rkey, cid, privateEvent, pin }) => {
+	async ({ did, rkey, cid, privateEvent, pin, linkPreview }) => {
 		const { client, repo } = account(did);
+		if (linkPreview && (privateEvent || (!pin && linkPreview.mode !== 'default')))
+			error(400, 'Preview unavailable.');
 		if (pin) {
 			const pointer = pinned(pin, repo);
 			if (!pointer) error(400, 'Unsupported invitation publisher.');
@@ -68,7 +72,7 @@ export const saveDesign = command(
 				if (caller.did !== repo) error(403, 'Account changed.');
 				return savePrivateDesign(caller, rkey, cid, pin);
 			});
-		return savePublicDesign(client, repo, rkey, cid, pin);
+		return savePublicDesign(client, repo, rkey, cid, pin, linkPreview);
 	}
 );
 

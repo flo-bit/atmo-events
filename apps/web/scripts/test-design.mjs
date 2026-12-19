@@ -10,8 +10,14 @@ import { CODEC_DCBOR, CODEC_RAW, create, toString } from '@atcute/cid';
 import { encode } from '@atcute/cbor';
 
 import { checkCover, picture, visuals } from './cover-fixture.mjs';
+import { designPreviewFixture } from './design-preview-fixture.mjs';
 
 const covers = process.env.TEST_COVER === '1';
+const fullGallery = process.env.TEST_GALLERY === '1';
+const folderPreview = process.env.TEST_FOLDER_PREVIEW;
+if (folderPreview) assert.match(folderPreview, /^[a-z0-9-]+$/);
+const renderer = process.env.TEST_LINK_PREVIEW;
+if (renderer) assert.match(renderer, /^[a-z0-9-]+$/);
 const [runtime, dist, proof] = process.argv.slice(2);
 const { servers } = await import(resolve(runtime, 'test/servers.mjs'));
 const cleanup = new AsyncDisposableStack();
@@ -59,8 +65,15 @@ try {
 		'/src/lib/event-pages/publish.server.ts'
 	);
 	const { readFolder } = await server.ssrLoadModule('/src/lib/event-pages/folder.ts');
-	for (const key of ['orchard', 'phase', 'wish', 'cipher']) {
-		const author = ['orchard', 'phase'].includes(key) ? publisher : host;
+	const gallery = folderPreview
+		? []
+		: fullGallery
+			? ['bloom', 'liquid', 'postcard', 'signal', 'confetti', 'magazine', 'lucid', 'trace']
+			: ['orchard', renderer || 'phase', 'wish', 'cipher'];
+	// Use a synthetic host-owned choice for generation, not a forged official pin.
+	const presetCount = fullGallery ? gallery.length : renderer ? 1 : 2;
+	for (const key of gallery) {
+		const author = choices.length < presetCount ? publisher : host;
 		const path = resolve(dist, key);
 		const files = await Promise.all(
 			(await readdir(path)).map(
@@ -101,6 +114,7 @@ try {
 		const choice = invitationChoice(author, tiles.get(key));
 		assert.equal(choice.cid, saved.cid);
 		assert(choice.artwork);
+		if (key === renderer && author === host) assert.equal(choice.supportsPreview, true);
 		choices.push({ ...choice, artwork: `/${key}.webp` });
 	}
 	const built = await build({
@@ -124,7 +138,13 @@ try {
 				},
 				load(id) {
 					if (id === '\0services')
-						return `export const presetPages=async()=>${JSON.stringify(choices.slice(0, 2))};export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(2))},allowed:true});export const saveDesign=()=>{throw Error('Unexpected save')}; export {saveDesign as uploadPage,saveDesign as requestPermissions,saveDesign as notifyContrailOfUpdate};`;
+						return `import {stringify_command_arg} from '/node_modules/@sveltejs/kit/src/runtime/shared.js';
+							export const presetPages=async()=>${JSON.stringify(choices.slice(0, presetCount))};
+							export const ownPages=async()=>({choices:${JSON.stringify(choices.slice(presetCount))},allowed:true});
+							export const saveDesign=async input=>window.saveFixture(await stringify_command_arg(input));
+							export const notifyContrailOfUpdate=()=>{};
+							export const uploadPage=()=>{window.unexpectedPublish=true;throw Error('Unexpected publish')};
+							export {uploadPage as requestPermissions};`;
 					if (id === resolve('entry.js'))
 						return `import {mount} from 'svelte';import './src/app.css';import Design from './src/lib/event-pages/InvitationDesign.svelte';mount(Design,{target:document.body,props:window.fixture});`;
 				}
@@ -171,29 +191,58 @@ try {
 			rkey,
 			cid: await hash(value),
 			privateEvent,
-			pin: null,
+			pin: fullGallery ? { uri: choices[0].uri, cid: choices[0].cid } : null,
 			details: { uri, value, ...(privateEvent && { space }) }
 		};
+		const store =
+			!folderPreview && renderer && !privateEvent
+				? await designPreviewFixture(server, fixture, tiles.get(renderer), hash)
+				: null;
+		const requests = [];
+		const errors = [];
+		await page.exposeBinding('saveFixture', async ({ frame }, payload) => {
+			try {
+				assert(frame === page.mainFrame() && store);
+				return await store.save(payload);
+			} catch (e) {
+				errors.push(String(e));
+				throw e;
+			}
+		});
+		await page.exposeFunction('observeRequest', (payload) => requests.push(payload));
 		await page.addInitScript(() => {
 			window.contexts = [];
+			addEventListener('message', ({ data }) => {
+				if (
+					data?.action === 'tiles-protocol-down-data-payload' &&
+					data.payload?.type === 'render-preview' &&
+					document.querySelector('main')
+				)
+					void window.observeRequest(data.payload);
+			});
 			addEventListener('message', ({ data }) => {
 				if (data?.action === 'tiles-protocol-down-atproto-context')
 					window.contexts.push(data.payload);
 			});
 		});
+		const firstRecord = Promise.withResolvers();
+		const release = Promise.withResolvers();
 		let loads = 0;
 		let transfers = 0;
-		const errors = [];
 		page.on('pageerror', (e) => {
 			errors.push(e.message);
 			console.error(e.message);
 		});
-		body = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${css}<body class="atmo zinc pink light"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`;
+		const documentBody = () =>
+			`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${css}<body class="atmo zinc pink light"><script>window.fixture=${JSON.stringify(fixture)}</script><script type="module" src="/entry.js"></script>`;
+		body = documentBody();
 		await page.route('**/*', async (route) => {
 			const url = new URL(route.request().url());
 			const headers = { 'access-control-allow-origin': '*' };
 			if (url.href === origin) return route.continue();
 			if (url.origin + '/' === origin) {
+				if (store && url.pathname + url.search === fixture.linkPreview?.url)
+					return route.fulfill({ contentType: 'image/png', body: store.uploads.at(-1) });
 				if (covers && url.pathname.includes('/picture/')) {
 					if (
 						!privateEvent &&
@@ -239,6 +288,10 @@ try {
 				});
 			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getRecord')) {
 				loads++;
+				if (loads === 1 && !privateEvent) {
+					firstRecord.resolve();
+					await release.promise;
+				}
 				return route.fulfill({ headers, json: tiles.get(url.searchParams.get('rkey')) });
 			}
 			if (url.hostname === 'pds.example.com' && url.pathname.endsWith('.getBlob'))
@@ -250,7 +303,125 @@ try {
 			return route.abort();
 		});
 		await page.goto(origin);
-		await page.getByRole('button', { name: 'Orchard' }).click();
+		if (folderPreview) {
+			const label = privateEvent ? 'private' : 'public';
+			const button = (name) => page.getByRole('button', { name, exact: true });
+			await page.getByText('No templates yet.').waitFor();
+			const launched =
+				process.env.TEST_STATIC_PREVIEW === '1'
+					? null
+					: page.waitForEvent('framenavigated', (frame) => {
+							const url = new URL(frame.url());
+							return (
+								url.protocol === 'https:' &&
+								url.hostname.endsWith('.plus.localhost') &&
+								url.host !== domain &&
+								url.pathname === '/'
+							);
+						});
+			const picker = page.waitForEvent('filechooser');
+			await page.getByRole('button', { name: /Drop a folder/ }).click();
+			await (await picker).setFiles(resolve(dist, folderPreview));
+			await button('Publish template').waitFor();
+			if (privateEvent) {
+				const proof = page.locator('iframe[title="Static folder preview"]');
+				assert.equal(await proof.getAttribute('sandbox'), '');
+				assert.equal(await page.locator('[inert] iframe').count(), 0);
+				assert.equal(transfers, 0);
+				await button('Preview with private details').click();
+			}
+			if (!launched) {
+				await button('Retry live preview').waitFor();
+				const fallback = page.locator('iframe[title="Static folder preview"]');
+				assert.equal(await fallback.getAttribute('sandbox'), '');
+				assert.match(await fallback.getAttribute('srcdoc'), /data:image\/webp;base64/);
+				assert.equal(transfers + loads + requests.length, 0);
+				assert.deepEqual(errors, []);
+				await button('Cancel').click();
+				console.log(`${label}: ${folderPreview} static fallback, no reads or render requests`);
+				await page.close();
+				continue;
+			}
+			const frame = await launched;
+			await frame.getByText(value.name, { exact: false }).first().waitFor({ timeout: 8000 });
+			assert.equal(await page.locator('[inert] iframe').count(), 1);
+			if (covers) await checkCover(frame);
+			const contexts = await frame.evaluate(() => window.contexts);
+			assert(contexts.length);
+			for (const context of contexts) {
+				assert.deepEqual(context.scopes, []);
+				assert.deepEqual(context.spaces, {});
+				assert.equal(context.author, undefined);
+				assert.deepEqual(context.params, {
+					record: uri,
+					cid: fixture.cid,
+					value,
+					...(privateEvent && { space })
+				});
+			}
+			assert.deepEqual(requests, []);
+			if (!privateEvent) {
+				assert.equal(await button('From template').getAttribute('aria-pressed'), 'true');
+				await button('Preview image').click();
+				const preview = page.getByRole('img', { name: 'Invitation link preview' });
+				await preview.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
+				assert(await preview.isVisible(), await page.locator('body').innerText());
+				assert.deepEqual(
+					await preview.evaluate(async (img) => {
+						await img.decode();
+						return [img.naturalWidth, img.naturalHeight];
+					}),
+					[1200, 630]
+				);
+				assert.equal(requests.length, 1);
+				assert.deepEqual(requests[0], {
+					type: 'render-preview',
+					requestId: requests[0].requestId,
+					width: 1200,
+					height: 630
+				});
+			} else assert.equal(await button('From template').count(), 0);
+			if (proof)
+				await page.screenshot({
+					path: resolve(proof, `${folderPreview}-folder-${label}.png`),
+					fullPage: true
+				});
+			await button('Cancel').click();
+			await page.getByText('No templates yet.').waitFor();
+			// The loader's separate dock stays alive briefly to wipe the isolated origin.
+			await page.locator('iframe').first().waitFor({ state: 'detached', timeout: 10000 });
+			assert(frame.isDetached());
+			assert.equal(loads, 0);
+			assert.equal(await page.evaluate(() => !!window.unexpectedPublish), false);
+			assert.deepEqual(errors, []);
+			console.log(
+				`${label}: ${folderPreview} memory preview, ${transfers} cover transfers, ${requests.length} render requests, canceled without publishing`
+			);
+			await page.close();
+			continue;
+		}
+		const button = (name) => page.getByRole('button', { name, exact: true });
+		const artwork = page.locator('img.artwork');
+		const thumbnail = (index) => button(choices[index].name).locator('..').locator('img.artwork');
+		const opacity = (index) => thumbnail(index).evaluate((img) => getComputedStyle(img).opacity);
+		await button(choices[0].name).hover();
+		await button(choices.at(-1).name).scrollIntoViewIfNeeded();
+		await artwork.evaluateAll((images) => Promise.all(images.map((image) => image.decode())));
+		assert.equal(await artwork.count(), gallery.length);
+		assert.equal(await page.locator('iframe').count(), 0);
+		assert.equal(loads + transfers + requests.length, 0);
+		const started = Date.now();
+		await button(choices[0].name).click();
+		if (!privateEvent) {
+			try {
+				await Promise.race([firstRecord.promise, page.waitForTimeout(5000)]);
+				assert.equal(loads, 1);
+				assert.equal(await opacity(0), '1');
+				if (proof) await page.screenshot({ path: resolve(proof, 'pending.png') });
+			} finally {
+				release.resolve();
+			}
+		}
 		if (privateEvent) {
 			await page.getByRole('button', { name: 'Preview', exact: true }).click();
 			await page.getByText('This atmo.rsvp preset can send', { exact: false }).waitFor();
@@ -258,7 +429,7 @@ try {
 			assert.equal(transfers, 0);
 			await page.getByRole('button', { name: 'Preview with private details' }).click();
 		}
-		const target = privateEvent ? 1 : 4;
+		const target = 1;
 		const deadline = Date.now() + 30000;
 		let rendered = [];
 		while (Date.now() < deadline) {
@@ -277,6 +448,7 @@ try {
 			if (rendered.length >= target) break;
 			await page.waitForTimeout(100);
 		}
+		console.log(`Event visible after ${Date.now() - started} ms`);
 		await page.waitForTimeout(450);
 		console.log(
 			'Preview viewports:',
@@ -292,7 +464,23 @@ try {
 			[390, 844]
 		]) {
 			await page.setViewportSize({ width, height });
+			if (!privateEvent) {
+				await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+				await page.waitForTimeout(200);
+				await page.evaluate(() => window.scrollTo(0, 0));
+			}
 			await page.waitForTimeout(300);
+			if (!privateEvent) {
+				const cards = await page.locator('.small.ready .screen').evaluateAll((screens) =>
+					screens.map((screen) => {
+						const { width, height } = screen.getBoundingClientRect();
+						return Math.abs(width - height * 2) < 1 && getComputedStyle(screen).opacity === '1';
+					})
+				);
+				assert.deepEqual(cards, [true]);
+				assert.equal(await opacity(0), '0');
+				assert.equal(await opacity(1), '1');
+			}
 			if (proof) await page.screenshot({ path: resolve(proof, `${label}-${width}.png`) });
 		}
 		assert.equal(
@@ -322,8 +510,134 @@ try {
 		}
 		assert.deepEqual(errors, []);
 		assert.equal(await page.locator('[inert] iframe').count(), target);
+		assert.deepEqual(requests, []);
+		assert.equal(store?.writes.length ?? 0, 0);
+		console.log(`${label}: one pinned live preview, no writes`);
+		if (fullGallery && !privateEvent) {
+			await button('Preview').click();
+			await page.locator('.stage.ready:not(.small) iframe').waitFor();
+			assert.equal(await page.locator('.stage iframe').count(), 2);
+			await button('Close preview').click();
+			await page.locator('.stage:not(.small) iframe').waitFor({ state: 'detached' });
+			assert(rendered.every((frame) => !frame.isDetached()));
+			await page.emulateMedia({ reducedMotion: 'reduce' });
+			for (const [index, choice] of choices.entries()) {
+				if (!index) continue;
+				await button(choice.name).click();
+				assert.equal(await button(choice.name).getAttribute('aria-pressed'), 'true', choice.name);
+				assert.equal(await opacity(index - 1), '1', choice.name);
+				assert.equal(await opacity(index), '1');
+				await page.waitForFunction(
+					(img) => getComputedStyle(img).opacity === '0',
+					await thumbnail(index).elementHandle()
+				);
+				assert.equal(await page.locator('.stage iframe').count(), 1);
+				const active = page
+					.frames()
+					.filter(
+						(frame) =>
+							frame.url().startsWith('https://') &&
+							new URL(frame.url()).host !== domain &&
+							new URL(frame.url()).pathname === '/'
+					);
+				assert.equal(active.length, 1, choice.name);
+				await active[0].getByText(value.name, { exact: false }).first().waitFor({ timeout: 5000 });
+			}
+			assert(rendered[0].isDetached());
+			assert.deepEqual(requests, []);
+			assert.deepEqual(errors, []);
+			console.log('Switched through all eight previews, one live card at a time');
+		}
+		if (privateEvent) {
+			assert.equal(await button('From template').count(), 0);
+			assert.equal(await button('Upload image').count(), 0);
+		} else if (store) {
+			await button(choices[1].name).click();
+			const preview = page.getByRole('img', { name: 'Invitation link preview' });
+			const saved = page.getByText('Invitation saved.');
+			async function save() {
+				await button('Save design').press('Enter');
+				await saved.or(page.getByRole('alert')).first().waitFor({ timeout: 20000 });
+				assert.deepEqual(errors, []);
+				assert(await saved.isVisible(), await page.locator('body').innerText());
+			}
+			async function capture(stage) {
+				if (!proof) return;
+				for (const [width, height] of [
+					[1152, 1024],
+					[390, 844]
+				]) {
+					await page.setViewportSize({ width, height });
+					await preview.evaluate((img) => img.scrollIntoView({ block: 'center' }));
+					await page.waitForTimeout(300);
+					await page.screenshot({ path: resolve(proof, `${renderer}-${stage}-${width}.png`) });
+				}
+			}
+			for (const mode of ['generated', 'uploaded']) {
+				const before = store.writes.length;
+				if (mode === 'generated') {
+					await page.getByText('Generates when you save.').waitFor();
+					assert.equal(await button('From template').getAttribute('aria-pressed'), 'true');
+					assert.deepEqual(requests, []);
+					assert.equal(store.writes.length + store.uploads.length, 0);
+					await save();
+					assert.equal(requests.length, 1);
+				} else {
+					const portrait = await preview.evaluate((img) => {
+						const canvas = document.createElement('canvas');
+						canvas.width = 700;
+						canvas.height = 900;
+						canvas.getContext('2d').drawImage(img, 0, 265, 700, 370);
+						return canvas.toDataURL('image/jpeg').split(',')[1];
+					});
+					await page.locator('input[accept="image/jpeg,image/png"]').setInputFiles({
+						name: 'manual.jpg',
+						mimeType: 'image/jpeg',
+						buffer: Buffer.from(portrait, 'base64')
+					});
+					await page.getByText('Saving makes this image public.').waitFor();
+					assert.equal(store.uploads.length, before);
+					assert.equal(store.writes.length, before);
+				}
+				assert(await preview.isVisible(), await page.locator('body').innerText());
+				const reviewed = await preview.evaluate(async (img) => {
+					await img.decode();
+					if (img.naturalWidth !== 1200 || img.naturalHeight !== 630)
+						throw Error('Wrong preview size');
+					return new Uint8Array(await (await fetch(img.src)).arrayBuffer()).toBase64();
+				});
+				if (mode === 'uploaded') await save();
+				else await capture('generated');
+				assert.equal(store.writes.length, before + 1);
+				assert.equal(store.uploads.length, before + 1);
+				assert(store.uploads[before].equals(Buffer.from(reviewed, 'base64')));
+				assert.equal(fixture.linkPreview.mode, mode);
+				if (mode === 'generated') {
+					body = documentBody();
+					await page.reload();
+					await preview.evaluate((img) => img.decode());
+					assert.equal(await preview.getAttribute('src'), fixture.linkPreview.url);
+					await capture('saved');
+				}
+				console.log(
+					`${renderer} ${mode}: reviewed and saved ${store.uploads[before].length} PNG bytes`
+				);
+			}
+			await button('Use default').press('Enter');
+			assert.equal(store.writes.length, 2);
+			await save();
+			assert.equal(store.writes.length, 3);
+			assert.equal(store.uploads.length, 2);
+			assert.equal(requests.length, 1);
+			for (const request of requests)
+				assert.deepEqual(request, {
+					type: 'render-preview',
+					requestId: request.requestId,
+					width: 1200,
+					height: 630
+				});
+		}
 		await page.close();
-		console.log(`${label}: ${target} pinned live previews, no writes`);
 	}
 } finally {
 	await cleanup.disposeAsync();

@@ -393,6 +393,22 @@ describe('a picture of the event, read as the host', () => {
 			type: 'image/png'
 		});
 	});
+	it('never grants the generated default to a tile, only an unmarked image beside it', async () => {
+		const invite = await link();
+		const generated = { ...picture(), atmoGenerated: 'default' };
+		record = { ...RECORD, media: [generated] };
+		expect(await readInvitedPicture(invite, CID, 'bafyevent')).toBeNull();
+		// The native page still cites it.
+		expect(await readInvitedPicture(invite, CID)).toEqual({ bytes: BYTES, type: 'image/png' });
+		record = {
+			...RECORD,
+			media: [generated, { ...picture('image/png', OTHER_CID), role: 'flyer' }]
+		};
+		expect(await readInvitedPicture(invite, OTHER_CID, 'bafyevent')).toEqual({
+			bytes: BYTES,
+			type: 'image/png'
+		});
+	});
 	it('requires the current event CID and selected cover on a tile read', async () => {
 		const invite = await link();
 		expect(await readInvitedPicture(invite, CID, 'old')).toBeNull();

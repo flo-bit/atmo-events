@@ -233,6 +233,7 @@ export async function savePrivateEvent(
 	requireHost(caller);
 	const record: Record<string, unknown> = { ...input.record, $type: EVENT_COLLECTION };
 	// Ordinary event edits cannot change the invitation.
+	if (record.atmoLinkPreview !== undefined) throw new PrivateEventRefused('not-an-event');
 	const echoed = record.atmoPage !== undefined;
 	delete record.atmoPage;
 	// A PDS doesn't validate a space record at all.

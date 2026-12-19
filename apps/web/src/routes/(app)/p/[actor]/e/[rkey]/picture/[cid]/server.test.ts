@@ -104,3 +104,28 @@ it('rejects redirects, transformed data and too many bytes', async () => {
 	}
 	expect(send).toHaveBeenCalledTimes(6);
 });
+it('never grants the generated default, but grants an unmarked flyer beside it', async () => {
+	const other = toString(createSync(CODEC_RAW, new Uint8Array([5, 6, 7, 8])));
+	const generated = {
+		...media[0],
+		atmoGenerated: 'default',
+		content: { ...media[0].content, ref: { $link: other } }
+	};
+	send.mockResolvedValueOnce(
+		Response.json({
+			...record,
+			value: { ...value, media: [{ ...media[0], atmoGenerated: 'default' }] }
+		})
+	);
+	expect((await read()).status).toBe(404);
+	expect(send).toHaveBeenCalledOnce();
+	send
+		.mockResolvedValueOnce(
+			Response.json({
+				...record,
+				value: { ...value, media: [generated, { ...media[0], role: 'flyer' }] }
+			})
+		)
+		.mockResolvedValueOnce(new Response(bytes));
+	expect((await read()).status).toBe(200);
+});

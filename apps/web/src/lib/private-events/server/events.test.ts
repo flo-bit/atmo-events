@@ -220,6 +220,7 @@ describe('savePrivateEvent', () => {
 	});
 
 	it.each([
+		['a public preview', { atmoLinkPreview: { mode: 'uploaded' } }],
 		['media that is not a list', { media: picture() }],
 		['an item with no blob', { media: [{ role: 'thumbnail', image: 'x' }] }],
 		['an item with no role', { media: [{ ...picture(), role: undefined }] }],
@@ -348,6 +349,14 @@ describe('an edit of a private event', () => {
 		expect(eventData?.media).toEqual(media);
 		const kept = await picturePart(eventData, { thumbnailChanged: false, thumbnailFile: null });
 		expect(await save(await edited(eventData, kept))).toMatchObject({ name: 'Supper', media });
+	});
+
+	it('keeps the generated default marker through an edit that left the picture as it was', async () => {
+		const marked = [{ ...picture(), atmoGenerated: 'default' }];
+		const { eventData, save } = await editing({ ...RECORD, media: marked });
+		expect(eventData?.media).toEqual(marked);
+		const kept = await picturePart(eventData, { thumbnailChanged: false, thumbnailFile: null });
+		expect((await save(await edited(eventData, kept))).media).toEqual(marked);
 	});
 
 	it('stores the new picture when it was replaced', async () => {
@@ -611,6 +620,20 @@ describe('readPrivateEventPicture', () => {
 		} finally {
 			projected.on = false;
 		}
+	});
+
+	it('never authorizes the generated default for a tile, but still serves it to the native page', async () => {
+		theSpaceHolds({}, {
+			...RECORD,
+			media: [{ ...picture(), atmoGenerated: 'default' }]
+		} as typeof RECORD);
+		const guest = caller(GUEST, GUEST_SCOPE);
+		expect(await readPrivateEventPicture(guest, EVENT, CID, `cid-of-${HOST}`)).toBeNull();
+		expect(reader.blob).not.toHaveBeenCalled();
+		expect(await readPrivateEventPicture(guest, EVENT, CID)).toEqual({
+			bytes: BYTES,
+			type: 'image/webp'
+		});
 	});
 
 	it('reads a picture the event cites from the host’s repo in its space, with the reader’s own access', async () => {

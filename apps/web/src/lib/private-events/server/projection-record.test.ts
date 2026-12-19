@@ -92,6 +92,16 @@ describe('eventForProjection', () => {
 		expect(passes(result)).toBe(true);
 	});
 
+	it('keeps the generated default marker, even on a picture it mends', () => {
+		const marked = picture({ atmoGenerated: 'default' });
+		const record = { ...RECORD, media: [marked] };
+		expect(cleaned(record)).toEqual(record);
+		const old = picture({ atmoGenerated: 'default', aspect_ratio: '4:3' });
+		expect(cleaned({ ...RECORD, media: [old] }).media).toEqual([
+			{ role: 'thumbnail', content: old.content, atmoGenerated: 'default' }
+		]);
+	});
+
 	it('mends an event saved before the lexicon checked pictures: a refused size or alt text goes, the picture stays', () => {
 		const old = picture({ aspect_ratio: '4:3', alt: 12 });
 		const record = { ...RECORD, media: [old, picture({ role: 'header' })] };

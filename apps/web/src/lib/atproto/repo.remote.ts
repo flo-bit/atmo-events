@@ -4,6 +4,8 @@ import * as v from 'valibot';
 import type { Client } from '@atcute/client';
 import type { Did } from '@atcute/lexicons';
 import { eventPage, pinned } from '../event-pages/page';
+import { isDeepStrictEqual } from 'node:util';
+import { isOpenGraph, updatePreview } from '../event-pages/link-preview.server';
 import { creatorAllowed } from '../event-pages/creators';
 import { EVENT_COLLECTION } from '../private-events/ids';
 import { allowedCollections } from './settings';
@@ -24,8 +26,13 @@ function checkedRecord(
 	input: { collection: string; record: Record<string, unknown> },
 	did: string
 ) {
-	if (input.collection !== EVENT_COLLECTION || input.record.atmoPage === undefined)
-		return input.record;
+	if (input.collection !== EVENT_COLLECTION) return input.record;
+	if (
+		input.record.atmoLinkPreview !== undefined ||
+		(Array.isArray(input.record.media) && input.record.media.some(isOpenGraph))
+	)
+		error(400, 'Use the invitation design page.');
+	if (input.record.atmoPage === undefined) return input.record;
 	if (!creatorAllowed(did)) error(403, 'Custom pages are unavailable.');
 	const page = eventPage(input.record, did);
 	if (!page || pinned(page, did)?.did !== did)
@@ -33,37 +40,74 @@ function checkedRecord(
 	return { ...input.record, atmoPage: page };
 }
 
-// Ordinary event puts keep their original one-request, full-record semantics.
-// A preset or a pin outside the rollout may only be echoed through this path.
-// A new preset must be verified by the dedicated design command.
+// Only pinned or OG edits need a read. Presets and pins outside the rollout can only
+// be echoed. A preview is always recovered from the guarded live version.
 async function checkedPut(
 	client: Client,
 	repo: Did,
-	input: { collection: string; rkey?: string; record: Record<string, unknown> }
+	input: {
+		collection: string;
+		rkey?: string;
+		record: Record<string, unknown>;
+		editing?: { cid: string };
+	}
 ) {
-	const publisher = pinned(input.record.atmoPage, repo)?.did;
-	if (
-		input.collection !== EVENT_COLLECTION ||
-		input.record.atmoPage === undefined ||
-		(creatorAllowed(repo) && (!publisher || publisher === repo))
-	)
+	if (input.collection !== EVENT_COLLECTION) return { record: input.record };
+	const submitted = Array.isArray(input.record.media) ? input.record.media.filter(isOpenGraph) : [];
+	if (!submitted.length && input.record.atmoPage === undefined)
 		return { record: checkedRecord(input, repo) };
+	const publisher = pinned(input.record.atmoPage, repo)?.did;
+	const own =
+		input.record.atmoPage === undefined ||
+		(creatorAllowed(repo) && (!publisher || publisher === repo));
+	const record = { ...input.record };
+	// Full-record editors can echo this field. Only restore it from the live record below.
+	delete record.atmoLinkPreview;
+	if (own && record.atmoPage !== undefined) {
+		const page = eventPage(record, repo);
+		if (!page) error(400, 'Choose a supported invitation.');
+		record.atmoPage = page;
+	}
 	const key = { repo, collection: EVENT_COLLECTION, rkey: input.rkey || 'self' } as const;
 	const found = await client.get('com.atproto.repo.getRecord', { params: key });
 	if (!found.ok) {
-		if (found.data.error === 'RecordNotFound') error(403, 'Custom pages are unavailable.');
+		if (found.data.error === 'RecordNotFound') {
+			if (own && !input.editing && !submitted.length && input.record.atmoLinkPreview === undefined)
+				return { record, swapRecord: null };
+			error(403, 'Custom pages are unavailable.');
+		}
 		error(502, 'Could not verify the current event.');
 	}
-	if (!found.data.cid || found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${key.rkey}`)
+	if (
+		!found.data.cid ||
+		found.data.uri !== `at://${repo}/${EVENT_COLLECTION}/${key.rkey}` ||
+		(input.editing && input.editing.cid !== found.data.cid)
+	)
 		error(409, 'Reload this event.');
 	const previous = eventPage(found.data.value, repo);
 	const proposed = eventPage(input.record, repo);
-	if (!previous || previous.uri !== proposed?.uri || previous.cid !== proposed.cid)
-		error(403, 'Custom pages are unavailable.');
-	return {
-		record: { ...input.record, atmoPage: found.data.value.atmoPage },
-		swapRecord: found.data.cid
-	};
+	if (previous && previous.uri === proposed?.uri && previous.cid === proposed.cid) {
+		record.atmoPage = found.data.value.atmoPage;
+	} else if (!own) error(403, 'Custom pages are unavailable.');
+	// Kit echoes other media, but an older editor can omit the OG slots. Restore
+	// omissions from the live version; never accept an added or changed pointer.
+	const stored = found.data.value;
+	const media = Array.isArray(stored.media) ? stored.media : [];
+	if (submitted.length && !isDeepStrictEqual(submitted, media.filter(isOpenGraph)))
+		error(409, 'Reload this event.');
+	if (!submitted.length && media.some(isOpenGraph)) {
+		const merged = Array.isArray(record.media) ? record.media.slice() : [];
+		media.forEach((item, i) => {
+			if (isOpenGraph(item)) merged.splice(i, 0, item);
+		});
+		record.media = merged;
+	}
+	if (stored.atmoLinkPreview !== undefined) {
+		record.atmoLinkPreview = stored.atmoLinkPreview;
+		await updatePreview(client, repo, key.rkey, record);
+	}
+	if (Array.isArray(record.media) && record.media.length > 16) error(409, 'Too many event images.');
+	return { record, swapRecord: found.data.cid };
 }
 
 // AT Protocol rkey: TID, 'self', or other valid record keys (alphanumeric, dash, underscore, dot)
