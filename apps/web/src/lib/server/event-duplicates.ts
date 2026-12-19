@@ -374,6 +374,8 @@ export function notDuplicateSql(alias = 'r'): string {
 
 type FieldRow = {
 	uri: string;
+	rsvps: number;
+	timeUs: number;
 	name: unknown;
 	startsAt: unknown;
 	endsAt: unknown;
@@ -392,7 +394,7 @@ type FieldRow = {
 type StoredRow = { uri: string; bucket: string; ends: number; features: string };
 type VersionRow = { uri: string; collection: string; indexed_at: number };
 
-const FIELDS = `SELECT r.uri,
+const FIELDS = `SELECT r.uri, r.count_rsvp AS rsvps, r.time_us AS timeUs,
 	json_extract(r.record, '$.name') AS name,
 	json_extract(r.record, '$.startsAt') AS startsAt,
 	json_extract(r.record, '$.endsAt') AS endsAt,
@@ -437,8 +439,99 @@ function chunks<T>(values: T[], size: number): T[][] {
 	return out;
 }
 
-async function inChunks(db: Database, statements: ReturnType<Database['prepare']>[]) {
-	for (const chunk of chunks(statements, 100)) await db.batch(chunk);
+type Change = { uri: string; previous?: string; next: (Member & { bucket: string }) | null };
+
+/** Decide against the proposed membership before writing anything. A move, its old bucket's
+ * replacement and its new bucket's winner must commit together: after a crash the change feed
+ * can replay the URI, but cannot tell us which bucket it used to belong to. */
+async function publishBuckets(db: Database, buckets: string[], changes: Change[]) {
+	const rows = await db
+		.prepare(
+			`SELECT d.uri, d.bucket, d.ends, d.features, d.canonical, r.count_rsvp AS rsvps,
+				r.time_us AS timeUs, r.uri IS NULL AS gone
+			FROM event_dedup d LEFT JOIN records_event r ON r.uri = d.uri
+			WHERE d.bucket IN (SELECT value FROM json_each(?))`
+		)
+		.bind(JSON.stringify(buckets))
+		.all<StoredRow & { canonical: string | null; rsvps: number; timeUs: number; gone: number }>();
+	const replacing = new Set(changes.map(({ uri }) => uri));
+	const listed = new Map<string, string | null>();
+	const byBucket = new Map<string, Member[]>();
+	function add(bucket: string, member: Member) {
+		let members = byBucket.get(bucket);
+		if (!members) byBucket.set(bucket, (members = []));
+		members.push(member);
+	}
+	const writes: ReturnType<Database['prepare']>[] = [];
+	const removed: string[] = [];
+	for (const row of rows.results) {
+		listed.set(row.uri, row.canonical);
+		if (replacing.has(row.uri)) continue;
+		if (row.gone) {
+			removed.push(row.uri);
+			continue;
+		}
+		add(row.bucket, {
+			uri: row.uri,
+			features: JSON.parse(row.features) as Features,
+			ends: Number(row.ends),
+			rsvps: Number(row.rsvps ?? 0),
+			timeUs: Number(row.timeUs ?? 0)
+		});
+	}
+	for (const { next } of changes) if (next) add(next.bucket, next);
+	const decisions = new Map<string, string | null>();
+	for (const members of byBucket.values()) {
+		for (const [uri, canonical] of assignCanonical(members)) decisions.set(uri, canonical);
+	}
+	for (const { uri, next } of changes) {
+		if (!next) {
+			removed.push(uri);
+			continue;
+		}
+		writes.push(
+			db
+				.prepare(
+					`INSERT INTO event_dedup (uri, bucket, ends, features, canonical) VALUES (?, ?, ?, ?, ?)
+					ON CONFLICT(uri) DO UPDATE SET bucket = excluded.bucket, ends = excluded.ends,
+						features = excluded.features, canonical = excluded.canonical`
+				)
+				.bind(
+					uri,
+					next.bucket,
+					next.ends,
+					JSON.stringify(next.features),
+					decisions.get(uri) ?? null
+				)
+		);
+	}
+	let relisted = 0;
+	const updates: [string, string | null][] = [];
+	for (const [uri, canonical] of decisions) {
+		if ((listed.get(uri) ?? null) === canonical) continue;
+		relisted++;
+		if (!replacing.has(uri)) updates.push([uri, canonical]);
+	}
+	// One move may change many neighbours. Keep the statements small and keyed by URI.
+	for (const chunk of chunks(removed, 100)) {
+		writes.push(
+			db
+				.prepare('DELETE FROM event_dedup WHERE uri IN (SELECT value FROM json_each(?))')
+				.bind(JSON.stringify(chunk))
+		);
+	}
+	for (const chunk of chunks(updates, 100)) {
+		writes.push(
+			db
+				.prepare(
+					`UPDATE event_dedup SET canonical = json_extract(j.value, '$[1]')
+					FROM json_each(?) j WHERE event_dedup.uri = json_extract(j.value, '$[0]')`
+				)
+				.bind(JSON.stringify(chunk))
+		);
+	}
+	if (writes.length) await db.batch(writes);
+	return relisted;
 }
 
 /**
@@ -454,11 +547,8 @@ export async function reconcileEvents(
 	now = Date.now()
 ): Promise<{ changed: number; relisted: number }> {
 	await ensureEventDedupSchema(db);
-	const touched = unique([...events, ...recount]);
-	if (!touched.length) return { changed: 0, relisted: 0 };
-	const buckets = new Set<string>();
-	const writes: ReturnType<Database['prepare']>[] = [];
-	let changed = 0;
+	if (!events.length && !recount.length) return { changed: 0, relisted: 0 };
+	const changes: Change[] = [];
 
 	for (const chunk of chunks(unique(events), 500)) {
 		const list = JSON.stringify(chunk);
@@ -488,24 +578,31 @@ export async function reconcileEvents(
 				Number(old.ends) === entry.ends
 			)
 				continue;
-			changed++;
-			if (old) buckets.add(old.bucket);
-			if (entry) {
-				buckets.add(entry.bucket);
-				writes.push(
-					db
-						.prepare(
-							`INSERT INTO event_dedup (uri, bucket, ends, features) VALUES (?, ?, ?, ?)
-							ON CONFLICT(uri) DO UPDATE SET bucket = excluded.bucket,
-								ends = excluded.ends, features = excluded.features`
-						)
-						.bind(uri, entry.bucket, entry.ends, features)
-				);
-			} else {
-				writes.push(db.prepare('DELETE FROM event_dedup WHERE uri = ?').bind(uri));
-			}
+			changes.push({
+				uri,
+				previous: old?.bucket,
+				next:
+					entry && row
+						? { ...entry, uri, rsvps: Number(row.rsvps ?? 0), timeUs: Number(row.timeUs ?? 0) }
+						: null
+			});
 		}
 	}
+	let relisted = 0;
+	const refreshed = new Set<string>();
+	// Keep copies together where possible, rather than writing one provisional winner per author.
+	const key = (change: Change) => change.next?.bucket ?? change.previous ?? '';
+	changes.sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+	for (const group of chunks(changes, 100)) {
+		const buckets = new Set<string>();
+		for (const { previous, next } of group) {
+			if (previous) buckets.add(previous);
+			if (next) buckets.add(next.bucket);
+		}
+		relisted += await publishBuckets(db, [...buckets], group);
+		for (const bucket of buckets) refreshed.add(bucket);
+	}
+	const buckets = new Set<string>();
 	for (const chunk of chunks(unique(recount), 500)) {
 		const stored = await db
 			.prepare(
@@ -514,59 +611,10 @@ export async function reconcileEvents(
 			)
 			.bind(JSON.stringify(chunk))
 			.all<{ bucket: string }>();
-		for (const { bucket } of stored.results) buckets.add(bucket);
+		for (const { bucket } of stored.results) if (!refreshed.has(bucket)) buckets.add(bucket);
 	}
-	await inChunks(db, writes);
-
-	// `count_rsvp` is the column contrail keeps for the event's `rsvps` relation.
-	const relists: ReturnType<Database['prepare']>[] = [];
-	for (const chunk of chunks([...buckets], 200)) {
-		const rows = await db
-			.prepare(
-				`SELECT d.uri, d.bucket, d.ends, d.features, d.canonical, r.count_rsvp AS rsvps,
-					r.time_us AS timeUs, r.uri IS NULL AS gone
-				FROM event_dedup d LEFT JOIN records_event r ON r.uri = d.uri
-				WHERE d.bucket IN (SELECT value FROM json_each(?))`
-			)
-			.bind(JSON.stringify(chunk))
-			.all<{
-				uri: string;
-				bucket: string;
-				ends: number;
-				features: string;
-				canonical: string | null;
-				rsvps: number | null;
-				timeUs: number | null;
-				gone: number;
-			}>();
-		const byBucket = new Map<string, { members: Member[]; listed: Map<string, string | null> }>();
-		for (const row of rows.results) {
-			if (row.gone) {
-				relists.push(db.prepare('DELETE FROM event_dedup WHERE uri = ?').bind(row.uri));
-				continue;
-			}
-			let bucket = byBucket.get(row.bucket);
-			if (!bucket) byBucket.set(row.bucket, (bucket = { members: [], listed: new Map() }));
-			bucket.members.push({
-				uri: row.uri,
-				features: JSON.parse(row.features) as Features,
-				ends: Number(row.ends),
-				rsvps: Number(row.rsvps ?? 0),
-				timeUs: Number(row.timeUs ?? 0)
-			});
-			bucket.listed.set(row.uri, row.canonical);
-		}
-		for (const { members, listed } of byBucket.values()) {
-			for (const [uri, canonical] of assignCanonical(members)) {
-				if ((listed.get(uri) ?? null) === canonical) continue;
-				relists.push(
-					db.prepare('UPDATE event_dedup SET canonical = ? WHERE uri = ?').bind(canonical, uri)
-				);
-			}
-		}
-	}
-	await inChunks(db, relists);
-	return { changed, relisted: relists.length };
+	for (const chunk of chunks([...buckets], 200)) relisted += await publishBuckets(db, chunk, []);
+	return { changed: changes.length, relisted };
 }
 
 type Position = { at: number; uri: string };

@@ -332,7 +332,8 @@ describe('copies of an event in the shared lists', () => {
 		await refreshEventDuplicates(db);
 		vi.setSystemTime(Date.now() + 180_000);
 		await put(VENUE, 'v7', show(8));
-		const position = () => db.prepare('SELECT changes_at, changes_uri FROM event_dedup_state').first();
+		const position = () =>
+			db.prepare('SELECT changes_at, changes_uri FROM event_dedup_state').first();
 		const before = await position();
 		const interrupted = { ...db };
 		await ensureEventDedupSchema(interrupted);
