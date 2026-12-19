@@ -34,6 +34,7 @@ import {
 	groupSignInAvailable,
 	hasGroupSession,
 	linkedGroups,
+	linkMayPost,
 	startGroupLink,
 	unlinkGroup
 } from './sign-in';
@@ -363,6 +364,37 @@ describe("a person's links", () => {
 		await expect(groupSession(GROUP, ALICE)).rejects.toThrow('D1 unavailable');
 		mocks.delegated.revoke.mockRejectedValue(new Error('not removed'));
 		await expect(unlinkGroup(GROUP, ALICE)).rejects.toThrow('not removed');
+	});
+});
+
+describe('whether a link may post, for a page that only offers an edit link', () => {
+	/** A restored link whose granted scope is `scope`. */
+	const linkedAs = (scope: string[]) =>
+		mocks.delegated.restore.mockResolvedValue({
+			did: GROUP,
+			owner: ALICE,
+			session: { did: GROUP, getTokenInfo: vi.fn(async () => ({ scope: scope.join(' ') })) }
+		});
+
+	it('is yes for a link granted posting, read from its scope alone and never refreshed', async () => {
+		linkedAs(POSTS);
+		expect(await linkMayPost(GROUP, ALICE)).toBe(true);
+		expect(mocks.delegated.restore).toHaveBeenCalledExactlyOnceWith(GROUP, { refresh: false });
+	});
+
+	it('is no for a link that cannot post, one never made, and anyone but the person signed in', async () => {
+		linkedAs(TURNS_ON);
+		expect(await linkMayPost(GROUP, ALICE)).toBe(false);
+		mocks.delegated.restore.mockResolvedValue(null);
+		expect(await linkMayPost(GROUP, ALICE)).toBe(false);
+		linkedAs(POSTS);
+		expect(await linkMayPost(GROUP, BOB)).toBe(false);
+	});
+
+	it('is no, and never throws, for a link that could not be read', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		mocks.delegated.restore.mockRejectedValue(new Error('store down'));
+		expect(await linkMayPost(GROUP, ALICE)).toBe(false);
 	});
 });
 

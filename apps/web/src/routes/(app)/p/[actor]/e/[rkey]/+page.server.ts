@@ -26,7 +26,8 @@ import { isConferenceEvent, getParentEventRef, parseEventUri } from '@atmo-dev/k
 import { conferenceTalksActor } from '#lib/legacy-conference.js';
 import { eventPage } from '#lib/event-pages/page.js';
 import { allowedPublicEvent } from '#lib/event-pages/creators.js';
-import { groupHostName } from '#lib/groups/server/known-group.js';
+import { groupHost } from '#lib/groups/server/known-group.js';
+import { linkMayPost } from '#lib/groups/server/sign-in.js';
 
 type EventRecord = Awaited<ReturnType<typeof getEventRecordFromContrail>>;
 
@@ -113,12 +114,21 @@ export async function load({
 
 	// A group hosting the event is shown by its name, as its own page shows it: it has no profile
 	// of the kind a person's name is read from.
-	const groupName = groupHostName(did);
+	const group = groupHost(did);
+	const groupName = group.then((host) => host?.name ?? null);
+	// Only for a group's event, and for someone signed in, whose own link to the group is looked up
+	// (one store read, nothing asked of the group host): an Edit link for those who may post for it.
+	// The group's edit page checks the link in full.
+	const viewer = locals.did;
+	const canEditAsGroup = viewer
+		? group.then((host) => (host ? linkMayPost(did, viewer) : false))
+		: false;
 
 	// Secondary hydration is best-effort: the event already loaded, so a hiccup
 	// fetching rsvp/parent/talks/speakers must not take down (or 404) the page.
 	const [
 		viewerRsvpRecord,
+		canEdit,
 		parentRecord,
 		conferenceTalksResp,
 		conferenceRsvpResp,
@@ -130,6 +140,7 @@ export async function load({
 					actor: locals.did
 				}).catch(() => null)
 			: null,
+		canEditAsGroup,
 		// Resolve the parent conference (for the "Part of" card on a talk page).
 		parentParts
 			? getEventRecordFromContrail(client, {
@@ -237,6 +248,8 @@ export async function load({
 		attendees,
 		viewerRsvpStatus,
 		viewerRsvpRkey,
+		/** The viewer may post for the group that hosts the event, so Edit goes to the group's form. */
+		canEditAsGroup: canEdit,
 		parentEvent,
 		parentEventActor,
 		vod,
