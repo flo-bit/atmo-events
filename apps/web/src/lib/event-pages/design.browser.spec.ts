@@ -67,6 +67,11 @@ it('gates only folder uploads and requests publishing access before file selecti
 	expect(document.querySelector('input[webkitdirectory]')).toBeNull();
 	pending.resolve({ choices: [{ name: 'Orchard', ...pin }], allowed: false });
 	await expect.element(grant).toBeVisible();
+	const guide = page.getByRole('link', { name: /How to create a WebTile/ });
+	await expect.element(guide).toBeVisible();
+	await expect.element(guide).toHaveAttribute('href', '/docs/invitations');
+	await expect.element(guide).toHaveAttribute('target', '_blank');
+	await expect.element(guide).toHaveAttribute('rel', 'noopener noreferrer');
 	await expect.element(button('Orchard')).toBeEnabled();
 	expect(page.getByText('Drop a folder', { exact: false }).query()).toBeNull();
 	expect(document.querySelector('input[webkitdirectory]')).toBeNull();

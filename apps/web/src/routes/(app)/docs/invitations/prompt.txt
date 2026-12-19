@@ -1,0 +1,53 @@
+Build a reusable invitation WebTile for atmo.rsvp. Deliver a ready-to-upload folder, not just instructions. Do not publish it. Ask me for a visual direction if I haven't given one. You don't need real event details.
+
+Files
+Use plain HTML, CSS and JavaScript. Put nonempty index.html, style.css, page.js, manifest.json and preview.webp at the folder root. Link ./style.css and load ./page.js as a module. Bundle any licensed artwork and WOFF2 fonts locally. Use simple ASCII filenames. No dependencies, build tools, fixtures, hidden files or source maps in the upload. Limit it to 100 assets plus the manifest (64 KiB max), 10 MiB total. All files will be public, even for private events. No personal data, credentials, analytics, storage, external resources, event URLs as asset sources, direct service calls or custom login.
+
+Use this manifest.json, changing the short name (1 to 100 characters) and description:
+{
+  "name": "My invitation",
+  "description": "A single-screen event invitation.",
+  "categories": ["event-invitation"],
+  "screenshots": [{"src":"/preview.webp","sizes":"640x320"}],
+  "sizing": {"height":820},
+  "protocols": {"atproto":{"scopes":[
+    "repo:community.lexicon.calendar.rsvp?action=create&action=update&action=delete",
+    "space:community.lexicon.calendar.collection?authority=*&collection=community.lexicon.calendar.rsvp&action=create&action=update&action=delete",
+    "repo:community.lexicon.calendar.event?action=read"
+  ]}}
+}
+Create an actual 640 × 320 WebP gallery screenshot using a fictional fixture outside the upload. Crop to show the design. This is not the event's Open Graph image.
+
+Layout
+Fit the available frame, not a fixed 820px height. Keep the title, date, place and reply controls on one screen. Scale the art and type, wrap long words, shorten secondary text and omit the description on small screens. Allow scrolling rather than clipping controls at high zoom. Use semantic buttons, visible focus, good contrast, reduced motion and a live status region.
+
+Event context (tp-atproto)
+In page.js use:
+try {
+  const api = await import('/.well-known/web-tiles/atproto.js');
+  api.addContextHandler(context => render(context, api));
+  api.listen();
+} catch { /* Leave a neutral standalone fallback. */ }
+Each context replaces everything. Clear stale fields, images and controls on loss. Read p = context.params, v = p?.value. p.record is the event URI, p.cid its CID, v the community.lexicon.calendar.event record or a limited projection. Render v.name, startsAt, optional endsAt (Intl.DateTimeFormat with v.timezone, falling back to local), locations?.[0] (name, street, locality, region, country) and optional description as textContent, never HTML. Show p.counts.going and p.counts.interested only when supplied. No event? Show the fallback, not fixture data. Folder and design previews are read-only: render without requiring an author, viewer, RSVP or write access.
+
+Real replies
+Use the manifest scopes above in order: public write, Space write, cover read. Declarations do not grant access. Default to read-only. For this host-published custom template require context.author?.did to match the event owner, a CID, and a valid target (reject mismatched event type or visibility):
+- Public: p.record = at://<owner DID>/community.lexicon.calendar.event/<key>, no p.space or private visibility. Use public write.
+- Private: p.space = at:space/<owner DID>/community.lexicon.calendar.collection/<key>, p.record = <p.space>/<owner DID>/community.lexicon.calendar.event/<same key>. Use Space write only. Never fall back to public.
+Do not offer replies for cancelled or postponed events (check the suffix after # in v.status). Read context.describe?.scopes?.[scope] for the chosen write scope. Only 'not-signed-in' offers a single RSVP button calling await api.requestAccess([scope]) on click, if supported. Allow retry on dismissal or deferral. Signing in never sends a reply. Wait for fresh context, not an access result.
+Only 'ready' enables writes. Require p.rsvpRkey, p.rsvp either null or {rkey: p.rsvpRkey, status: 'going' or 'interested'}, and for private writes context.spaces?.[scope] === p.space. Otherwise hide controls. Show Going and Interested with aria-pressed, and Cancel only for an existing reply. On a deliberate change recheck the latest context and use:
+const collection = 'community.lexicon.calendar.rsvp';
+const target = {collection, rkey:p.rsvpRkey, ...(p.space ? {space:p.space} : {})};
+// choice is 'going' or 'interested' for create or change:
+await api.putRecord({...target, record:{$type:collection, status:collection+'#'+choice, subject:{uri:p.record,cid:p.cid}, createdAt:new Date().toISOString()}});
+// For cancellation instead:
+await api.deleteRecord(target);
+The host confirms each write. Lock duplicate clicks while pending. Only response?.result === 'ready' on the returned object means success; no value is required. Handle refusal or failure without changing the selection, allow retry, and prefer fresh context over late responses. Never invent totals. Never reuse a key or event reference across contexts.
+
+Optional presentation
+Map known v.theme?.accentColor labels like blue or rose to safe local colors, never raw CSS. For a cover, only when the read scope is 'ready', choose a native blob from v.media by role: thumbnail, then flyer, then header. Skip atmoGenerated === 'default' and never use opengraph. Call await api.getBlob({uri:p.record, cid:item.content.ref.$link}). Only use a 'ready' result's value if it's a matching image Blob (JPEG, PNG, GIF, WebP or AVIF, max 5 MiB, matching content.mimeType and size). Decode via an object URL, revoke it on replacement or teardown and ignore stale results. Keep local artwork if absent or denied.
+
+Optional public link image (tp-data)
+Independently import('/.well-known/web-tiles/data.js'), tolerating failure. From that module call addDataHandler(handler) before listen(). Ignore unrelated messages. For {type:'render-preview', requestId, width:1200, height:630} with a UUID requestId, wait briefly for the current public read-only preview context, fonts and approved cover. Never export private or Space data, guest state, counts or a live RSVP session. Require an at:// event, no private visibility, space, rsvpRkey, rsvp, counts or write/sign-in offer. No prompts or writes. Draw a deterministic still on canvas with the public title, date, place and artwork. Reply once via sendData({type:'preview-image', requestId, image}) with a static 1200 × 630 image/png Blob at most 2 MiB, not a URL or base64. On unsafe, changed, missing or failed input sendData({type:'preview-error', requestId}) instead. Echo the ID. No extra manifest flag or scope.
+
+Test with local doubles outside the upload at 320 × 568, 390 × 844 and desktop, including long titles, missing fields, read-only, sign-in, confirmed and denied changes, cancellation, private replies without counts, and any optional features. Verify the screenshot, manifest paths and folder limits. Tell me which folder to choose in Design invitation and what you tested.

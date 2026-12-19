@@ -396,7 +396,16 @@
 				</div>
 			{/if}
 		{/if}
-		<h2 class="mt-4 mb-3 font-semibold">Your templates</h2>
+		<div class="mt-4 mb-3 flex flex-wrap items-baseline justify-between gap-2">
+			<h2 class="font-semibold">Your templates</h2>
+			<a
+				href="/docs/invitations"
+				target="_blank"
+				rel="noopener noreferrer"
+				class="text-base-600 dark:text-base-400 text-sm underline underline-offset-4"
+				>How to create a WebTile<span class="sr-only"> (opens in a new tab)</span></a
+			>
+		</div>
 		{@render templates(choices)}
 		{#snippet templates(items: Choice[])}
 			{@const sorted = [...items].sort((a, b) => names.compare(a.name, b.name))}
