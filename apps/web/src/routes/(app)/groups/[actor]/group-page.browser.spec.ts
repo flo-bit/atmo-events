@@ -246,6 +246,20 @@ function personPage(
 	};
 }
 
+/** The kit's request dialog: opened by Ask to join, sent with an optional message. */
+const asking = () => page.getByRole('dialog', { name: 'Ask to join Knitters' });
+async function askToJoin(message?: string) {
+	await page.getByRole('button', { name: 'Ask to join' }).click();
+	await expect.element(asking()).toBeVisible();
+	if (message) await asking().getByLabelText('Message to the admins (optional)').fill(message);
+	await asking().getByRole('button', { name: 'Send request' }).click();
+}
+/** A waiting request is withdrawn from the menu under Requested. */
+async function withdraw() {
+	await page.getByRole('button', { name: 'Requested' }).click();
+	await page.getByRole('menuitem', { name: 'Withdraw request' }).click();
+}
+
 describe('posting for the group, offered to its members', () => {
 	const offer = () => page.getByRole('button', { name: 'Approve posting' });
 	const WHY =
@@ -410,7 +424,7 @@ describe("a person's own membership", () => {
 			.toBeVisible();
 		// Once found a member, the page says it once.
 		await rerender({ data: personPage({ joinPolicy: 'open' }, true) as never });
-		await expect.element(page.getByRole('button', { name: 'Your membership' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Joined' })).toBeVisible();
 		expect(shown()).toContain("You're a member of this group now.");
 		expect(shown()).not.toContain("You're a member.");
 	});
@@ -419,13 +433,12 @@ describe("a person's own membership", () => {
 		member.joinGroup.mockResolvedValue({ outcome: 'pending' });
 		member.cancelJoin.mockResolvedValue({ ok: true, outcome: 'cancelled' });
 		render(GroupPage, { data: personPage({ joinPolicy: 'approval' }, false) as never });
-		await page.getByLabelText("A message for the group's admins (optional)").fill('I knit.');
-		await page.getByRole('button', { name: 'Ask to join' }).click();
+		await askToJoin('I knit.');
 		await expect
 			.element(page.getByText("Request sent. The group's admins will decide."))
 			.toBeVisible();
 		expect(member.joinGroup).toHaveBeenCalledWith({ groupDid: GROUP, message: 'I knit.' });
-		await page.getByRole('button', { name: 'Cancel request' }).click();
+		await withdraw();
 		await expect.poll(() => member.cancelJoin).toHaveBeenCalledWith({ groupDid: GROUP });
 		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
 	});
@@ -434,8 +447,8 @@ describe("a person's own membership", () => {
 		member.joinGroup.mockResolvedValue({ outcome: 'pending' });
 		member.cancelJoin.mockResolvedValue({ ok: true, outcome: 'admitted' });
 		render(GroupPage, { data: personPage({ joinPolicy: 'approval' }, false) as never });
-		await page.getByRole('button', { name: 'Ask to join' }).click();
-		await page.getByRole('button', { name: 'Cancel request' }).click();
+		await askToJoin();
+		await withdraw();
 		await expect.poll(shown).toContain("The group's admins had already let you in");
 	});
 
@@ -452,8 +465,7 @@ describe("a person's own membership", () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, null) as never });
 		await expect.poll(shown).toContain("Whether you're a member of this group couldn't be checked");
 		expect(page.getByRole('button', { name: /join/i }).elements()).toHaveLength(0);
-		expect(page.getByRole('button', { name: 'Your membership' }).elements()).toHaveLength(0);
-		expect(page.getByRole('button', { name: 'Leave group' }).elements()).toHaveLength(0);
+		expect(page.getByRole('button', { name: 'Joined' }).elements()).toHaveLength(0);
 	});
 
 	it("offers no join, and says why, when the group couldn't be read for them", async () => {
@@ -465,7 +477,7 @@ describe("a person's own membership", () => {
 				"Whether you're a member of this group couldn't be checked just now. Try again shortly."
 			);
 		expect(page.getByRole('button', { name: /join/i }).elements()).toHaveLength(0);
-		expect(page.getByRole('button', { name: 'Your membership' }).elements()).toHaveLength(0);
+		expect(page.getByRole('button', { name: 'Joined' }).elements()).toHaveLength(0);
 		expect(page.getByRole('button', { name: 'Approve posting' }).elements()).toHaveLength(0);
 	});
 
@@ -473,9 +485,7 @@ describe("a person's own membership", () => {
 		member.joinGroup.mockResolvedValue({ outcome: 'pending' });
 		const knitters = personPage({ joinPolicy: 'approval' }, false);
 		const { rerender } = await render(GroupPage, { data: knitters as never });
-		const box = page.getByLabelText("A message for the group's admins (optional)");
-		await box.fill('I knit.');
-		await page.getByRole('button', { name: 'Ask to join' }).click();
+		await askToJoin('I knit.');
 		await expect
 			.element(page.getByText("Request sent. The group's admins will decide."))
 			.toBeVisible();
@@ -484,7 +494,13 @@ describe("a person's own membership", () => {
 		await rerender({ data: other as never });
 		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
 		expect(shown()).not.toContain('Request sent.');
-		await expect.element(box).toHaveValue('');
+		// The other group is asked with a dialog of its own, and no message carried over.
+		member.joinGroup.mockClear();
+		await page.getByRole('button', { name: 'Ask to join' }).click();
+		const other2 = page.getByRole('dialog', { name: 'Ask to join Purl' });
+		await expect.element(other2.getByLabelText('Message to the admins (optional)')).toHaveValue('');
+		await other2.getByRole('button', { name: 'Cancel' }).click();
+		expect(member.joinGroup).not.toHaveBeenCalled();
 
 		// Back on the first group's page, its request still shows until the page loads again.
 		await rerender({ data: knitters as never });
@@ -498,9 +514,7 @@ describe("a person's own membership", () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'invite' }, false) as never });
 		await expect.poll(shown).toContain('This group takes members by invitation only.');
 		expect(page.getByRole('button', { name: /join/i }).elements()).toHaveLength(1);
-		expect(
-			page.getByLabelText("A message for the group's admins (optional)").elements()
-		).toHaveLength(0);
+		expect(page.getByRole('button', { name: 'Ask to join' }).elements()).toHaveLength(0);
 		await page.getByRole('button', { name: "Join if you've been invited" }).click();
 		await expect.poll(() => member.joinGroup).toHaveBeenCalledWith({ groupDid: GROUP });
 		expect(member.joinGroup).toHaveBeenCalledOnce();
@@ -514,20 +528,36 @@ describe("a person's own membership", () => {
 			data: personPage({ joinPolicy: 'approval', public: false }, true) as never
 		});
 		await expect.poll(shown).toContain('Private');
-		// Leaving is in a small menu under the Member badge, and asks first.
-		await page.getByRole('button', { name: 'Your membership' }).click();
-		await page.getByRole('button', { name: 'Leave group' }).click();
+		// Leaving is in the menu under Joined, and asks first.
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
 		await leaving().getByRole('button', { name: 'Leave group' }).click();
 		await expect.element(page.getByRole('alert')).toHaveTextContent(message);
 		expect(navigations).toEqual([]);
+	});
+
+	it('explains that member access stays blocked when the local update fails', async () => {
+		member.leave.mockResolvedValue({ ok: true, cleared: false });
+		await render(GroupPage, { data: personPage({ joinPolicy: 'open' }, true) as never });
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
+		await leaving().getByRole('button', { name: 'Leave group' }).click();
+		await expect
+			.element(
+				page.getByRole('status').filter({
+					hasText:
+						'You left the group. Access to its members-only events is blocked here until the local update finishes.'
+				})
+			)
+			.toBeVisible();
 	});
 
 	it("says they left the group, and not on another group's page", async () => {
 		member.leave.mockResolvedValue({ ok: true });
 		const knitters = personPage({ joinPolicy: 'open' }, true);
 		const { rerender } = await render(GroupPage, { data: knitters as never });
-		await page.getByRole('button', { name: 'Your membership' }).click();
-		await page.getByRole('button', { name: 'Leave group' }).click();
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
 		await leaving().getByRole('button', { name: 'Leave group' }).click();
 		await expect.poll(() => member.leave).toHaveBeenCalledWith({ groupDid: GROUP });
 		await expect
@@ -542,8 +572,8 @@ describe("a person's own membership", () => {
 
 	it('asks before leaving, saying they can join again, and keeps the membership on Keep my membership', async () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, true) as never });
-		await page.getByRole('button', { name: 'Your membership' }).click();
-		await page.getByRole('button', { name: 'Leave group' }).click();
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
 		await expect.element(leaving()).toBeVisible();
 		expect(leaving().element().textContent?.replace(/\s+/g, ' ')).toContain(
 			'You can join again from this page.'
@@ -551,8 +581,8 @@ describe("a person's own membership", () => {
 		expect(member.leave).not.toHaveBeenCalled();
 
 		await leaving().getByRole('button', { name: 'Keep my membership' }).click();
-		await expect.element(page.getByRole('button', { name: 'Leave group' })).toBeVisible();
-		expect(leaving().elements()).toHaveLength(0);
+		await expect.poll(() => leaving().elements()).toHaveLength(0);
+		await expect.element(page.getByRole('button', { name: 'Joined' })).toBeVisible();
 		expect(member.leave).not.toHaveBeenCalled();
 	});
 
@@ -562,8 +592,8 @@ describe("a person's own membership", () => {
 		['private, open to all', { joinPolicy: 'open', public: false }]
 	])('says the admins may not let them back in, for a group %s', async (_what, personal) => {
 		render(GroupPage, { data: personPage(personal, true) as never });
-		await page.getByRole('button', { name: 'Your membership' }).click();
-		await page.getByRole('button', { name: 'Leave group' }).click();
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
 		await expect.element(leaving()).toBeVisible();
 		expect(leaving().element().textContent).toContain(
 			"The group's admins may not let you back in."
@@ -574,11 +604,26 @@ describe("a person's own membership", () => {
 	it('goes to the Groups list, saying they left, after leaving a private group', async () => {
 		member.leave.mockResolvedValue({ ok: true });
 		render(GroupPage, { data: personPage({ joinPolicy: 'open', public: false }, true) as never });
-		await page.getByRole('button', { name: 'Your membership' }).click();
-		await page.getByRole('button', { name: 'Leave group' }).click();
+		await page.getByRole('button', { name: 'Joined' }).click();
+		await page.getByRole('menuitem', { name: 'Leave group' }).click();
 		await leaving().getByRole('button', { name: 'Leave group' }).click();
 		await expect.poll(() => navigations).toEqual(['/groups?left']);
 		expect(member.leave).toHaveBeenCalledWith({ groupDid: GROUP });
+	});
+
+	it('tells a member no more than the button does', async () => {
+		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, true) as never });
+		await expect.element(page.getByRole('button', { name: 'Joined' })).toBeVisible();
+		expect(page.getByRole('region', { name: 'Membership' }).elements()).toHaveLength(0);
+		expect(shown()).not.toContain("You're a member.");
+	});
+
+	it('says an admin is one, rather than only a member', async () => {
+		const data = personPage({ joinPolicy: 'open' }, true);
+		render(GroupPage, { data: { ...data, group: { ...data.group, admin: true } } as never });
+		const membership = page.getByRole('region', { name: 'Membership' });
+		await expect.element(membership).toHaveTextContent("You're an admin of this group.");
+		expect(shown()).not.toContain("You're a member.");
 	});
 
 	it('offers a member whose account does not show it to save it there, beside saying so', async () => {
@@ -588,9 +633,7 @@ describe("a person's own membership", () => {
 		const membership = page.getByRole('region', { name: 'Membership' });
 		await expect
 			.element(membership)
-			.toHaveTextContent(
-				"You're a member. Your account doesn't show your membership yet: Save to my account"
-			);
+			.toHaveTextContent("Your account doesn't show your membership yet: Save to my account");
 		await membership.getByRole('button', { name: 'Save to my account' }).click();
 		await expect.poll(() => member.confirmMember).toHaveBeenCalledWith({ groupDid: GROUP });
 	});
@@ -600,8 +643,8 @@ describe("a person's own membership", () => {
 		async (confirmed) => {
 			const data = personPage({ joinPolicy: 'approval' }, true);
 			render(GroupPage, { data: { ...data, group: { ...data.group, confirmed } } as never });
-			await page.getByRole('button', { name: 'Your membership' }).click();
-			await expect.element(page.getByRole('button', { name: 'Leave group' })).toBeVisible();
+			await page.getByRole('button', { name: 'Joined' }).click();
+			await expect.element(page.getByRole('menuitem', { name: 'Leave group' })).toBeVisible();
 			expect(page.getByRole('button', { name: 'Save to my account' }).elements()).toHaveLength(0);
 			expect(shown()).not.toContain("doesn't show");
 		}
@@ -617,8 +660,7 @@ describe("a person's own membership", () => {
 				'rpc:org.atgrp.internal.getActorGroups?aud=*',
 				'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 				'space:org.atgrp.members?authority=*&action=read_self',
-				GUEST_SCOPE,
-				'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
+				GUEST_SCOPE
 			]);
 	});
 
@@ -715,8 +757,10 @@ describe('Join and Ask to join, offered to everyone', () => {
 			})
 		);
 		render(GroupPage, { data: personPage({ joinPolicy: 'approval' }, false) as never });
-		await expect.element(page.getByRole('button', { name: 'Ask to join' })).toBeVisible();
-		await expect.element(page.getByLabelText(/A message for the group's admins/)).toHaveValue('');
+		await page.getByRole('button', { name: 'Ask to join' }).click();
+		await expect
+			.element(asking().getByLabelText('Message to the admins (optional)'))
+			.toHaveValue('');
 		expect(member.joinGroup).not.toHaveBeenCalled();
 		expect(kept()).toBeNull();
 	});
@@ -730,6 +774,9 @@ describe('Join and Ask to join, offered to everyone', () => {
 			const data = personPage({ joinPolicy: policy }, false);
 			render(GroupPage, { data: { ...data, joinAsks: true } as never });
 			await page.getByRole('button', { name: button, exact: true }).click();
+			// A group whose admins decide asks for the message first.
+			if (policy === 'approval')
+				await asking().getByRole('button', { name: 'Send request' }).click();
 			await expect.poll(() => oauth.requestPermissions).toHaveBeenCalledOnce();
 			expect(oauth.requestPermissions.mock.calls[0]?.[0]).toEqual([...JOIN_SCOPES]);
 			expect(kept()).toMatchObject({ group: GROUP, policy });
@@ -1003,7 +1050,7 @@ describe('Posting tools', () => {
 		await expect.element(page.getByRole('button', { name: 'Join' })).toBeVisible();
 		expect(manageButton().elements()).toHaveLength(0);
 		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, true) as never });
-		await expect.element(page.getByRole('button', { name: 'Your membership' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Joined' })).toBeVisible();
 		expect(manageButton().elements()).toHaveLength(0);
 		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
 	});

@@ -426,3 +426,16 @@ it('reads a group at another group host there, and nothing, asking that host not
 		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	}
 });
+
+vi.mock('#lib/groups/server/projection.js', async (actual) => {
+	const { projectedCalendar } =
+		await import('#lib/groups/server/__fixtures__/projected-calendar.js');
+	const { groups } = await import('#lib/groups/server/groups.js');
+	return {
+		...(await actual<typeof import('#lib/groups/server/projection.js')>()),
+		groupIndex: (origin: string) => {
+			if (!groups().allowedOrigin(origin)) throw new Error('blocked');
+			return projectedCalendar(calendar.state);
+		}
+	};
+});

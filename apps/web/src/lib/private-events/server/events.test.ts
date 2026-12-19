@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getEventExternalImage } from '@atmo-dev/kit/events-data';
 import { buildEventRecord, buildThumbnailMedia } from '@atmo-dev/kit/events/editor';
 import { forgetListedCalendarKinds } from '#lib/groups/server/listed-calendar.js';
-import { GroupsError } from '@atmo-dev/groups/space';
+import { GroupsError } from '@atmo-dev/groups';
 import { notLetIn } from '#lib/spaces/server/__fixtures__/denied.js';
 import { HOST_SCOPE, GUEST_SCOPE } from '../scopes';
 import {

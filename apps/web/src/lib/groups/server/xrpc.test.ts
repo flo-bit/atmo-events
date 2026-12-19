@@ -120,3 +120,9 @@ describe('a host without a method of its own', () => {
 		).toBe(false);
 	});
 });
+
+it('recognizes a role refusal without disconnecting the link', () => {
+	const denied = new GroupsError('refused', 'denied', { reason: 'no-permission' });
+	expect(isRoleRefused(denied)).toBe(true);
+	expect(isLinkBroken(denied)).toBe(false);
+});
