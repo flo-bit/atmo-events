@@ -93,13 +93,22 @@ describe('Popular', () => {
 			AND json_extract(r.record, '$.startsAt') >= ? AND r.count_rsvp_going >= ?
 			ORDER BY json_extract(r.record, '$.startsAt') ASC NULLS LAST, r.time_us DESC, r.uri ASC LIMIT ?`;
 		await ensureEventIndexes(db);
-		const run = async (query: string) =>
-			(await db.prepare(query).bind('2026-12-10T00:00:00Z', 4, 20).all<Record<string, string>>())
-				.results;
+		const run = async (query: string, minimum: number | null = 4) =>
+			(
+				await db
+					.prepare(query)
+					.bind('2026-12-10T00:00:00Z', minimum, 20)
+					.all<Record<string, string>>()
+			).results;
 		const check = async () => {
-			expect((await run(`EXPLAIN QUERY PLAN ${sql}`)).map(({ detail }) => detail)).toEqual([
-				'SEARCH r USING INDEX idx_event_popular_4_startsAt (<expr>>?)'
-			]);
+			// EXPLAIN with NULL checks that even a planner unable to see the bound 4 can
+			// prove the partial predicate. Only run the actual list with the real minimum.
+			for (const minimum of [4, null]) {
+				const plan = await run(`EXPLAIN QUERY PLAN ${sql}`, minimum);
+				expect(plan.map(({ detail }) => detail)).toEqual([
+					'SEARCH r USING INDEX idx_event_popular_4_startsAt (<expr>>?)'
+				]);
+			}
 			expect((await run(sql)).map(({ rkey }) => rkey)).toEqual(['e31', 'e58']);
 		};
 		await check();
