@@ -35,7 +35,7 @@ export function projectedCalendar(state: ReturnType<typeof fakeCalendar>['state'
 			if (!state.readers.has(userDid) || !state.policy) return { read: false, reason: 'closed' };
 			return {
 				read: true,
-				revision: 'test',
+				revision: state.revision,
 				view: { userDid, group, space, target: { published: { policy: state.policy } } },
 				lists: await Promise.all(
 					lists.map(async ({ collection, did, limit = PAGE, pages = 1, more }) => {

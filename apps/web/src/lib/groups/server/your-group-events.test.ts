@@ -212,6 +212,14 @@ describe("a member's own members-only events, for Your events", () => {
 		expect(found).toEqual([]);
 	});
 
+	it('says it could not be read, not that there are none, when the calendar changes while waiting for a slower group', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const found = await readAll([CALENDAR, slow], Date.now() + 200, () => {
+			calendar.state.revision = 'after a write';
+		});
+		expect(found).toMatchObject({ events: [], unread: true });
+	});
+
 	it('leaves out a group that is too slow, and shows the rest by the deadline', async () => {
 		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
 		const keepGoing = vi.fn();

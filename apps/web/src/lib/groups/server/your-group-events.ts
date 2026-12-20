@@ -5,7 +5,7 @@
 import { parseSpaceUri } from '@atmo-dev/groups/ids';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { groupIndex, OpenDeferred, readIndexedCalendar, unchangedSince } from './projection';
+import { groupIndex, OpenDeferred, readIndexedCalendar, readSince } from './projection';
 import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
@@ -57,7 +57,7 @@ const NONE: MyGroupEvents = { events: [], cutOff: false, unread: false };
 /** A group left out because it could not be read. */
 const UNREAD: MyGroupEvents = { events: [], cutOff: false, unread: true };
 
-type PendingGroup = MyGroupEvents & { still?: () => Promise<boolean> };
+type PendingGroup = MyGroupEvents & { still?: () => Promise<'same' | 'changed' | 'gone'> };
 
 async function inGroup(
 	caller: CallerSession,
@@ -113,7 +113,7 @@ async function inGroup(
 		events: result,
 		cutOff: !!(events.after || answers.after),
 		unread: false,
-		still: () => unchangedSince(index, snapshot)
+		still: () => readSince(index, snapshot)
 	};
 }
 
@@ -162,7 +162,11 @@ export async function myGroupEvents(
 		pending.map(async (group) => {
 			if (!group.still) return group;
 			try {
-				return (await group.still()) ? group : NONE;
+				const since = await group.still();
+				if (since === 'same') return group;
+				// No longer theirs to read: nothing of it. Moved on while they waited (an answer, a new
+				// event): what was read is out of date, which the page says rather than dropping it.
+				return since === 'gone' ? NONE : UNREAD;
 			} catch {
 				// Whether they may still read it could not be told, so nothing of it is shown.
 				return UNREAD;
