@@ -42,7 +42,7 @@ describe("a members-only event's picture route", () => {
 		expect(new Uint8Array(await res.arrayBuffer())).toEqual(BYTES);
 		expect(Object.fromEntries(res.headers)).toMatchObject({
 			'content-type': 'image/png',
-			'cache-control': 'private, max-age=60',
+			'cache-control': 'private, no-store',
 			'x-content-type-options': 'nosniff',
 			'content-security-policy': "default-src 'none'; sandbox"
 		});
