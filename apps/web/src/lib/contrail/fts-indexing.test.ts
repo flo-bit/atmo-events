@@ -15,6 +15,25 @@ const config = resolveConfig({
 	moderation: { moderators: [], reports: false }
 });
 
+describe('Contrail schema initialization', () => {
+	it('fails closed on a transient metadata read error instead of rebuilding FTS', async () => {
+		const db = createSqliteDatabase(':memory:');
+		await initSchema(db, config);
+		const error = new Error('D1_ERROR: database is overloaded');
+		const statements: string[] = [];
+		const unavailable = {
+			...db,
+			prepare(sql: string) {
+				statements.push(sql);
+				if (sql.includes('FROM _contrail_meta')) throw error;
+				throw new Error('Unexpected follow-up SQL after a failed metadata read');
+			}
+		};
+		await expect(initSchema(unavailable, config)).rejects.toBe(error);
+		expect(statements).toHaveLength(1);
+	});
+});
+
 describe('patched 0.12 projection migration', () => {
 	it('preserves records, cursor and app state, then maintains FTS by indexed rowid', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'rsvp-migration-'));

@@ -24,17 +24,23 @@ describe('load-more uses server-owned database queries', () => {
 		});
 		expect(discover.mock.calls[0][1]).toMatchObject({
 			startsAtMin: expect.any(String),
-			rsvpsCountMin: 2,
+			rsvpsGoingCountMin: 4,
 			sort: 'startsAt',
 			order: 'asc',
 			cursor: 'key'
 		});
+		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
 		expect(decodeCursor(result.cursor)).toEqual({
 			v: 1,
 			q: 'events',
 			args: { popular: true },
 			raw: 'next'
 		});
+	});
+	it('resumes All without a minimum', async () => {
+		await runLoadMoreEvents(env, { cursor: nextCursor('events', 'all', { popular: false })! });
+		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsGoingCountMin');
+		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
 	});
 	it('keeps both live bounds and an explicit soonest-ending sort', async () => {
 		await runLoadMoreEvents(env, { cursor: nextCursor('happening-now', 'key')!, q: 'jazz' });

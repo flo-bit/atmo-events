@@ -1,5 +1,5 @@
 import type { ContrailConfig } from '@atmo-dev/contrail';
-import { discoverableSql } from './contrail/discoverability';
+import { discoverableSql, POPULAR_FILTER } from './contrail/discoverability';
 import { moderationConfig } from './moderation/config';
 import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
@@ -68,7 +68,10 @@ export const config: ContrailConfig = {
 				// Not on "Popular" (an RSVP minimum): copies with RSVPs are rare, and the
 				// check would cost every upcoming event the list walks a lookup.
 				listDiscoverable: async (db, params) => {
-					if (params.has('rsvpsCountMin')) {
+					if (
+						params.get('rsvpsGoingCountMin') === String(POPULAR_FILTER.rsvpsGoingCountMin) ||
+						params.has('rsvpsCountMin')
+					) {
 						return { conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION] };
 					}
 					await ensureEventDedupSchema(db);

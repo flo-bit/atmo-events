@@ -112,11 +112,13 @@ describe('home page load', () => {
 		expect(data.events).toEqual([event]);
 		expect(data.handles).toEqual({ 'did:plc:alice': 'alice.test' });
 		expect(mockDiscoverable.mock.calls[0][1]).toMatchObject({
-			rsvpsCountMin: 2,
+			rsvpsGoingCountMin: 4,
 			sort: 'startsAt',
 			order: 'asc',
 			limit: 20
 		});
+		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
+		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('hydrateRsvps');
 	});
 
 	it('does not fetch, cache, or return happening-now or recent-activity sections on the homepage', async () => {
@@ -343,7 +345,7 @@ describe('the members-only events of their groups in Your events', () => {
 		}
 		// The shared list is the same for everyone, and holds none of it.
 		expect(vi.mocked(cachedRead).mock.calls.map(([key]) => key)).toEqual(
-			Array(3).fill('home:discoverable')
+			Array(3).fill('home:discoverable:going-records-4')
 		);
 		const cached = await Promise.all(vi.mocked(cachedRead).mock.results.map((r) => r.value));
 		expect(JSON.stringify(cached)).not.toContain('Members supper');

@@ -25,10 +25,15 @@ describe('Contrail configuration', () => {
 		expect(result.conditions?.join(' ')).toContain('preferences.showInDiscovery');
 		expect(result.conditions?.join(' ')).toContain('FROM event_dedup');
 		expect(statements.join(' ')).toContain('CREATE TABLE IF NOT EXISTS event_dedup');
-		// "Popular" (an RSVP minimum) leaves the copy check off.
-		const popular = await pipeline(db as never, new URLSearchParams('rsvpsCountMin=2'), config);
-		expect(popular.conditions?.join(' ')).toContain('preferences.showInDiscovery');
-		expect(popular.conditions?.join(' ')).not.toContain('event_dedup');
+		// Popular and the legacy total minimum both leave the copy check off.
+		for (const filter of ['rsvpsGoingCountMin=4', 'rsvpsCountMin=2']) {
+			const source = await pipeline(db as never, new URLSearchParams(filter), config);
+			const sql = source.conditions?.join(' ');
+			expect(sql).toContain('preferences.showInDiscovery');
+			expect(sql).toContain('parentEvent.uri');
+			expect(sql).not.toContain('event_dedup');
+			expect(sql).not.toContain('records_rsvp');
+		}
 	});
 	it('keeps authored and conference-talk filters server owned', async () => {
 		const queries = config.collections.event.pipelineQueries!;

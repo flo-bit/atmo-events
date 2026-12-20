@@ -30,11 +30,11 @@ importers:
         specifier: ^2.0.0
         version: 2.0.0(@atcute/identity@3.0.0(@atcute/lexicons@3.0.0)(typescript@6.0.2))(@atcute/lexicons@3.0.0)(typescript@6.0.2)
       '@atmo-dev/contrail':
-        specifier: 0.41.0
-        version: 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
+        specifier: 0.42.1
+        version: 0.42.1(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
       '@atmo-dev/contrail-spaces':
         specifier: 0.5.1
-        version: 0.5.1(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))
+        version: 0.5.1(@atmo-dev/contrail@0.42.1(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))
       '@atmo-dev/groups':
         specifier: 0.6.0
         version: 0.6.0(@atcute/lexicons@3.0.0)
@@ -407,8 +407,8 @@ packages:
     peerDependencies:
       '@atmo-dev/contrail': '>=0.40.1'
 
-  '@atmo-dev/contrail@0.41.0':
-    resolution: {integrity: sha512-Im4xnQSM8CjE32FNmaHRfDRZsfpFzw/55cgYoePR6Nq7huqbjnuZlsaTzEvxFrJfbEH51mu60f8LWxQ3S07XPg==}
+  '@atmo-dev/contrail@0.42.1':
+    resolution: {integrity: sha512-raow5Kmtg8whk5pJHW138y75tthTQs4E/W+IkNaDe9V6WrHuv9lXP59GikcbR9NiTsNkLx3oSaHYZ5vzoLHN8w==}
     engines: {node: '>=22.15.0'}
     hasBin: true
     peerDependencies:
@@ -3683,9 +3683,9 @@ snapshots:
       - '@atcute/cid'
       - typescript
 
-  '@atmo-dev/contrail-spaces@0.5.1(@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))':
+  '@atmo-dev/contrail-spaces@0.5.1(@atmo-dev/contrail@0.42.1(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2)))':
     dependencies:
-      '@atmo-dev/contrail': 0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
+      '@atmo-dev/contrail': 0.42.1(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))
       '@atproto/common-web': 0.5.21
       '@atproto/crypto': 0.5.9
       '@atproto/lex-data': 0.1.11
@@ -3695,7 +3695,7 @@ snapshots:
       '@atproto/space': 0.1.0
       '@atproto/syntax': 0.8.0
 
-  '@atmo-dev/contrail@0.41.0(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))':
+  '@atmo-dev/contrail@0.42.1(@atproto/lex@0.3.14)(typescript@6.0.2)(wrangler@4.153.0(@cloudflare/workers-types@5.20261026.1)(@types/node@24.19.2))':
     dependencies:
       '@atcute/atproto': 5.0.0(@atcute/lexicons@3.0.0)
       '@atcute/cbor': 2.3.8(@atcute/cid@2.5.0)

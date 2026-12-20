@@ -3,6 +3,7 @@ import { Client } from '@atcute/client';
 import { Contrail, createIngestEvent, ingestRecords } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { config } from '../contrail.config';
+import { eventAttendeesFromRecord, getViewerRsvpFromContrail } from '../contrail';
 import { refreshCitySnapshot } from '../server/cities';
 import {
 	ensureEventDedupSchema,
@@ -27,7 +28,7 @@ const VENUE = 'did:plc:venuevenuevenuevenuevenu';
 const MIRROR = 'did:plc:mirrormirrormirrormirror';
 const LISTING = 'did:plc:listinglistinglistinglis';
 const TOUR = 'did:plc:tourtourtourtourtourtour';
-const FAN = (n: number) => `did:plc:fan${String(n).padStart(21, 'a')}`;
+const FAN = (n: number) => `did:plc:fan${String(n).padStart(21, 'a')}` as const;
 const EVENT = 'community.lexicon.calendar.event';
 const RSVP = 'community.lexicon.calendar.rsvp';
 const SHOWS = 30;
@@ -64,8 +65,8 @@ async function remove(did: string, rkey: string) {
 		contrail.config
 	);
 }
-async function answer(n: number, subject: string) {
-	const rkey = `rsvp-${++clock}`;
+async function answer(n: number, subject: string, status = 'going', key?: string) {
+	const rkey = key ?? `rsvp-${++clock}`;
 	await ingestRecords(
 		db,
 		[
@@ -73,13 +74,13 @@ async function answer(n: number, subject: string) {
 				did: FAN(n),
 				collection: RSVP,
 				rkey,
-				cid: `cid-${clock}`,
-				operation: 'create',
+				cid: `cid-${++clock}`,
+				operation: key ? 'update' : 'create',
 				timeUs: ++clock,
 				value: {
 					$type: RSVP,
 					createdAt: '2026-10-02T00:00:00Z',
-					status: `${RSVP}#going`,
+					status: `${RSVP}#${status}`,
 					subject: { uri: subject, cid: 'cid' }
 				}
 			})
@@ -87,6 +88,10 @@ async function answer(n: number, subject: string) {
 		contrail.config
 	);
 	return rkey;
+}
+
+async function qualify(subject: string) {
+	for (let n = 1; n <= 4; n++) await answer(n, subject);
 }
 
 /** When show `n` starts: 02:00 UTC on a November night, which is 20:00 the evening before in
@@ -196,6 +201,109 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
+describe('Popular', () => {
+	const subject = uri(VENUE, 'v1');
+	const popular = async () =>
+		uris(await walk((cursor) => eventsQuery(client, { popular: true }, cursor)));
+
+	it('requires four Going records, through updates and deletes', async () => {
+		await answer(1, subject, 'interested');
+		await answer(2, subject, 'notgoing');
+		expect(await popular()).toEqual([]);
+		for (const n of [3, 4, 5]) await answer(n, subject);
+		expect(await popular()).toEqual([]);
+		expect(uris(await all())).toContain(subject);
+
+		const fourth = await answer(6, subject);
+		expect(await popular()).toEqual([subject]);
+		await answer(6, subject, 'interested', fourth);
+		expect(await popular()).toEqual([]);
+		await answer(6, subject, 'going', fourth);
+		expect(await popular()).toEqual([subject]);
+		await ingestRecords(
+			db,
+			[
+				createIngestEvent({
+					did: FAN(6),
+					collection: RSVP,
+					rkey: fourth,
+					operation: 'delete',
+					timeUs: ++clock
+				})
+			],
+			contrail.config
+		);
+		expect(await popular()).toEqual([]);
+	});
+
+	it('counts Going keys, not accounts or latest status, without changing event detail', async () => {
+		await answer(1, subject);
+		await answer(1, subject);
+		await answer(2, subject);
+		await answer(2, subject);
+		await answer(1, subject, 'interested');
+		await answer(2, subject, 'notgoing');
+		expect(await popular()).toEqual([subject]);
+		const detail = await client.get('rsvp.atmo.event.getRecord', {
+			params: { uri: subject, hydrateRsvps: 5 }
+		});
+		if (!detail.ok) throw new Error('Missing event');
+		expect(detail.data).toMatchObject({ rsvpsCount: 6, rsvpsGoingCount: 4 });
+		const attendees = eventAttendeesFromRecord(detail.data);
+		expect(attendees.going.map((a) => a.did).sort()).toEqual([FAN(1), FAN(2)]);
+		expect(attendees.interested.map((a) => a.did)).toEqual([FAN(1)]);
+		const viewer = await getViewerRsvpFromContrail(client, {
+			eventUri: subject,
+			actor: FAN(2)
+		});
+		expect(viewer?.value.status).toBe(`${RSVP}#notgoing`);
+	});
+
+	it('uses Contrail’s materialized count, which omits hidden records and accounts on recount', async () => {
+		await answer(1, subject);
+		const key = await answer(2, subject);
+		await answer(3, subject);
+		const hide = db.prepare("INSERT INTO moderation_hidden (subject, kind, cid) VALUES (?, ?, '')");
+		await hide.bind(`at://${FAN(2)}/${RSVP}/${key}`, 'record').run();
+		await hide.bind(FAN(3), 'account').run();
+		// Ingesting a new answer recomputes the materialized counters for this event.
+		await answer(4, subject);
+		await answer(5, subject);
+		expect(await popular()).toEqual([]);
+		await answer(6, subject);
+		expect(await popular()).toEqual([subject]);
+	});
+
+	it('keeps moderated, unlisted and child events out even with four Going records', async () => {
+		await put(VENUE, 'private', { ...show(2), preferences: { showInDiscovery: false } });
+		await put(VENUE, 'talk', { ...show(3), additionalData: { parentEvent: { uri: subject } } });
+		for (const target of [subject, uri(VENUE, 'private'), uri(VENUE, 'talk')]) {
+			await qualify(target);
+		}
+		expect(await popular()).toEqual([subject]);
+		await db
+			.prepare("INSERT INTO moderation_hidden (subject, kind, cid) VALUES (?, 'record', '')")
+			.bind(subject)
+			.run();
+		expect(await popular()).toEqual([]);
+	});
+
+	it('filters before the keyset cut, keeping full pages in chronological order', async () => {
+		for (let n = 0; n < PAGE_SIZE + 3; n++) {
+			const target = uri(VENUE, `v${n}`);
+			if (n === 1) await answer(1, target);
+			else await qualify(target);
+		}
+		const pages = await walk((cursor) => eventsQuery(client, { popular: true }, cursor));
+		expect(pages.map((page) => page.events.length)).toEqual([PAGE_SIZE, 2]);
+		expect(uris(pages)).toEqual(
+			Array.from({ length: PAGE_SIZE + 3 }, (_, n) => uri(VENUE, `v${n}`)).filter(
+				(u) => u !== subject
+			)
+		);
+	});
+});
+
 describe('copies of an event in the shared lists', () => {
 	it('lists every record until the cron has looked at them', async () => {
 		expect(uris(await all())).toHaveLength(SHOWS * 3 + 2);
@@ -270,23 +378,20 @@ describe('copies of an event in the shared lists', () => {
 	it('lists the copy people answered instead, once they have', async () => {
 		await refreshEventDuplicates(db);
 		expect(uris(await all())).toContain(uri(VENUE, 'v5'));
-		await answer(1, uri(MIRROR, 'm5'));
-		await answer(2, uri(MIRROR, 'm5'));
+		await qualify(uri(MIRROR, 'm5'));
 		await refreshEventDuplicates(db);
 		const listedUris = uris(await all());
 		expect(listedUris).toContain(uri(MIRROR, 'm5'));
 		expect(listedUris).not.toContain(uri(VENUE, 'v5'));
 		expect(listedUris).toHaveLength(SHOWS + 2);
-		// And the popular list, which wants two answers, shows that copy.
+		// Popular also shows the qualifying copy.
 		const popular = await eventsQuery(client, { popular: true }, null);
 		expect(popular.events.map((e) => e.uri)).toEqual([uri(MIRROR, 'm5')]);
 	});
 
 	it('leaves the copy check off the popular list, where only answered events are', async () => {
-		await answer(1, uri(MIRROR, 'm6'));
-		await answer(2, uri(MIRROR, 'm6'));
-		await answer(3, uri(VENUE, 'v6'));
-		await answer(4, uri(VENUE, 'v6'));
+		await qualify(uri(MIRROR, 'm6'));
+		await qualify(uri(VENUE, 'v6'));
 		await refreshEventDuplicates(db);
 		// "All" lists one of the two; "Popular" shows both, as before this change.
 		const listed = uris(await all());

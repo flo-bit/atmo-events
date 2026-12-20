@@ -7,6 +7,7 @@ import {
 	withD1Retry
 } from '#lib/contrail.js';
 import { getServerClient } from '#lib/contrail/index.js';
+import { POPULAR_FILTER } from '#lib/contrail/discoverability.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
@@ -126,17 +127,19 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	// Global discovery list — same for every visitor, so cache it at the edge.
 	// The key is static (no per-request `nowIso`), so a hit just means the
 	// `startsAtMin` filter is up to one TTL stale — harmless for "upcoming".
-	const globalPromise = cachedRead('home:discoverable', GLOBAL_CACHE_TTL_S, () =>
-		withD1Retry(() =>
-			listDiscoverableEventsFromContrail(publicClient, {
-				startsAtMin: nowIso,
-				rsvpsCountMin: 2,
-				hydrateRsvps: 5,
-				sort: 'startsAt',
-				order: 'asc',
-				limit: 20
-			})
-		)
+	const globalPromise = cachedRead(
+		`home:discoverable:going-records-${POPULAR_FILTER.rsvpsGoingCountMin}`,
+		GLOBAL_CACHE_TTL_S,
+		() =>
+			withD1Retry(() =>
+				listDiscoverableEventsFromContrail(publicClient, {
+					startsAtMin: nowIso,
+					...POPULAR_FILTER,
+					sort: 'startsAt',
+					order: 'asc',
+					limit: 20
+				})
+			)
 	);
 
 	const [myEvents, response, reader] = await Promise.all([

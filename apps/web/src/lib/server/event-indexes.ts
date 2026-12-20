@@ -1,8 +1,8 @@
 import type { Database } from '@atmo-dev/contrail';
+import { POPULAR_FILTER } from '../contrail/discoverability';
 
 // Indexes this app adds to contrail's record tables. contrail builds one index per queryable
-// field and one on `did`; it has no way (in the version installed) to declare one over both,
-// or one that carries a count.
+// field and one on `did`; Popular also needs a partial index.
 //
 // contrail only ever drops indexes it names itself, so these survive its schema runs. They are
 // made here rather than by hand so that a new database generation gets them too. When contrail's
@@ -24,21 +24,18 @@ import type { Database } from '@atmo-dev/contrail';
  * ORDER BY endsAt`. By start that is every event the account ever held; by end it is only what
  * has not ended yet, already in order.
  *
- * By start, with the RSVP count: the home page's list asks for `startsAt >= ? AND count_rsvp >= 2
- * ORDER BY startsAt, time_us DESC, uri`, twenty of them. Thirty-five upcoming events had two
- * RSVPs in December 2026, so with contrail's index on `startsAt` alone SQLite went through
- * 30,000 upcoming events for the twenty, reading each record to learn its count: a quarter of a
- * second each time, 2,200 times a day, two thirds of everything the database did. With the count
- * in the index it passes over the same entries without reading a record. The column order is
- * also the order of every list "from a date", so those need no sort either.
+ * Popular: walk qualifying events in page order. With the old total-count index the Going
+ * query read 40,022 rows for 11 results on a local D1 fixture, vs 33 with this partial index.
+ * Include the threshold in the name: IF NOT EXISTS cannot update a partial index predicate.
  */
 export const EVENT_INDEXES = [
 	`CREATE INDEX IF NOT EXISTS idx_event_did_startsAt
 		ON records_event(did, json_extract(record, '$.startsAt'), time_us DESC, uri ASC)`,
 	`CREATE INDEX IF NOT EXISTS idx_event_did_endsAt
 		ON records_event(did, json_extract(record, '$.endsAt'), time_us DESC, uri ASC)`,
-	`CREATE INDEX IF NOT EXISTS idx_event_startsAt_count_rsvp
-		ON records_event(json_extract(record, '$.startsAt'), time_us DESC, uri ASC, count_rsvp)`
+	`CREATE INDEX IF NOT EXISTS idx_event_popular_${POPULAR_FILTER.rsvpsGoingCountMin}_startsAt
+		ON records_event(json_extract(record, '$.startsAt'), time_us DESC, uri ASC)
+		WHERE count_rsvp_going >= ${POPULAR_FILTER.rsvpsGoingCountMin}`
 ];
 
 /** Databases this isolate has already tried. A build that fails is not tried again until the
