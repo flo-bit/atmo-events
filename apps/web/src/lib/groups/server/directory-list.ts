@@ -4,9 +4,11 @@
 // GROUP_DIRECTORY on (directory.ts, kept by the cron), else from the profiles this site caches from
 // visits to group pages. This is the only file the page and the event cards read the list through.
 import { env } from 'cloudflare:workers';
-import type { Database } from '@atmo-dev/contrail';
+import { recordsTableName, visibleRecordSql, type Database } from '@atmo-dev/contrail';
 import { isDid } from '@atcute/lexicons/syntax';
 import { ensureInit } from '#lib/contrail/index.js';
+import { discoverableSql } from '../../contrail/discoverability';
+import { hasParentEventSql } from '../../legacy-conference';
 import { groupPicturePath } from '../ids';
 import { directoryCandidates, serverOrigin } from './declared';
 import { home, readGroupLabels } from './group';
@@ -21,6 +23,8 @@ const QUERY_CHARS = 200;
 /** Accounts looked up by DID at once, at most. */
 const BY_DID_MAX = 100;
 
+const EVENTS = recordsTableName('event');
+
 export type DirectoryJoin = 'open' | 'approval' | 'invite';
 
 export interface DirectoryGroup {
@@ -31,6 +35,10 @@ export interface DirectoryGroup {
 	avatar: string | null;
 	/** How a person gets in; null for a group whose rule this site does not know. */
 	join: DirectoryJoin | null;
+	/** Its next public event, when it has one coming. */
+	next?: { title: string; startsAt: string };
+	/** Its latest public event, when it has none coming but has had one. */
+	last?: { title: string; startsAt: string };
 }
 
 export interface DirectoryPage {
@@ -45,6 +53,9 @@ interface Row {
 	description: string | null;
 	avatar_cid: string | null;
 	join_policy: string | null;
+	title?: unknown;
+	starts_at?: string | null;
+	upcoming?: number | null;
 }
 
 /** The named groups among the visible declarations at the hosts this site asks (of `dids` alone,
@@ -81,12 +92,17 @@ const FROM = `(SELECT json_extract(j.value, '$.did') AS did, json_extract(j.valu
 
 function shown(row: Row): DirectoryGroup {
 	const join = row.join_policy;
+	const event =
+		typeof row.starts_at === 'string'
+			? { title: typeof row.title === 'string' ? row.title : '', startsAt: row.starts_at }
+			: null;
 	return {
 		did: row.did,
 		name: row.name,
 		description: row.description || null,
 		avatar: row.avatar_cid ? groupPicturePath(row.did, row.avatar_cid) : null,
-		join: join === 'open' || join === 'approval' || join === 'invite' ? join : null
+		join: join === 'open' || join === 'approval' || join === 'invite' ? join : null,
+		...(event ? { [row.upcoming === 1 ? 'next' : 'last']: event } : {})
 	};
 }
 
@@ -100,6 +116,27 @@ function wordsOf(query: string | null): string[] {
 const KEPT_MS = 60_000;
 const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
 
+/** The order of the list: groups with a public event coming first, the soonest first; then those
+ *  whose latest public event is behind them, the most recent first; then the rest, each by name.
+ *  Each group's one event that shows its activity: its next public event, or, when none is coming,
+ *  its latest. Public is what the events lists show: discoverable, not a part of a conference,
+ *  visible. Takes the time, as ISO text, once. */
+const ACTIVITY = `WITH ev AS (
+		SELECT e.did, json_extract(e.record, '$.name') AS title,
+			json_extract(e.record, '$.startsAt') AS starts_at,
+			json_extract(e.record, '$.startsAt') >= ? AS upcoming
+		FROM ${EVENTS} e
+		WHERE e.did IN (SELECT json_extract(value, '$.did') FROM json_each(?))
+			AND json_extract(e.record, '$.startsAt') IS NOT NULL
+			AND ${discoverableSql('e.record')} AND NOT ${hasParentEventSql('e.record')}
+			AND ${visibleRecordSql('e')}
+	), latest AS (
+		SELECT ev.*, ROW_NUMBER() OVER (
+			PARTITION BY did
+			ORDER BY upcoming DESC, CASE WHEN upcoming THEN starts_at END ASC, starts_at DESC
+		) AS rn FROM ev
+	)`;
+
 async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	const db = env.DB;
 	await ensureInit(db);
@@ -109,11 +146,19 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 		.join(' AND ');
 	const { results } = await db
 		.prepare(
-			`SELECT ${COLUMNS} FROM ${FROM}
+			`${ACTIVITY}
+			SELECT ${COLUMNS}, a.title, a.starts_at, a.upcoming
+			FROM ${FROM} LEFT JOIN latest a ON a.did = p.did AND a.rn = 1
 			${matches ? `WHERE ${matches}` : ''}
-			ORDER BY lower(p.name), p.did LIMIT ? OFFSET ?`
+			ORDER BY CASE WHEN a.did IS NULL THEN 2 WHEN a.upcoming = 1 THEN 0 ELSE 1 END,
+				CASE WHEN a.upcoming = 1 THEN a.starts_at END ASC,
+				CASE WHEN a.upcoming = 0 THEN a.starts_at END DESC,
+				lower(p.name), p.did
+			LIMIT ? OFFSET ?`
 		)
 		.bind(
+			new Date().toISOString(),
+			JSON.stringify(listed),
 			JSON.stringify(listed),
 			...words.flatMap((word) => [word, word]),
 			DIRECTORY_PAGE + 1,
@@ -127,7 +172,7 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	};
 }
 
-/** One page of the groups anyone can read: those whose name or description holds every word of
+/** One page of the groups anyone can read, in the order set out at ACTIVITY: those whose name or description holds every word of
  *  `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
  *  answer. */
 export async function listDirectory({
