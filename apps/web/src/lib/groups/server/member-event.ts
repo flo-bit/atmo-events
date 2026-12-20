@@ -32,6 +32,8 @@ const REFUSALS = {
 		"atmo doesn't have your permission to write your events in groups yet, so nothing was saved.",
 	'no-calendar':
 		"This group's members-only calendar isn't open to you, so nothing was posted. It may not be turned on, or your role may not let you post there.",
+	'no-write':
+		"Your role in this group doesn't let you post events of your own anymore, so nothing was posted. An admin can allow it at the group host.",
 	'not-a-picture':
 		"A picture on this event can't be used here, so nothing was saved. Try another, or none.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
@@ -115,7 +117,10 @@ function keepingPictures(stored: Record<string, unknown>, sent: Record<string, u
 
 /** Saves the event over the member's own record under the same key, in the same calendar space.
  *  Only an event that is there for them, while the calendar is still for its members alone, and
- *  only with the permission to write their own events in groups. */
+ *  only with the permission to write their own events in groups. There for them means the host,
+ *  asked just before the write, still lists them as a writer in the calendar, and the host takes
+ *  a writer out once their roles or the calendar's policy stop them writing there: so unlike a
+ *  post, a save needs no read of their roles. */
 export async function putOwnMembersOnlyEvent(
 	caller: CallerSession,
 	groupDid: string,
@@ -169,11 +174,27 @@ export async function putOwnMembersOnlyEvent(
 }
 
 /** Whether a member may post an event of their own in the group's calendar now, as the page that
- *  offers it can tell: `ready`; `not-private` when the calendar can be read by more than members;
- *  `no-write` when none of their roles is a writer there, which the host would refuse; `unavailable`
- *  when the calendar is not open to them (not turned on, or they are kept out) or could not be
- *  read. Nothing is written or asked of the host beyond reads. */
+ *  offers it can tell and as a post checks right before it writes: `ready`; `not-private` when the
+ *  calendar can be read by more than members; `no-write` when none of their roles is a writer
+ *  there; `unavailable` when the calendar is not open to them (not turned on, or they are kept out)
+ *  or could not be read. Nothing is written or asked of the host beyond reads. */
 export type MemberPosting = 'ready' | 'not-private' | 'no-write' | 'unavailable';
+
+/** `MemberPosting` in the calendar opened, by the policy its authority publishes there and their
+ *  roles as the index holds them; throws when either could not be read. */
+async function postingIn(
+	caller: CallerSession,
+	calendar: NonNullable<Awaited<ReturnType<typeof openCalendar>>>
+): Promise<MemberPosting> {
+	const { reader, space, group } = calendar;
+	const published = await readPublishedPolicy(reader, group.did, space);
+	const policy = published ? parsePublishedPolicy(published) : null;
+	if (!policy) return 'unavailable';
+	if (policy.publicRead) return 'not-private';
+	const roles = await readRolesAsPerson(caller, group);
+	if (!roles) return 'unavailable';
+	return mayWrite(policy, roles) ? 'ready' : 'no-write';
+}
 
 export async function readMemberPosting(
 	caller: CallerSession,
@@ -182,13 +203,7 @@ export async function readMemberPosting(
 	try {
 		const calendar = await openCalendar(caller, groupDid);
 		if (!calendar) return 'unavailable';
-		const published = await readPublishedPolicy(calendar.reader, groupDid, calendar.space);
-		const policy = published ? parsePublishedPolicy(published) : null;
-		if (!policy) return 'unavailable';
-		if (policy.publicRead) return 'not-private';
-		const roles = await readRolesAsPerson(caller, calendar.group);
-		if (!roles) return 'unavailable';
-		return mayWrite(policy, roles) ? 'ready' : 'no-write';
+		return await postingIn(caller, calendar);
 	} catch (e) {
 		if (isKeptOut(e)) return 'unavailable';
 		console.info(`[groups] a member's posting unchecked: ${errorKind(e)}`);
@@ -197,10 +212,13 @@ export async function readMemberPosting(
 }
 
 /** Posts the event as the member's own record in the group's calendar, under `rkey`, in the same
- *  space and way as an edit saves it, with their own session: never as the group. The calendar must
- *  still be for members alone, and the member needs the permission to write their own events in
- *  groups; whether their roles may write there is the host's to say at the write. Saving again
- *  under the same key, as a retry after a lost answer does, writes over their own record only. */
+ *  space and way as an edit saves it, with their own session: never as the group. The member needs
+ *  the permission to write their own events in groups, and right before the write the calendar
+ *  must still be for members alone and a role of theirs a writer there, as `readMemberPosting`
+ *  tells the page. Nothing else would stop it: their own server takes the record whatever their
+ *  roles, and the host leaves a writer it does not allow out of the calendar, so the group would
+ *  never see an event the page called posted. Saving again under the same key, as a retry after a
+ *  lost answer does, writes over their own record only. */
 export async function postOwnMembersOnlyEvent(
 	caller: CallerSession,
 	groupDid: string,
@@ -219,10 +237,16 @@ export async function postOwnMembersOnlyEvent(
 		throw refusedFor(e);
 	});
 	if (!calendar) throw new OwnEventRefused('no-calendar');
-	const { reader, space, group } = calendar;
-	const privacy = await readCalendarPrivacy(reader, groupDid, space);
-	if (privacy === 'public') throw new OwnEventRefused('not-private');
-	if (privacy !== 'private') throw new OwnEventRefused('unchecked');
+	const { space, group } = calendar;
+	const posting = await postingIn(caller, calendar).catch((e): never => {
+		if (isKeptOut(e)) throw new OwnEventRefused('no-calendar');
+		console.error(`[groups] a member's own event not posted, posting unchecked: ${errorKind(e)}`);
+		const refused = refusedFor(e);
+		throw refused.reason === 'no-grant' ? refused : new OwnEventRefused('unchecked');
+	});
+	if (posting === 'not-private') throw new OwnEventRefused('not-private');
+	if (posting === 'no-write') throw new OwnEventRefused('no-write');
+	if (posting !== 'ready') throw new OwnEventRefused('no-calendar');
 
 	let saved: { cid: string };
 	try {
