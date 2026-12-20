@@ -15,6 +15,10 @@ import { forgetGroups } from './groups';
 let calendar: ReturnType<typeof fakeCalendar>;
 /** A group whose host never answers. */
 const SLOW = 'did:plc:slowgroup';
+/** A group whose identity lookup fails (the network), and one that has no such account. */
+const LOOKUP_FAILS = 'did:plc:lookupfails';
+const NO_ACCOUNT = 'did:plc:noaccount';
+const spaceOf = (did: string) => `at:space/${did}/community.lexicon.calendar.collection/self`;
 /** Every request sent, by its address. */
 const asked: URL[] = [];
 /** Awaited before each request is answered. */
@@ -45,11 +49,25 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 		createDidDocumentResolver: () => ({ resolve: async (did: string) => didDocument(did) }),
 		createHandleResolver: () => ({ resolve: async () => null }),
 		createActorResolver: () => ({
-			resolve: async (did: string) => ({
-				did,
-				handle: did === GROUP ? 'knitters.example.com' : 'handle.invalid',
-				pds: isGroup(did) ? HOST : MEMBER_PDS
-			})
+			resolve: async (did: string) => {
+				// As the identity resolver fails: its own error, wrapping what went wrong.
+				const failed = (cause: string) =>
+					Object.assign(
+						new Error('failed to resolve did document', {
+							cause: Object.assign(new Error(cause), { name: cause })
+						}),
+						{
+							name: 'ActorResolutionError'
+						}
+					);
+				if (did === 'did:plc:lookupfails') throw failed('FailedDocumentResolutionError');
+				if (did === 'did:plc:noaccount') throw failed('DocumentNotFoundError');
+				return {
+					did,
+					handle: did === GROUP ? 'knitters.example.com' : 'handle.invalid',
+					pds: isGroup(did) ? HOST : MEMBER_PDS
+				};
+			}
 		})
 	};
 });
@@ -190,6 +208,31 @@ describe("a member's own members-only events, for Your events", () => {
 		expect(await readAll()).toMatchObject({ unread: false });
 		databaseRefuses = true;
 		expect(await readAll()).toEqual({ events: [], cutOff: false, unread: true });
+	});
+
+	it('says a group could not be read when its identity lookup fails, but not when it has no account', async () => {
+		expect(await readAll([spaceOf(LOOKUP_FAILS)])).toEqual({
+			events: [],
+			cutOff: false,
+			unread: true
+		});
+		expect(await readAll([spaceOf(NO_ACCOUNT)])).toEqual({
+			events: [],
+			cutOff: false,
+			unread: false
+		});
+		// The rest is still listed beside one that could not be looked up.
+		const both = await readAll([CALENDAR, spaceOf(LOOKUP_FAILS)]);
+		expect(both.unread).toBe(true);
+		expect(both.events).toHaveLength(2);
+	});
+
+	it('says a group could not be read when the index cannot say at the final check, and lists none of its events', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const found = await readAll([CALENDAR, slow], Date.now() + 200, () => {
+			calendar.state.indexUnavailable = true;
+		});
+		expect(found).toEqual({ events: [], cutOff: false, unread: true });
 	});
 
 	it('says a group could not be read when it is too slow, and lists the rest', async () => {

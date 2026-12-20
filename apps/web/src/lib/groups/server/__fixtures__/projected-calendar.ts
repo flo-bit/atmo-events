@@ -32,6 +32,7 @@ export function projectedCalendar(state: ReturnType<typeof fakeCalendar>['state'
 			lists?: GroupReadList[];
 		}) {
 			if (group !== GROUP) return new Promise(() => {});
+			if (state.indexUnavailable) return { read: false, reason: 'unavailable' };
 			if (!state.readers.has(userDid) || !state.policy) return { read: false, reason: 'closed' };
 			return {
 				read: true,

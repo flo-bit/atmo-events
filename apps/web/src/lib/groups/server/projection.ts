@@ -326,15 +326,16 @@ export async function readIndexedCalendar(
 /** Where a read stands after something was awaited: `same` when the person may still read what
  *  `snapshot` was read from and nothing it was decided on has changed; `changed` when they may
  *  still read it but the calendar moved on (any write there counts), so what was read is out of
- *  date; `gone` when they may no longer read it. */
+ *  date; `gone` when the index says it is closed to them; `unknown` when it could not say
+ *  (unavailable or unsupported), so nothing is decided. */
 export async function readSince(
 	index: GroupsRuntime,
 	snapshot: Extract<GroupRead, { read: true }>
-): Promise<'same' | 'changed' | 'gone'> {
+): Promise<'same' | 'changed' | 'gone' | 'unknown'> {
 	const { userDid, group, space } = snapshot.view;
 	await ensureLeaveGuard();
 	const now = await index.read({ userDid, group, space, ...leaveGate(group, userDid) });
-	if (!now.read) return 'gone';
+	if (!now.read) return now.reason === 'closed' ? 'gone' : 'unknown';
 	return now.revision === snapshot.revision ? 'same' : 'changed';
 }
 

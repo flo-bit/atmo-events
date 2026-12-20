@@ -59,12 +59,44 @@ let resolver: ReturnType<typeof createActorResolver> | undefined;
 /** Any visitor can name an actor here, so its lookups go only to public names
  *  (`publicNamesNetwork`): a group is never at a did:web or a handle at a private address. */
 export async function resolveGroup(actor: string): Promise<ResolvedGroup | null> {
+	return (await lookUpGroup(actor)).group;
+}
+
+/** Names of the identity resolver's errors that say the account is not there, or is not one that
+ *  can be: asking again would say the same. */
+const NOT_THERE = new Set([
+	'DocumentNotFoundError',
+	'DidNotFoundError',
+	'UnsupportedDidMethodError',
+	'ImproperDidError',
+	'InvalidResolvedHandleError',
+	'AmbiguousHandleError'
+]);
+
+/** Whether a failed lookup could succeed on another try: the network or a server failed, as
+ *  against the account being missing or malformed. Anything unrecognised counts as a failure. */
+function lookupFailed(e: unknown): boolean {
+	for (let at: unknown = e, depth = 0; at instanceof Error && depth < 4; depth++) {
+		if (NOT_THERE.has(at.name)) return false;
+		if (at.name === 'ActorResolutionError' && !(at.cause instanceof Error)) return false;
+		at = at.cause;
+	}
+	return true;
+}
+
+/** `resolveGroup`, saying apart an account that is not found from a lookup that failed. */
+export async function lookUpGroup(
+	actor: string
+): Promise<{ group: ResolvedGroup | null; failed: boolean }> {
 	resolver ??= createActorResolver({ network: publicNamesNetwork() });
 	try {
 		const { did, handle, pds } = await resolver.resolve(actor as ActorIdentifier);
-		return { did, handle: handle === 'handle.invalid' ? null : handle, pds };
-	} catch {
-		return null;
+		return {
+			group: { did, handle: handle === 'handle.invalid' ? null : handle, pds },
+			failed: false
+		};
+	} catch (e) {
+		return { group: null, failed: lookupFailed(e) };
 	}
 }
 
