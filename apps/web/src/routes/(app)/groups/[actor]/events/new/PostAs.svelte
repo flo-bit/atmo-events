@@ -30,7 +30,7 @@
 		>
 			<span class="text-base-900 dark:text-base-50 block text-sm font-semibold">{groupName}</span>
 			<span class="text-base-600 dark:text-base-400 mt-1 block text-sm">
-				From the group, public or members-only. Admins who can post for the group can change it.
+				Public or members-only
 			</span>
 		</a>
 		<a
@@ -41,9 +41,7 @@
 			<span class="text-base-900 dark:text-base-50 block text-sm font-semibold"
 				>You, in {groupName}</span
 			>
-			<span class="text-base-600 dark:text-base-400 mt-1 block text-sm">
-				Members only, as an event you posted. Only you can change it; admins can take it down.
-			</span>
+			<span class="text-base-600 dark:text-base-400 mt-1 block text-sm">Members only</span>
 		</a>
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
 	</div>

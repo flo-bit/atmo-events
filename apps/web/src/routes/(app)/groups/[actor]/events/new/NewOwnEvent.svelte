@@ -39,14 +39,6 @@
 </script>
 
 {#if data.own.view === 'edit'}
-	<p
-		class="text-base-600 dark:text-base-400 mx-auto max-w-2xl px-6 pt-6 text-sm"
-		data-testid="own-event-note"
-	>
-		Posted as you, in {data.group.name}. Only its members can see it, and it stays members-only.
-		It's saved to your own copy in the group's calendar, which atmo.garden shows too. Only you can
-		change it; group admins can take it down.
-	</p>
 	<EventEditor eventData={null} actorDid={data.own.did} rkey={data.rkey} {adapter} {viewer} />
 	{#if refused}
 		<div class="-mt-10 px-6 pb-12">

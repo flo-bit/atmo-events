@@ -72,9 +72,9 @@ afterEach(() => vi.clearAllMocks());
 describe("a member's new event of their own in a group", () => {
 	it('says whose it is and posts into their own repo through the server, with nothing public or as the group', async () => {
 		render(NewEventPage, { data: ownData() } as never);
-		await expect.element(page.getByTestId('own-event-note')).toBeVisible();
-		expect(page.getByTestId('own-event-note').element().textContent).toContain(
-			'Posted as you, in Harbour Swimmers.'
+		await expect.element(page.getByTestId('post-as-note')).toBeVisible();
+		expect(page.getByTestId('post-as-note').element().textContent).toContain(
+			'Only you can edit it; admins can take it down.'
 		);
 		// Nothing to choose: only the one way.
 		expect(page.getByTestId('post-as').elements()).toHaveLength(0);
@@ -146,7 +146,11 @@ describe('the choice of who posts, for someone who may post either way', () => {
 		await expect
 			.element(mine)
 			.toHaveAttribute('href', `/groups/${encodeURIComponent(GROUP.did)}/events/new?as=me`);
-		expect(mine.element().textContent).toContain('Only you can change it');
+		expect(mine.element().textContent).toContain('Members only');
+		expect(group.element().textContent).toContain('Public or members-only');
+		expect(page.getByTestId('post-as-note').element().textContent).toContain(
+			'Only you can edit it; admins can take it down.'
+		);
 	});
 
 	it('marks the group when posting as the group', async () => {
@@ -165,6 +169,9 @@ describe('the choice of who posts, for someone who may post either way', () => {
 		await expect
 			.element(choice.getByRole('link', { name: /^Harbour Swimmers/ }))
 			.toHaveAttribute('aria-current', 'page');
+		expect(page.getByTestId('post-as-note').element().textContent).toContain(
+			'Admins who can post for the group can edit it.'
+		);
 		await expect
 			.element(page.getByText('Posted as Harbour Swimmers, from its page.'))
 			.toBeVisible();
