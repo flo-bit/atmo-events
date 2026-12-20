@@ -239,17 +239,17 @@ export async function listDirectory({
 	return reading;
 }
 
-/** These accounts as groups of the directory, by DID: the ones among them it lists. For naming the
- *  group an event came from. At most 100 are looked at. Empty, rather than a failure, when the
- *  database cannot answer. */
-export async function directoryGroupsByDid(dids: string[]): Promise<Map<string, DirectoryGroup>> {
-	const found = new Map<string, DirectoryGroup>();
+/** The names of these accounts as groups of the directory, by DID: the ones among them it lists.
+ *  For naming the group an event came from. At most 100 are looked at. Empty, rather than a
+ *  failure, when the database cannot answer. */
+export async function directoryGroupNames(dids: string[]): Promise<Map<string, string>> {
+	const found = new Map<string, string>();
 	const asked = [...new Set(dids)].slice(0, BY_DID_MAX);
 	if (asked.length === 0) return found;
 	try {
 		const db = env.DB;
 		await ensureInit(db);
-		for (const row of await named(db, asked)) found.set(row.did, shown(row));
+		for (const row of await named(db, asked)) found.set(row.did, row.name);
 	} catch (e) {
 		console.warn(
 			`[groups] the directory could not name groups: ${e instanceof Error ? e.name : typeof e}`

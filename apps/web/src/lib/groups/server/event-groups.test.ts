@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ byDid: vi.fn(), enabled: vi.fn() }));
-vi.mock('./directory-list', () => ({ directoryGroupsByDid: mocks.byDid }));
+vi.mock('./directory-list', () => ({ directoryGroupNames: mocks.byDid }));
 vi.mock('./enabled', () => ({ groupsEnabled: mocks.enabled }));
 import { groupNames } from './event-groups';
 
-const listed = (did: string, name: string) => [did, { did, name }] as const;
+const listed = (did: string, name: string) => [did, name] as const;
 
 beforeEach(() => {
 	vi.resetAllMocks();

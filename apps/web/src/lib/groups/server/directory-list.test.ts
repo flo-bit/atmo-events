@@ -29,7 +29,7 @@ vi.mock('./groups', () => ({
 }));
 
 import { cacheProfile, ensureGroupSchema } from './declared';
-import { DIRECTORY_PAGE, directoryGroupsByDid, listDirectory } from './directory-list';
+import { DIRECTORY_PAGE, directoryGroupNames, listDirectory } from './directory-list';
 
 const START = Date.parse('2030-06-01T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -364,30 +364,29 @@ describe('listDirectory', () => {
 	});
 });
 
-describe('directoryGroupsByDid', () => {
+describe('directoryGroupNames', () => {
 	it('names the groups among the accounts, once each, and leaves out the rest', async () => {
 		await group('a', { name: 'Alpha', join: 'open' });
 		await group('hidden', { name: 'Hidden', declared: false });
-		const found = await directoryGroupsByDid([did('a'), did('a'), did('hidden'), did('person')]);
-		expect([...found.keys()]).toEqual([did('a')]);
-		expect(found.get(did('a'))).toMatchObject({ name: 'Alpha', join: 'open' });
+		const found = await directoryGroupNames([did('a'), did('a'), did('hidden'), did('person')]);
+		expect([...found]).toEqual([[did('a'), 'Alpha']]);
 	});
 
 	it('looks at no more than a hundred accounts', async () => {
 		for (let n = 0; n < 101; n++) await group(`g${n}`);
-		const found = await directoryGroupsByDid(Array.from({ length: 101 }, (_, n) => did(`g${n}`)));
+		const found = await directoryGroupNames(Array.from({ length: 101 }, (_, n) => did(`g${n}`)));
 		expect(found.size).toBe(100);
 	});
 
 	it('asks nothing for no accounts, and is empty, with a warning that says no more than the kind, when the database fails', async () => {
 		const prepare = vi.spyOn(db, 'prepare');
-		expect((await directoryGroupsByDid([])).size).toBe(0);
+		expect((await directoryGroupNames([])).size).toBe(0);
 		expect(prepare).not.toHaveBeenCalled();
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		prepare.mockImplementation(() => {
 			throw new Error('D1 down at://did:plc:secret');
 		});
-		expect((await directoryGroupsByDid([did('a')])).size).toBe(0);
+		expect((await directoryGroupNames([did('a')])).size).toBe(0);
 		expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 	});
 });
