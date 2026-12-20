@@ -143,6 +143,29 @@ it kept. A visit to a group page the index lacks asks for its declaration
 too, at most once in ten minutes per Worker instance, so a group can appear
 sooner. A concealed group has no declaration and stays not found.
 
+## The groups list
+
+`/groups` lists the groups with a visible `self` declaration at a host this
+site asks and a name, ordered by their public events, and the event cards
+name a group the same way. RSVP keeps no fill of its own for it: the names
+come from `readGroupLabels`, as for the other lists.
+
+- With `GROUP_DIRECTORY=true`, names, descriptions and how a group lets
+  people join come from Contrail's public directory, which the cron's
+  `directory` phase keeps (one group read a tick). A group appears once
+  the directory has read it. Its picture shows only while the profile a
+  group page last cached cites the same picture, since the picture route
+  serves only that one.
+- Unset, the list reads the profiles group pages cache (`group_profiles`)
+  when someone views them. A group nobody has viewed is not listed, a name
+  stays as it was last viewed, and no group says how it lets people join.
+
+A page of the list reads the declarations, the labels (with the directory
+on, another declaration query and one directory query per 100 groups) and
+the page's events: about 5 queries, or 3 with the directory off. It is
+kept a minute per Worker instance, per search and page. A page of event
+cards spends one fewer to name its groups.
+
 ## Release and rollback
 
 After approval, watch authorization failures, projection errors and the
