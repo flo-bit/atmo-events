@@ -339,7 +339,9 @@ async function afterWithdrawal(group: string, space: string, caller: CallerSessi
 /** Whether the caller's own server holds an RSVP of theirs to this event, for a page that would
  *  otherwise only say it is not found: it tells them nothing of the event or the group, since it
  *  reads only their own records, so it cannot be told from "none" by anyone but the one who made
- *  it. False when it cannot be told (no grant, an outage, more answers than are read). */
+ *  it. False when it cannot be told (no grant, an outage), and when they have more answers than
+ *  are read, even with this one among those read: `deleteMembersOnlyRsvp` refuses then, so the page
+ *  would offer a removal that fails. */
 export async function holdsOwnAnswerTo(
 	caller: CallerSession,
 	groupDid: string,
@@ -359,6 +361,7 @@ export async function holdsOwnAnswerTo(
 		return await Promise.race([
 			readOwnAnswersAtTheirServer(caller, space).then(
 				(found) =>
+					!found.cutOff &&
 					(found.recordsByEventUri.get(membersOnlyEventUri(groupDid, rkey, space, author))
 						?.length ?? 0) > 0
 			),

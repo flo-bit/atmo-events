@@ -975,6 +975,20 @@ describe('the most answers of theirs in the calendar that atmo reads', () => {
 		expect(writes()).toEqual([]);
 		expect(calendar.state.rsvps.size).toBe(1001);
 	}, 60_000);
+
+	it('offers no take-back on a not-found page past 1,000, as the take-back would refuse', async () => {
+		answered(1000);
+		calendar.state.rsvps.set(`${BOB}/3lm0500`, answerTo('r1', 'interested'));
+		// At 1,000 the list is whole: the take-back works, so it is offered.
+		expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1')).toBe(true);
+		// One more, from another app: their answer is still among those read, but the list is cut off.
+		calendar.state.rsvps.set(`${BOB}/3lm1000`, answerTo('other1000'));
+		expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1')).toBe(false);
+		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
+			reason: 'over-limit'
+		});
+		expect(writes()).toEqual([]);
+	}, 60_000);
 });
 
 describe('an answer of theirs changed between its read and its change', () => {
