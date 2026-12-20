@@ -10,7 +10,7 @@ import { ensureInit } from '#lib/contrail/index.js';
 import { discoverableSql } from '../../contrail/discoverability';
 import { hasParentEventSql } from '../../legacy-conference';
 import { groupPicturePath } from '../ids';
-import { directoryCandidates, serverOrigin } from './declared';
+import { directoryCandidates, folded, serverOrigin } from './declared';
 import { home, readGroupLabels } from './group';
 import { groups } from './groups';
 import { ttlCache } from './limits';
@@ -114,10 +114,11 @@ function shown(row: Row): DirectoryGroup {
 	};
 }
 
-/** What was searched for: its first words, and no more characters than a search takes. */
+/** What was searched for: its first words, and no more characters than a search takes, cased as
+ *  SQLite's lower() cases the text they are looked for in (`folded`). */
 function wordsOf(query: string | null): string[] {
 	const words = (query ?? '').trim().slice(0, QUERY_CHARS).split(/\s+/).filter(Boolean);
-	return words.slice(0, QUERY_WORDS).map((word) => word.toLowerCase());
+	return words.slice(0, QUERY_WORDS).map(folded);
 }
 
 // A page is kept a minute per isolate (per search and place), as the other lists are.

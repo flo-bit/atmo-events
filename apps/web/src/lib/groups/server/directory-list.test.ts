@@ -218,6 +218,16 @@ describe('listDirectory', () => {
 		expect(await names({ query: '   ' })).toHaveLength(4);
 	});
 
+	it('finds a name with letters past ASCII as it is written: only ASCII letters match in any case, as SQLite cases only those', async () => {
+		await group('a', { name: 'Über Berlin', description: 'Café Ölmühle' });
+		await group('b', { name: 'Uber drivers' });
+		expect(await names({ query: 'Über' })).toEqual(['Über Berlin']);
+		expect(await names({ query: 'über' })).toEqual([]);
+		expect(await names({ query: 'BERLIN café' })).toEqual(['Über Berlin']);
+		expect(await names({ query: 'ölmühle' })).toEqual([]);
+		expect(await names({ query: 'Ölmühle' })).toEqual(['Über Berlin']);
+	});
+
 	it('reads no more than eight words, or two hundred characters, of a search', async () => {
 		await group('a', { name: 'one two three four five six seven eight' });
 		expect(await names({ query: 'one two three four five six seven eight nine' })).toEqual([

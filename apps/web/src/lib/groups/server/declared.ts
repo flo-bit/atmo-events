@@ -231,7 +231,7 @@ export function searchTerm(value: string | null | undefined): string | null {
 /** The term as the text it is looked for in is cased: ASCII only, as SQLite's lower() does. LIKE
  *  would take 50 bytes of pattern at most on D1, so the text is searched with instr() instead,
  *  which holds the term as it is: no wildcards, and no limit on its length. */
-const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerCase());
+export const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 /** rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only the declaration at
  *  rkey `self`, so an account is listed once however many records it writes. `server` lists that
