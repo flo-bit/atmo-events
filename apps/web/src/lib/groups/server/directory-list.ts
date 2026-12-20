@@ -37,8 +37,8 @@ export interface DirectoryGroup {
 	avatar: string | null;
 	/** How a person gets in; null for a group whose rule this site does not know. */
 	join: DirectoryJoin | null;
-	/** Its next public event, when it has one coming. */
-	next?: { title: string; startsAt: string };
+	/** Its next public event, when it has one coming or going on; `onNow` for one under way. */
+	next?: { title: string; startsAt: string; onNow?: true };
 	/** Its latest public event, when it has none coming but has had one. */
 	last?: { title: string; startsAt: string };
 }
@@ -57,7 +57,9 @@ interface Row {
 	join_policy: string | null;
 	title?: unknown;
 	starts_at?: string | null;
-	upcoming?: number | null;
+	/** Where the event puts the group: SOON, LONG or PAST. */
+	tier?: number | null;
+	on_now?: number | null;
 }
 
 /** The named groups among the visible declarations at the hosts this site asks (of `dids` alone,
@@ -96,7 +98,11 @@ function shown(row: Row): DirectoryGroup {
 	const join = row.join_policy;
 	const event =
 		typeof row.starts_at === 'string'
-			? { title: typeof row.title === 'string' ? row.title : '', startsAt: row.starts_at }
+			? {
+					title: typeof row.title === 'string' ? row.title : '',
+					startsAt: row.starts_at,
+					...(row.on_now === 1 ? { onNow: true as const } : {})
+				}
 			: null;
 	return {
 		did: row.did,
@@ -104,7 +110,7 @@ function shown(row: Row): DirectoryGroup {
 		description: row.description || null,
 		avatar: row.avatar_cid ? groupPicturePath(row.did, row.avatar_cid) : null,
 		join: join === 'open' || join === 'approval' || join === 'invite' ? join : null,
-		...(event ? { [row.upcoming === 1 ? 'next' : 'last']: event } : {})
+		...(event ? (row.tier === PAST ? { last: event } : { next: event }) : {})
 	};
 }
 
@@ -118,43 +124,62 @@ function wordsOf(query: string | null): string[] {
 const KEPT_MS = 60_000;
 const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
 
-/** The order of the list: groups with a public event coming or going on first, the soonest first;
- *  then those whose latest public event is behind them, the most recent first; then the rest, those
- *  with a picture and a description before those without, each by name.
+/** How long an event under way counts as one that is on now, ranked with those coming soon. One
+ *  that has gone on longer (a season, a festival of weeks) ranks after every group with an event
+ *  coming, so a long event cannot hold a group at the top. */
+export const ON_NOW_RANKED_MS = 24 * 60 * 60 * 1000;
+/** Where a group's activity puts it: an event coming, or on now since less than ON_NOW_RANKED_MS;
+ *  an event that has been on for longer; a past event. Groups with no event come after these. */
+const SOON = 0;
+const LONG = 1;
+const PAST = 2;
+
+/** The order of the list: groups with a public event coming or just begun first, the soonest
+ *  first; then those with only a long event under way, the one ending first first; then those whose
+ *  latest public event is behind them, the most recent first; then the rest, those with a picture
+ *  and a description before those without, each by name.
  *
  *  `found` is the groups the page is about (all, or those a search matches), so a search looks at
- *  the events of those groups alone. Each one's single event that shows its activity is its next
- *  public event, or, when none is coming, its latest. Public is what the events lists show:
- *  discoverable, not a part of a conference, visible. Takes: the groups, as JSON
- *  (`FROM`); the search's words (twice each); then the time, as ISO text. */
+ *  the events of those groups alone. Each one's single event that shows its activity is the first
+ *  of its events in that same order. Public is what the events lists show: discoverable, not a part
+ *  of a conference, visible. Takes: the time and the time ON_NOW_RANKED_MS before, as ISO text; the
+ *  groups, as JSON (`FROM`); the search's words (twice each); the limit and the offset. */
 function pageQuery(words: number): string {
 	const matches = Array.from(
 		{ length: words },
 		() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0)`
 	).join(' AND ');
-	return `WITH found AS (
+	return `WITH clock AS (SELECT ? AS now, ? AS day_ago), found AS (
 		SELECT ${COLUMNS} FROM ${FROM}${matches ? ` WHERE ${matches}` : ''}
 	), ev AS (
-		SELECT e.did, json_extract(e.record, '$.name') AS title,
+		SELECT e.did, e.uri, json_extract(e.record, '$.name') AS title,
 			json_extract(e.record, '$.startsAt') AS starts_at,
-			COALESCE(json_extract(e.record, '$.endsAt'), json_extract(e.record, '$.startsAt')) >= ? AS upcoming,
-			e.uri
+			COALESCE(json_extract(e.record, '$.endsAt'), json_extract(e.record, '$.startsAt')) AS ends_at
 		FROM ${EVENTS} e
 		WHERE e.did IN (SELECT did FROM found)
 			AND json_extract(e.record, '$.startsAt') IS NOT NULL
 			AND ${discoverableSql('e.record')} AND NOT ${hasParentEventSql('e.record')}
 			AND ${visibleRecordSql('e')}
+	), tiered AS (
+		SELECT ev.*, (ev.starts_at < c.now AND ev.ends_at >= c.now) AS on_now,
+			CASE WHEN ev.starts_at >= c.now THEN ${SOON}
+				WHEN ev.ends_at >= c.now AND ev.starts_at >= c.day_ago THEN ${SOON}
+				WHEN ev.ends_at >= c.now THEN ${LONG}
+				ELSE ${PAST} END AS tier
+		FROM ev, clock c
 	), latest AS (
-		SELECT ev.*, ROW_NUMBER() OVER (
+		SELECT tiered.*, ROW_NUMBER() OVER (
 			PARTITION BY did
-			ORDER BY upcoming DESC, CASE WHEN upcoming THEN starts_at END ASC, starts_at DESC, uri
-		) AS rn FROM ev
+			ORDER BY tier, CASE WHEN tier = ${SOON} THEN starts_at END ASC,
+				CASE WHEN tier = ${LONG} THEN ends_at END ASC, starts_at DESC, uri
+		) AS rn FROM tiered
 	)
-	SELECT p.*, a.title, a.starts_at, a.upcoming
+	SELECT p.*, a.title, a.starts_at, a.tier, a.on_now
 	FROM found p LEFT JOIN latest a ON a.did = p.did AND a.rn = 1
-	ORDER BY CASE WHEN a.did IS NULL THEN 2 WHEN a.upcoming = 1 THEN 0 ELSE 1 END,
-		CASE WHEN a.upcoming = 1 THEN a.starts_at END ASC,
-		CASE WHEN a.upcoming = 0 THEN a.starts_at END DESC,
+	ORDER BY COALESCE(a.tier, ${PAST + 1}),
+		CASE WHEN a.tier = ${SOON} THEN a.starts_at END ASC,
+		CASE WHEN a.tier = ${LONG} THEN a.ends_at END ASC,
+		CASE WHEN a.tier = ${PAST} THEN a.starts_at END DESC,
 		CASE WHEN a.did IS NULL AND p.avatar_cid IS NOT NULL AND COALESCE(p.description, '') <> ''
 			THEN 0 ELSE 1 END,
 		lower(p.name), p.did
@@ -168,9 +193,10 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	const { results } = await db
 		.prepare(pageQuery(words.length))
 		.bind(
+			new Date().toISOString(),
+			new Date(Date.now() - ON_NOW_RANKED_MS).toISOString(),
 			JSON.stringify(listed),
 			...words.flatMap((word) => [word, word]),
-			new Date().toISOString(),
 			DIRECTORY_PAGE + 1,
 			from
 		)

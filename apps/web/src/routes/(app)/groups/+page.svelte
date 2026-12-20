@@ -79,7 +79,7 @@
 	description?: string | null;
 	avatar?: string | null;
 	join?: 'open' | 'approval' | 'invite' | null;
-	next?: { title: string; startsAt: string };
+	next?: { title: string; startsAt: string; onNow?: true };
 	last?: { startsAt: string };
 })}
 	<li class={card}>
@@ -95,7 +95,9 @@
 			</div>
 			{#if group.next}
 				<p class="text-base-700 dark:text-base-300 mt-1 truncate text-sm">
-					<time datetime={group.next.startsAt}>{eventDate(group.next.startsAt)}</time>
+					{#if group.next.onNow}On now{:else}<time datetime={group.next.startsAt}
+							>{eventDate(group.next.startsAt)}</time
+						>{/if}
 					{#if group.next.title}&middot; {group.next.title}{/if}
 				</p>
 			{/if}

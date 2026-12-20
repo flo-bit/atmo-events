@@ -256,13 +256,51 @@ describe('listDirectory', () => {
 		await group('now');
 		await group('soon');
 		await group('past');
-		await event('now', -1, { endsAt: new Date(Date.now() + DAY).toISOString() }, 'Under way');
+		const hour = 60 * 60 * 1000;
+		await event(
+			'now',
+			-hour / DAY,
+			{ endsAt: new Date(Date.now() + hour).toISOString() },
+			'Under way'
+		);
 		await event('soon', 3);
 		await event('past', -5, { endsAt: new Date(Date.now() - 4 * DAY).toISOString() });
 		const [first, second, third] = (await listDirectory()).groups;
 		expect([first.name, second.name, third.name]).toEqual(['now', 'soon', 'past']);
-		expect(first.next?.title).toBe('Under way');
+		expect(first.next).toMatchObject({ title: 'Under way', onNow: true });
+		expect(second.next?.onNow).toBeUndefined();
 		expect(third.last).toBeDefined();
+	});
+
+	it('puts a group whose only event has been on for over a day after those with one coming, the one ending first first', async () => {
+		await group('season');
+		await group('festival');
+		await group('soon');
+		await group('later');
+		await group('past');
+		await event(
+			'season',
+			-400,
+			{ endsAt: new Date(Date.now() + 700 * DAY).toISOString() },
+			'Season'
+		);
+		await event('festival', -3, { endsAt: new Date(Date.now() + 2 * DAY).toISOString() });
+		await event('soon', 1);
+		await event('later', 30);
+		await event('past', -1);
+		expect(await names()).toEqual(['soon', 'later', 'festival', 'season', 'past']);
+		const season = (await listDirectory()).groups.find((entry) => entry.name === 'season');
+		expect(season?.next).toMatchObject({ title: 'Season', onNow: true });
+	});
+
+	it("shows a group's event coming before its long event under way", async () => {
+		await group('a');
+		await event('a', -60, { endsAt: new Date(Date.now() + 60 * DAY).toISOString() }, 'Exhibition');
+		await event('a', 2, {}, 'Talk');
+		expect((await listDirectory()).groups[0].next).toEqual({
+			title: 'Talk',
+			startsAt: expect.any(String)
+		});
 	});
 
 	it('looks at the events of the groups a search found, not those of every group', async () => {

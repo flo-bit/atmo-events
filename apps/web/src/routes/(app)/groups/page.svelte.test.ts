@@ -89,6 +89,14 @@ describe('the groups list', () => {
 		expect(html).not.toContain('Purl night');
 	});
 
+	it('says an event under way is on now, not when it began', () => {
+		const html = text(
+			page({ directory: [{ ...knitters, next: { ...knitters.next, onNow: true } }] })
+		);
+		expect(html).toContain('On now · Purl night');
+		expect(html).not.toContain('Jan 2');
+	});
+
 	it('keeps a long name or description inside its card, and the whole card is its link', () => {
 		const html = page({ directory: [{ ...knitters, name: 'K'.repeat(300) }] });
 		expect(html).toContain('min-w-0');
