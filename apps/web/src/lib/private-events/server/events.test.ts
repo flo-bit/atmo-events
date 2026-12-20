@@ -70,7 +70,11 @@ vi.mock('./event-page-projection', () => ({
 	readPrivateEventPageFromProjection: (...a: unknown[]) => projected.page(...(a as []))
 }));
 /** A group's members-only events, read by the groups code; none unless a test says so. */
-const groupEvents = vi.fn(async (): Promise<unknown> => ({ events: [], cutOff: false }));
+const groupEvents = vi.fn(async (): Promise<unknown> => ({
+	events: [],
+	cutOff: false,
+	unread: false
+}));
 vi.mock('#lib/groups/server/your-group-events.js', () => ({
 	myGroupEvents: (...a: unknown[]) => groupEvents(...(a as []))
 }));
@@ -1535,6 +1539,20 @@ describe('with the projection on', () => {
 		groupEvents.mockResolvedValueOnce({ events: [], ...groups });
 		const { incomplete } = await myPrivateEvents(caller(GUEST, GUEST_SCOPE), { groups: true });
 		expect(incomplete).toBe(true);
+	});
+
+	it('says a group could not be read, apart from the list being incomplete, so it is never taken for none', async () => {
+		projected.events.mockResolvedValueOnce({ found: [], incomplete: false });
+		groupEvents.mockResolvedValueOnce({ events: [], cutOff: false, unread: true });
+		const guest = caller(GUEST, GUEST_SCOPE);
+		expect(await myPrivateEvents(guest, { groups: true })).toEqual({
+			events: [],
+			incomplete: false,
+			groupsUnread: true
+		});
+		// With groups not asked for, none is read, so none is unread.
+		projected.events.mockResolvedValueOnce({ found: [], incomplete: false });
+		expect(await myPrivateEvents(guest)).toMatchObject({ groupsUnread: false });
 	});
 
 	it('keeps a write that went through when the projection fails after it', async () => {

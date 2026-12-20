@@ -88,6 +88,7 @@ type LoadResult = {
 	privateEvents: Promise<{
 		events: { href: string; group?: { name: string } }[];
 		incomplete: boolean;
+		groupsUnread: boolean;
 	}> | null;
 };
 
@@ -229,9 +230,29 @@ describe('your own private events in Your events', () => {
 
 	it('says some may be missing when some could not be read', async () => {
 		turnOn();
-		vi.mocked(myPrivateEvents).mockResolvedValue({ events: [], incomplete: true } as never);
+		vi.mocked(myPrivateEvents).mockResolvedValue({
+			events: [],
+			incomplete: true,
+			groupsUnread: false
+		} as never);
 		const data = (await load(signedIn().event)) as unknown as LoadResult;
-		expect(await data.privateEvents).toEqual({ events: [], incomplete: true });
+		expect(await data.privateEvents).toEqual({ events: [], incomplete: true, groupsUnread: false });
+	});
+
+	it('says some of their groups could not be read, apart from their own private events, with none of those shown missing', async () => {
+		turnOn();
+		vi.mocked(groupsEnabled).mockReturnValue(true);
+		vi.mocked(myPrivateEvents).mockResolvedValue({
+			events: [],
+			incomplete: false,
+			groupsUnread: true
+		} as never);
+		const data = (await load(signedIn().event)) as unknown as LoadResult;
+		expect(await data.privateEvents).toEqual({
+			events: [],
+			incomplete: false,
+			groupsUnread: true
+		});
 	});
 
 	it('says some may be missing when theirs could not be read, and logs not whose', async () => {
@@ -239,7 +260,7 @@ describe('your own private events in Your events', () => {
 		vi.mocked(myPrivateEvents).mockRejectedValue(new Error(`503 for ${ME}`));
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		const data = (await load(signedIn().event)) as unknown as LoadResult;
-		expect(await data.privateEvents).toEqual({ events: [], incomplete: true });
+		expect(await data.privateEvents).toEqual({ events: [], incomplete: true, groupsUnread: false });
 		expect(String(vi.mocked(console.error).mock.calls)).not.toContain(ME);
 	});
 
@@ -267,7 +288,11 @@ describe('your own private events in Your events', () => {
 			vi.mocked(myPrivateEvents).mockReturnValue(new Promise(() => {}));
 			const data = (await load(signedIn().event)) as unknown as LoadResult;
 			await vi.advanceTimersByTimeAsync(4000);
-			expect(await data.privateEvents).toEqual({ events: [], incomplete: true });
+			expect(await data.privateEvents).toEqual({
+				events: [],
+				incomplete: true,
+				groupsUnread: false
+			});
 		} finally {
 			vi.useRealTimers();
 		}
@@ -300,7 +325,8 @@ describe('the members-only events of their groups in Your events', () => {
 				caller.did === BOB && wanted?.groups
 					? [{ event: supper, href: SUPPER_HREF, group: { name: 'Knitters' } }]
 					: [],
-			incomplete: false
+			incomplete: false,
+			groupsUnread: false
 		}));
 	});
 
@@ -309,7 +335,8 @@ describe('the members-only events of their groups in Your events', () => {
 		const data = (await load(event)) as unknown as LoadResult;
 		expect(await data.privateEvents).toEqual({
 			events: [{ event: supper, href: SUPPER_HREF, group: { name: 'Knitters' } }],
-			incomplete: false
+			incomplete: false,
+			groupsUnread: false
 		});
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
 	});
@@ -319,7 +346,7 @@ describe('the members-only events of their groups in Your events', () => {
 			'with groups off, and their private events all the same',
 			false,
 			GUEST_SCOPE,
-			{ events: [], incomplete: false }
+			{ events: [], incomplete: false, groupsUnread: false }
 		],
 		['without their grant to act for them in groups', true, 'atproto', null]
 	])('reads none %s', async (_, on, scope, shown) => {
@@ -341,7 +368,11 @@ describe('the members-only events of their groups in Your events', () => {
 			BOB,
 			CAROL
 		]);
-		expect(await carol.privateEvents).toEqual({ events: [], incomplete: false });
+		expect(await carol.privateEvents).toEqual({
+			events: [],
+			incomplete: false,
+			groupsUnread: false
+		});
 		expect(signedOut.privateEvents).toBeNull();
 		for (const data of [carol, signedOut]) {
 			expect(JSON.stringify(data)).not.toContain('Members supper');
@@ -433,11 +464,12 @@ describe('a busy group calendar in Your events', () => {
 			expect.objectContaining({ group: GROUP, userDid: MEMBER, lists: expect.any(Array) })
 		);
 		// The clock runs to just short of the page's 4 s wait: the group, not read in time, is left out
-		// alone, and the page shows. Their own private events are read meanwhile, in real time: had
-		// the clock passed the wait first, the page would rightly say some may be missing.
+		// alone, and the page shows, saying that group's events may be missing. Their own private
+		// events are read meanwhile, in real time: had the clock passed the wait first, the page would
+		// rightly say some of those may be missing.
 		await vi.advanceTimersByTimeAsync(3999);
 		await settle(() => shown !== undefined);
-		expect(shown).toEqual({ events: [], incomplete: false });
+		expect(shown).toEqual({ events: [], incomplete: false, groupsUnread: true });
 		// A discarded snapshot releases nothing and needs no final access check.
 		finish();
 		await Promise.all(vi.mocked(waitUntil).mock.calls.map(([kept]) => kept));

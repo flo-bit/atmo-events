@@ -32,7 +32,7 @@ const PICNIC = event('at://did:plc:host/community.lexicon.calendar.event/3lpicni
 /** The page once their private events have arrived. */
 async function markup(
 	privateLinks: Record<string, { href: string; group?: { name: string } }>,
-	{ incomplete = false, mine = [DINNER, PICNIC] } = {}
+	{ incomplete = false, groupsUnread = false, mine = [DINNER, PICNIC] } = {}
 ) {
 	document.body.innerHTML = '';
 	const privateOnes = mine.filter((e) => privateLinks[e.uri]);
@@ -45,7 +45,8 @@ async function markup(
 				myPast: [],
 				privateEvents: Promise.resolve({
 					events: privateOnes.map((event) => ({ event, ...privateLinks[event.uri] })),
-					incomplete
+					incomplete,
+					groupsUnread
 				})
 			} as never
 		}
@@ -123,6 +124,26 @@ describe('Your events on the home page', () => {
 	it('says it even when there is nothing else to list', async () => {
 		const body = await markup({}, { incomplete: true, mine: [] });
 		expect(body).toContain('data-testid="your-private-events-incomplete"');
+	});
+
+	it("says some of their groups' events may be missing when a group could not be read, and not that they have none", async () => {
+		const body = await markup({}, { groupsUnread: true });
+		expect(body).toContain('data-testid="your-group-events-unread"');
+		expect(shown(body)).toContain(
+			"Some of your members-only group events couldn't be loaded just now, so they may be missing here."
+		);
+		// Their own private events are not said to be missing.
+		expect(body).not.toContain('your-private-events-incomplete');
+	});
+
+	it('says it with no other event to list, so a page with every group event dropped is not blank', async () => {
+		const body = await markup({}, { groupsUnread: true, mine: [] });
+		expect(body).toContain('data-testid="your-group-events-unread"');
+		expect(shown(body)).toContain('Your events');
+	});
+
+	it('says nothing of groups when every group was read', async () => {
+		expect(await markup({})).not.toContain('your-group-events-unread');
 	});
 
 	it('says some may be missing when their private events never arrive, and keeps the rest', async () => {
