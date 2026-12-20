@@ -19,6 +19,7 @@ const { mocks } = vi.hoisted(() => ({
 // The page's writes go through SvelteKit remote functions, which a browser test has no server for.
 vi.mock('#lib/groups/members-only.remote', () => ({
 	saveOwnMembersOnlyEvent: mocks.saveOwnMembersOnlyEvent,
+	postMyMembersOnlyEvent: vi.fn(),
 	rsvpToMembersOnlyEvent: vi.fn(),
 	cancelMembersOnlyRsvp: vi.fn()
 }));
