@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { SvelteSet } from 'svelte/reactivity';
+	import { onMount } from 'svelte';
+	import { loadWeekend } from '#lib/contrail/events.remote.js';
+	import { localWeekend } from '#lib/contrail/weekend.js';
 	import { Button, Icon } from '@atmo-dev/kit';
 	import { MapPin } from '@sketchyicons/svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
@@ -13,6 +16,19 @@
 	import { TOPICS } from '#lib/topics.js';
 	import { cityContext } from '#lib/cities.js';
 	let { data } = $props();
+	// The visitor's calendar is known only in the browser. Do not fetch a UTC
+	// approximation first or include any personal rows in this request.
+	let weekend = $state.raw<typeof data.events>([]);
+	onMount(() => {
+		void loadWeekend({ weekend: localWeekend() }).then(
+			(page) => {
+				weekend = page.events;
+			},
+			() => {
+				/* Discovery remains usable without the optional row. */
+			}
+		);
+	});
 	const allHref = `${resolve('/(app)/events')}?filter=all`;
 	const topics = $derived(
 		TOPICS.filter((t) => data.topicCounts?.[t.slug] !== 0)
@@ -26,7 +42,7 @@
 		const groups = [];
 		for (const [title, href, list] of [
 			['Popular', resolve('/(app)/events'), data.events],
-			['This weekend', resolve('/(app)/events/weekend'), data.weekend ?? []],
+			['This weekend', resolve('/(app)/events/weekend'), weekend],
 			['Upcoming', allHref, data.upcoming ?? []]
 		] as const) {
 			const events = list.filter((e) => !shown.has(e.uri));

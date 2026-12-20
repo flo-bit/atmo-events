@@ -16,6 +16,7 @@ export type CursorArgs = {
 	actor?: string;
 	slug?: string;
 	popular?: boolean;
+	weekend?: string;
 	city?: string;
 	country?: string;
 	region?: string;
@@ -29,6 +30,7 @@ function cleanArgs(args: CursorArgs): CursorArgs | undefined {
 	if (typeof args.actor === 'string') out.actor = args.actor;
 	if (typeof args.slug === 'string') out.slug = args.slug;
 	if (typeof args.popular === 'boolean') out.popular = args.popular;
+	if (typeof args.weekend === 'string') out.weekend = args.weekend;
 	for (const field of ['city', 'country', 'region'] as const) {
 		if (typeof args[field] === 'string') out[field] = args[field];
 	}
@@ -80,6 +82,7 @@ export function decodeCursor(token: string | null | undefined): CursorEnvelope |
 		if (
 			(a.actor !== undefined && typeof a.actor !== 'string') ||
 			(a.slug !== undefined && typeof a.slug !== 'string') ||
+			(a.weekend !== undefined && typeof a.weekend !== 'string') ||
 			(a.popular !== undefined && typeof a.popular !== 'boolean')
 		)
 			return null;
@@ -107,6 +110,7 @@ export function rawForQuery(
 		x?.actor !== y?.actor ||
 		x?.slug !== y?.slug ||
 		x?.popular !== y?.popular ||
+		x?.weekend !== y?.weekend ||
 		x?.city !== y?.city ||
 		x?.country !== y?.country ||
 		x?.region !== y?.region

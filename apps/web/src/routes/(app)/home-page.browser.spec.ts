@@ -12,6 +12,7 @@ vi.mock('#lib/atproto/auth.svelte.js', () => ({
 	logout: vi.fn()
 }));
 
+vi.mock('#lib/contrail/events.remote.js', () => ({ loadWeekend: async () => ({ events: [] }) }));
 import HomePage from './+page.svelte';
 import { privateNoteId } from '#lib/private-events/describe-link.js';
 

@@ -7,7 +7,6 @@ import {
 } from '#lib/contrail.js';
 import { getServerClient, profilesOf } from '#lib/contrail/index.js';
 import { POPULAR_FILTER } from '#lib/contrail/discoverability.js';
-import { weekendBounds } from '#lib/contrail/weekend.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { readCityCatalog } from '#lib/server/cities.js';
 import { readTopicCounts } from '#lib/server/topic-counts.js';
@@ -16,23 +15,30 @@ import type { PageServerLoad } from './$types';
 
 // Read only the published snapshots. Cold installs still have the directory links.
 async function directories() {
-	const [cities, topics] = await Promise.all([
-		readCityCatalog(env.DB).catch(() => null),
-		readTopicCounts(env.DB).catch(() => null)
+	// Keep independent hits when the other snapshot is unavailable. cachedRead
+	// skips null results, so transient failures are retried on the next visit.
+	const [cities, topicCounts] = await Promise.all([
+		cachedRead(
+			'home:cities',
+			900,
+			async () =>
+				(await readCityCatalog(env.DB))
+					?.sort((a, b) => b.count - a.count)
+					.slice(0, 12)
+					.map(({ city, country, region }) => ({ city, country, region })) ?? null
+		).catch(() => null),
+		cachedRead(
+			'home:topics',
+			900,
+			async () => (await readTopicCounts(env.DB))?.counts ?? null
+		).catch(() => null)
 	]);
-	return {
-		cities: (cities ?? [])
-			.sort((a, b) => b.count - a.count)
-			.slice(0, 12)
-			.map(({ city, country, region }) => ({ city, country, region })),
-		topicCounts: topics?.counts ?? null
-	};
+	return { cities: cities ?? [], topicCounts };
 }
 
 export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	const client = getServerClient(env.DB);
 	const now = new Date();
-	const weekend = weekendBounds(now);
 	const discover = (
 		key: string,
 		filters: Parameters<typeof listDiscoverableEventsFromContrail>[1]
@@ -81,14 +87,13 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 		});
 	// Only sample attendees for the popular row. No per-event lookups or hydration
 	// on the general list, and no private data in the shared reads.
-	const [popular, all, saturday, places, mine] = await Promise.all([
+	const [popular, all, places, mine] = await Promise.all([
 		discover(`popular-${POPULAR_FILTER.rsvpsGoingCountMin}`, {
 			...POPULAR_FILTER,
 			hydrateRsvps: 3
 		}),
 		discover('all', {}),
-		discover(`weekend-${weekend.startsAtMax}`, weekend),
-		cachedRead('home:directories', 900, directories),
+		directories(),
 		yourEvents(locals, setHeaders, true)
 	]);
 	return {
@@ -96,7 +101,6 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 		handles: popular?.handles ?? {},
 		avatars: popular?.avatars ?? {},
 		upcoming: all?.events ?? [],
-		weekend: saturday?.events ?? [],
 		...places,
 		...mine
 	};

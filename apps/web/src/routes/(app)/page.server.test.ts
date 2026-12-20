@@ -83,6 +83,8 @@ import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { ongoingQuery } from '#lib/contrail/ongoing.js';
 import { profilesOf } from '#lib/contrail/index.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
+import { readCityCatalog } from '#lib/server/cities.js';
+import { readTopicCounts } from '#lib/server/topic-counts.js';
 
 const mockDiscoverable = vi.mocked(listDiscoverableEventsFromContrail);
 
@@ -128,13 +130,17 @@ describe('home page load', () => {
 		});
 		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
 		expect(mockDiscoverable.mock.calls[0][1]).toHaveProperty('hydrateRsvps', 3);
-		expect(mockDiscoverable).toHaveBeenCalledTimes(3);
-		const [, all, weekend] = mockDiscoverable.mock.calls.map(([, params]) => params);
-		for (const row of [all, weekend]) {
-			expect(row).not.toHaveProperty('hydrateRsvps');
-			expect(row).not.toHaveProperty('rsvpsGoingCountMin');
-		}
-		expect(weekend.startsAtMax).toBeTruthy();
+		expect(mockDiscoverable).toHaveBeenCalledTimes(2);
+		const all = mockDiscoverable.mock.calls[1][1];
+		expect(all).not.toHaveProperty('hydrateRsvps');
+		expect(all).not.toHaveProperty('rsvpsGoingCountMin');
+	});
+	it('does not cache a directory read error as an empty result or suppress the other snapshot', async () => {
+		vi.mocked(readCityCatalog).mockRejectedValueOnce(new Error('offline'));
+		vi.mocked(readTopicCounts).mockResolvedValueOnce({ counts: { music: 5 } } as never);
+		expect(await load(request())).toMatchObject({ cities: [], topicCounts: { music: 5 } });
+		const index = vi.mocked(cachedRead).mock.calls.findIndex(([key]) => key === 'home:cities');
+		await expect(vi.mocked(cachedRead).mock.results[index].value).rejects.toThrow('offline');
 	});
 
 	it('returns only public Going avatars and no attendee profiles or RSVP records', async () => {
@@ -404,14 +410,7 @@ describe('the members-only events of their groups in Your events', () => {
 			.mock.calls.map(([key]) => key)
 			.filter((key) => key.startsWith('home:'));
 		expect(keys).toEqual(
-			Array(3)
-				.fill([
-					'home:rows:popular-4',
-					'home:rows:all',
-					expect.stringMatching(/^home:rows:weekend-\d{4}-\d{2}-\d{2}T23:59:59\.999Z$/),
-					'home:directories'
-				])
-				.flat()
+			Array(3).fill(['home:rows:popular-4', 'home:rows:all', 'home:cities', 'home:topics']).flat()
 		);
 		const cached = await Promise.all(vi.mocked(cachedRead).mock.results.map((r) => r.value));
 		expect(JSON.stringify(cached)).not.toContain('Members supper');

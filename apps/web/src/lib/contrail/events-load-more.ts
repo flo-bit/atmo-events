@@ -55,7 +55,7 @@ type Resumer = (
 // listRecords pipeline deliberately has NO entry, so no decoded envelope can
 // reach it. (See docs/development.md → "Load-more pagination".)
 const REGISTRY: Record<CursorQuery, Resumer> = {
-	weekend: async (_env, client, { raw }) => weekendQuery(client, raw),
+	weekend: async (_env, client, { args, raw }) => weekendQuery(client, args?.weekend, raw),
 	events: async (_env, client, { args, raw }) =>
 		eventsQuery(client, { popular: args?.popular === true }, raw),
 

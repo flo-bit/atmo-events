@@ -18,6 +18,9 @@ vi.mock('$app/state', async (importOriginal) => ({
 	afterNavigate: vi.fn()
 }));
 vi.mock('#lib/components/AppFooter.svelte', () => ({ default: () => {} }));
+vi.mock('#lib/contrail/events.remote.js', () => ({
+	loadWeekend: async () => ({ events: events.slice(22, 31) })
+}));
 import Layout from './+layout.svelte';
 import Home from './+page.svelte';
 import Mine from './my-events/+page.svelte';
@@ -52,8 +55,7 @@ const data = {
 	owner: 'did:plc:me',
 	handles: {},
 	privateEvents: null,
-	upcoming: events.slice(15, 22),
-	weekend: events.slice(22, 31)
+	upcoming: events.slice(15, 22)
 };
 afterEach(async () => {
 	document.body.classList.remove('atmo', 'zinc', 'rose');
@@ -69,6 +71,9 @@ it.each([1440, 390, 320])('browses discovery without page overflow at %ipx', asy
 	await expect
 		.element(page.getByRole('link', { name: 'See all: Upcoming' }))
 		.toHaveAttribute('href', '/events?filter=all');
+	await expect
+		.element(page.getByRole('link', { name: 'See all: This weekend' }))
+		.toHaveAttribute('href', '/events/weekend');
 	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 	const row = document.querySelector<HTMLElement>('[data-sveltekit-preload-data="off"].rail')!;
 	expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);

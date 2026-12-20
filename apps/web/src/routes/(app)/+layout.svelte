@@ -83,9 +83,7 @@
 
 	let path = $derived(page.url.pathname);
 	// Profiles, event details and tools use their own page heading.
-	let hideBrand = $derived(
-		path.startsWith('/p/') || path === '/tools' || path.startsWith('/tools/')
-	);
+	let hideBrand = $derived(path.startsWith('/p/') || path.startsWith('/tools/'));
 	let description = $derived(
 		page.data.pageDescription ?? 'Discover and attend events for the open social web.'
 	);

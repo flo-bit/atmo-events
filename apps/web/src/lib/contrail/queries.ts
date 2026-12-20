@@ -30,6 +30,7 @@ import { nextCursor, type CursorArgs, type CursorQuery } from './cursor';
 import { literalSearch } from './search';
 import { POPULAR_FILTER } from './discoverability';
 import { weekendBounds } from './weekend';
+import { cachedRead } from '#lib/server/edge-cache.js';
 
 export const PAGE_SIZE = 20;
 /** Most candidates one city hydration reads; the pipeline in contrail.config.ts takes no more. */
@@ -72,16 +73,25 @@ function toPage(
 	};
 }
 
-export async function weekendQuery(client: Client, cursor?: string): Promise<EventsPage> {
-	const response = await listDiscoverableEventsFromContrail(client, {
-		...weekendBounds(),
-		profiles: true,
-		sort: 'startsAt',
-		order: 'asc',
-		limit: PAGE_SIZE,
-		cursor
-	});
-	return toPage('weekend', undefined, response);
+export async function weekendQuery(
+	client: Client,
+	weekend: string | undefined,
+	cursor?: string
+): Promise<EventsPage> {
+	const bounds = weekendBounds(weekend);
+	if (!bounds) return EMPTY_PAGE;
+	const read = () =>
+		listDiscoverableEventsFromContrail(client, {
+			...bounds,
+			profiles: false,
+			sort: 'startsAt',
+			order: 'asc',
+			limit: PAGE_SIZE,
+			cursor
+		});
+	// Share only the first public page, never a user-supplied keyset.
+	const response = cursor ? await read() : await cachedRead(`home:weekend:${weekend}`, 60, read);
+	return toPage('weekend', { weekend }, response);
 }
 
 /** The home discovery feed: upcoming, discoverable, soonest first. */

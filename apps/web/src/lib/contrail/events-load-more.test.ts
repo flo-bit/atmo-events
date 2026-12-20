@@ -49,7 +49,10 @@ describe('load-more uses server-owned database queries', () => {
 		vi.useFakeTimers();
 		try {
 			vi.setSystemTime(new Date(now));
-			const result = await runLoadMoreEvents(env, { cursor: nextCursor('weekend', 'key')! });
+			const weekend = `${Date.parse('2026-07-04T00:00Z')}:${Date.parse('2026-07-06T00:00Z')}`;
+			const result = await runLoadMoreEvents(env, {
+				cursor: nextCursor('weekend', 'key', { weekend })!
+			});
 			expect(discover.mock.calls[0][1]).toMatchObject({
 				startsAtMin: start,
 				startsAtMax: '2026-07-05T23:59:59.999Z',
@@ -57,7 +60,14 @@ describe('load-more uses server-owned database queries', () => {
 				sort: 'startsAt',
 				order: 'asc'
 			});
-			expect(decodeCursor(result.cursor)?.q).toBe('weekend');
+			expect(decodeCursor(result.cursor)).toMatchObject({ q: 'weekend', args: { weekend } });
+			vi.setSystemTime(new Date('2026-07-06T00:00Z'));
+			expect(await runLoadMoreEvents(env, { cursor: result.cursor! })).toEqual({
+				events: [],
+				handles: {},
+				cursor: null
+			});
+			expect(discover).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.useRealTimers();
 		}
