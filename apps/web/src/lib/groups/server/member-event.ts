@@ -187,13 +187,20 @@ async function postingIn(
 	calendar: NonNullable<Awaited<ReturnType<typeof openCalendar>>>
 ): Promise<MemberPosting> {
 	const { reader, space, group } = calendar;
-	const published = await readPublishedPolicy(reader, group.did, space);
-	const policy = published ? parsePublishedPolicy(published) : null;
+	// Both at once, since neither needs the other and a post waits on both before its write; then
+	// taken in this order, as if one after the other: the policy first, their roles only for a
+	// calendar for members alone.
+	const [published, roles] = await Promise.allSettled([
+		readPublishedPolicy(reader, group.did, space),
+		readRolesAsPerson(caller, group)
+	]);
+	if (published.status === 'rejected') throw published.reason;
+	const policy = published.value ? parsePublishedPolicy(published.value) : null;
 	if (!policy) return 'unavailable';
 	if (policy.publicRead) return 'not-private';
-	const roles = await readRolesAsPerson(caller, group);
-	if (!roles) return 'unavailable';
-	return mayWrite(policy, roles) ? 'ready' : 'no-write';
+	if (roles.status === 'rejected') throw roles.reason;
+	if (!roles.value) return 'unavailable';
+	return mayWrite(policy, roles.value) ? 'ready' : 'no-write';
 }
 
 export async function readMemberPosting(

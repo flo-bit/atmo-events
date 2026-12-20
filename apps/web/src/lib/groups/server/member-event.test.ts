@@ -409,6 +409,47 @@ describe("a member posting an event of their own in a group's calendar", () => {
 		expect(calendar.state.memberEvents.has(`${ALICE}/3lnew`)).toBe(false);
 	});
 
+	it('reads the policy and their roles at once, and writes only once both are in', async () => {
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		let answerRoles: (roles: string[]) => void = () => {};
+		mocks.roles.mockImplementation(() => new Promise((resolve) => (answerRoles = resolve)));
+		let policyAsked = false;
+		let policyDone = false;
+		mocks.networkFetch.mockImplementation(async (input, init) => {
+			const isPolicy = decodeURIComponent(String(input)).includes(
+				'collection=com.atproto.space.policy'
+			);
+			if (isPolicy) {
+				policyAsked = true;
+				// Their roles were asked for before the policy was in.
+				expect(mocks.roles).toHaveBeenCalledOnce();
+			}
+			const res = await calendar.fetch(input, init);
+			if (isPolicy) policyDone = true;
+			return res;
+		});
+		const posting = postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('x') });
+		await vi.waitFor(() => expect(policyDone).toBe(true));
+		expect(policyAsked).toBe(true);
+		// The policy is in, their roles are not: nothing written yet.
+		expect(writes()).toEqual([]);
+		answerRoles(['member']);
+		await posting;
+		expect(calendar.state.memberEvents.has(`${ALICE}/3lnew`)).toBe(true);
+	});
+
+	it('takes the policy before their roles, as one after the other would', async () => {
+		const post = () =>
+			refusal(postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('x') }));
+		// Roles unread, but the calendar is public: that is the answer, as before.
+		mocks.roles.mockRejectedValue(new Error('index down'));
+		calendar.state.policy = { ...MEMBERS_WRITE_POLICY, publicRead: true };
+		expect(await post()).toBe('not-private');
+		calendar.state.policy = null;
+		expect(await post()).toBe('no-calendar');
+		expect(writes()).toEqual([]);
+	});
+
 	it('says allow again for a lost permission and try again for an outage, as an edit does', async () => {
 		const failing = async (res: Response) => {
 			calendar.state.refuse.set('com.atproto.space.putRecord', res);
