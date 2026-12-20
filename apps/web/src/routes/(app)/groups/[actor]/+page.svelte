@@ -71,6 +71,13 @@
 	let postsMembersOnly = $derived(
 		data.calendar === 'ready' && Boolean(group.linked?.can.membersOnly)
 	);
+	/** A member who can read the group's calendar may post an event of their own there, as
+	 *  atmo.garden lets any member; their role is checked on the page it goes to. Only where the
+	 *  calendar was read, so a group with members-only events off offers nothing. */
+	let postsOwn = $derived(group.member === true && Boolean(data.membersOnly));
+	let postOwnHref = $derived(
+		`${resolve('/(app)/groups/[actor]/events/new', { actor: group.did })}?as=me`
+	);
 	/** Private as the person or their link reads it; a visitor sees no private group at all. */
 	let isPrivate = $derived(
 		group.linked ? !group.linked.meta.public : group.personal ? !group.personal.public : false
@@ -329,10 +336,14 @@
 							href={resolve('/(app)/groups/[actor]/events/new', { actor: group.did })}
 							variant="primary">Post an event</Button
 						>
+					{:else if postsOwn}
+						<Button size="sm" href={postOwnHref} variant="primary">Post an event</Button>
 					{/if}
 					<Button size="sm" variant="secondary" onclick={() => (manageOpen = true)}
 						>Posting tools</Button
 					>
+				{:else if postsOwn}
+					<Button size="sm" href={postOwnHref} variant="primary">Post an event</Button>
 				{/if}
 			{/snippet}
 			<!-- The person's own place in the group, as far as the host lets them read it. -->

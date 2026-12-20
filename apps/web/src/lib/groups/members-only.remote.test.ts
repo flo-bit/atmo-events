@@ -6,7 +6,8 @@ const GROUP = 'did:plc:group';
 
 const mocks = vi.hoisted(() => ({
 	put: vi.fn(async () => '3lsaved'),
-	remove: vi.fn(async () => {})
+	remove: vi.fn(async () => {}),
+	post: vi.fn(async () => ({ uri: 'at:space/u', cid: 'c' }))
 }));
 vi.mock('$app/server', () => ({
 	command: (_schema: unknown, handler: unknown) =>
@@ -24,7 +25,13 @@ vi.mock('./server/member-rsvp', async (actual) => ({
 	deleteMembersOnlyRsvp: mocks.remove
 }));
 
-const { cancelMembersOnlyRsvp, rsvpToMembersOnlyEvent } = await import('./members-only.remote');
+vi.mock('./server/member-event', async (actual) => ({
+	...(await actual<typeof import('./server/member-event')>()),
+	postOwnMembersOnlyEvent: mocks.post
+}));
+
+const { cancelMembersOnlyRsvp, postMyMembersOnlyEvent, rsvpToMembersOnlyEvent } =
+	await import('./members-only.remote');
 const going = { groupDid: GROUP, rkey: 'r1', status: 'going' as const, cid: 'c' };
 
 beforeEach(() => vi.clearAllMocks());
@@ -56,5 +63,34 @@ describe("an RSVP sent from a members-only event's page", () => {
 			'r1',
 			undefined
 		);
+	});
+});
+
+describe('a new event of their own, sent from the new event page', () => {
+	const own = { groupDid: GROUP, rkey: '3lnew', record: { name: 'Swim' } };
+
+	it('is refused, unsent, when the page was loaded for another account than the one signed in now', async () => {
+		await expect(postMyMembersOnlyEvent({ ...own, viewerDid: ALICE })).rejects.toMatchObject({
+			status: 409,
+			body: { message: expect.stringContaining('another account') }
+		});
+		expect(mocks.post).not.toHaveBeenCalled();
+	});
+
+	it('goes as the account signed in, to the group asked for', async () => {
+		await postMyMembersOnlyEvent({ ...own, viewerDid: BOB });
+		expect(mocks.post).toHaveBeenCalledWith(expect.objectContaining({ did: BOB }), GROUP, {
+			rkey: '3lnew',
+			record: { name: 'Swim' }
+		});
+	});
+
+	it('shows a refusal in its own words, as a 409', async () => {
+		const { OwnEventRefused } = await import('./server/member-event');
+		mocks.post.mockRejectedValueOnce(new OwnEventRefused('not-private'));
+		await expect(postMyMembersOnlyEvent({ ...own, viewerDid: BOB })).rejects.toMatchObject({
+			status: 409,
+			body: { message: expect.stringContaining("isn't members-only anymore") }
+		});
 	});
 });

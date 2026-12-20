@@ -16,7 +16,10 @@ import { MEMBER_EVENT_SCOPE } from '../scopes';
 import { forgetGroups } from './groups';
 import { indexFault, indexTold } from './__fixtures__/projected-calendar';
 
-const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>() }));
+const mocks = vi.hoisted(() => ({
+	networkFetch: vi.fn<typeof fetch>(),
+	roles: vi.fn<() => Promise<string[] | null>>()
+}));
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
 		fetch: (input: RequestInfo | URL, init?: RequestInit) => mocks.networkFetch(input, init),
@@ -38,7 +41,13 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import { OwnEventRefused, putOwnMembersOnlyEvent, readOwnMembersOnlyEvent } from './member-event';
+import {
+	OwnEventRefused,
+	postOwnMembersOnlyEvent,
+	putOwnMembersOnlyEvent,
+	readMemberPosting,
+	readOwnMembersOnlyEvent
+} from './member-event';
 
 const ALICE = 'did:plc:alice';
 const BOB = 'did:plc:bob';
@@ -74,6 +83,7 @@ beforeEach(() => {
 	calendar.state.readers.add(ALICE);
 	calendar.state.readers.add(BOB);
 	mocks.networkFetch.mockImplementation(calendar.fetch);
+	mocks.roles.mockResolvedValue(['member']);
 	Object.assign(env, { OAUTH_STATES: memoryKV() });
 });
 
@@ -219,6 +229,163 @@ describe("a member's own event in a group's calendar", () => {
 		expect(calendar.state.memberEvents.get(`${ALICE}/3lwalk`)).toEqual(event('Walk'));
 	});
 });
+
+/** The calendar's policy as atmo.garden makes it: members read and write there. */
+const MEMBERS_WRITE_POLICY = {
+	...READY_POLICY,
+	grants: [READY_POLICY.grants[0], { role: 'member', read: true, write: true }]
+};
+
+describe("a member posting an event of their own in a group's calendar", () => {
+	beforeEach(() => {
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+	});
+
+	it('is written into their own repo in the calendar space with their own session, never as the group', async () => {
+		const record = event('Dawn swim', '2099-03-03T06:00:00.000Z');
+		const saved = await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record });
+		expect(saved.uri).toBe(`${CALENDAR}/${ALICE}/${EVENT}/3lnew`);
+		expect(writes()).toEqual([
+			[
+				ALICE,
+				'com.atproto.space.putRecord',
+				{ space: CALENDAR, repo: ALICE, collection: EVENT, rkey: '3lnew', record }
+			]
+		]);
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lnew`)).toEqual(record);
+		// Nothing of anyone else's changed, nothing was public, and the group wrote nothing.
+		expect(calendar.state.memberEvents.get(`${BOB}/3lbob`)).toEqual(event('Bob walk'));
+		expect(calendar.state.events.get('g1')).toEqual(event('Group supper'));
+		expect(calendar.state.publicRepo.size).toBe(0);
+		expect(calendar.state.sent.some(([who]) => who === 'group')).toBe(false);
+	});
+
+	it('is the same event a read of their own repo then returns, as a page would show it', async () => {
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') });
+		expect(await readOwnMembersOnlyEvent(person(), GROUP, '3lnew')).toMatchObject({
+			rkey: '3lnew',
+			value: event('Dawn swim')
+		});
+	});
+
+	it('tells the index whose write it was, with their own delegation to read it back by', async () => {
+		indexTold.length = 0;
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') });
+		expect(indexTold).toEqual([
+			{ group: GROUP, space: CALENDAR, repo: ALICE, delegation: expect.any(Function) }
+		]);
+	});
+
+	it('is taken whether or not the index hears of it', async () => {
+		indexFault.changed = new Error('index down');
+		await expect(
+			postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') })
+		).resolves.toMatchObject({ uri: `${CALENDAR}/${ALICE}/${EVENT}/3lnew` });
+		expect(calendar.state.memberEvents.has(`${ALICE}/3lnew`)).toBe(true);
+	});
+
+	it('writes over only their own record when the same key is sent again, as a retry does', async () => {
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') });
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') });
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lnew`)).toEqual(event('Dawn swim'));
+		// Another member's event under the same key is a different record.
+		calendar.state.memberEvents.set(`${BOB}/3lnew`, event('Bob swim'));
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('Dawn swim') });
+		expect(calendar.state.memberEvents.get(`${BOB}/3lnew`)).toEqual(event('Bob swim'));
+	});
+
+	it('is refused, unsent, without the permission, with no start, under the reserved key, or with an image', async () => {
+		const post = (record: Record<string, unknown>, who = person(), rkey = '3lnew') =>
+			refusal(postOwnMembersOnlyEvent(who, GROUP, { rkey, record }));
+		expect(await post(event('x'), person(ALICE, `atproto ${GUEST_SCOPE}`))).toBe('no-grant');
+		const noStart: Record<string, unknown> = { ...event('x') };
+		delete noStart.startsAt;
+		expect(await post(noStart)).toBe('not-an-event');
+		expect(await post(event('x'), person(), 'self')).toBe('not-an-event');
+		expect(writes()).toEqual([]);
+		// An image is taken out, not refused: this editor shows none.
+		await post({ ...event('x'), media: [{ role: 'header' }] });
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lnew`)).not.toHaveProperty('media');
+	});
+
+	it('is refused, unsent, once the calendar is not for members alone, is not there, or cannot be told', async () => {
+		const post = () =>
+			refusal(postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('x') }));
+		calendar.state.policy = { ...MEMBERS_WRITE_POLICY, publicRead: true };
+		expect(await post()).toBe('not-private');
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		mocks.networkFetch.mockImplementation((input, init) =>
+			decodeURIComponent(String(input)).includes('collection=com.atproto.space.policy')
+				? Promise.resolve(new Response('', { status: 502 }))
+				: calendar.fetch(input, init)
+		);
+		expect(await post()).toBe('unchecked');
+		mocks.networkFetch.mockImplementation(calendar.fetch);
+		// Kept out by the host, as someone who is no member is.
+		calendar.state.readers.delete(ALICE);
+		expect(await post()).toBe('unchecked');
+		expect(writes()).toEqual([]);
+	});
+
+	it('says allow again for a lost permission and try again for an outage, as an edit does', async () => {
+		const failing = async (res: Response) => {
+			calendar.state.refuse.set('com.atproto.space.putRecord', res);
+			return refusal(
+				postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('x') })
+			);
+		};
+		expect(await failing(new Response('', { status: 502 }))).toBe('unchecked');
+		expect(await failing(Response.json({ error: 'ScopeMissing' }, { status: 403 }))).toBe(
+			'no-grant'
+		);
+		expect(await failing(Response.json({ error: 'InvalidRequest' }, { status: 400 }))).toBe(
+			'refused'
+		);
+		expect(calendar.state.memberEvents.has(`${ALICE}/3lnew`)).toBe(false);
+	});
+});
+
+describe('whether a member may post an event of their own now', () => {
+	it('is ready for a member whose role writes in a calendar for members alone', async () => {
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		expect(await readMemberPosting(person(), GROUP)).toBe('ready');
+	});
+
+	it('is no-write when no role of theirs is a writer there', async () => {
+		// READY_POLICY lets members read only, as a calendar made before members could write.
+		expect(await readMemberPosting(person(), GROUP)).toBe('no-write');
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		mocks.roles.mockResolvedValue(['guest']);
+		expect(await readMemberPosting(person(), GROUP)).toBe('no-write');
+		mocks.roles.mockResolvedValue(['admin', 'member']);
+		expect(await readMemberPosting(person(), GROUP)).toBe('ready');
+	});
+
+	it('is not-private for a calendar anyone can read', async () => {
+		calendar.state.policy = { ...MEMBERS_WRITE_POLICY, publicRead: true };
+		expect(await readMemberPosting(person(), GROUP)).toBe('not-private');
+	});
+
+	it('is unavailable with no calendar, when kept out, with no roles, or on an outage', async () => {
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		mocks.roles.mockResolvedValue(null);
+		expect(await readMemberPosting(person(), GROUP)).toBe('unavailable');
+		mocks.roles.mockRejectedValue(new Error('index down'));
+		expect(await readMemberPosting(person(), GROUP)).toBe('unavailable');
+		mocks.roles.mockResolvedValue(['member']);
+		calendar.state.readers.delete(ALICE);
+		expect(await readMemberPosting(person(), GROUP)).toBe('unavailable');
+		calendar.state.readers.add(ALICE);
+		calendar.state.policy = null;
+		expect(await readMemberPosting(person(), GROUP)).toBe('unavailable');
+	});
+});
+
+// Their roles, as the index holds them; this file has no membership records to read them from.
+vi.mock('./person', async (actual) => ({
+	...(await actual<typeof import('./person')>()),
+	readRolesAsPerson: () => mocks.roles()
+}));
 
 vi.mock('./projection', async (actual) => {
 	const { projectedCalendar } = await import('./__fixtures__/projected-calendar');
