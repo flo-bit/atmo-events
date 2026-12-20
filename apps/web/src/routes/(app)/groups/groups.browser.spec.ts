@@ -93,11 +93,18 @@ describe('the cards of groups', () => {
 	it('goes to the group from anywhere on its card', async () => {
 		render(GroupsPage, { data: { ...signedIn(), directory: [group(1)] } as never });
 		const link = page.getByRole('link', { name: 'Group 1' }).element() as HTMLElement;
+		link.closest('li')!.scrollIntoView({ block: 'center' });
 		const card = link.closest('li')!.getBoundingClientRect();
 		const reach = link.getBoundingClientRect();
-		// The link's own box is a line of text; its target spreads over the whole card.
-		const target = getComputedStyle(link, '::after');
-		expect(target.position).toBe('absolute');
-		expect(reach.width).toBeLessThan(card.width);
+		// Far from the name itself: the card's corners, and below the description.
+		const points = [
+			[card.left + 4, card.top + 4],
+			[card.right - 4, card.bottom - 4],
+			[card.left + card.width / 2, card.bottom - 4]
+		];
+		for (const [x, y] of points) {
+			expect(x < reach.left || x > reach.right || y < reach.top || y > reach.bottom).toBe(true);
+			expect(document.elementFromPoint(x, y)).toBe(link);
+		}
 	});
 });
