@@ -163,7 +163,11 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 
 	// The groups that wrote the events listed, by name. Not kept with the shared list, which is the
 	// same for everyone: the directory is read for this request.
-	const groups = await groupNames([...(response?.records ?? []), ...myEvents.upcoming]);
+	const groups = await groupNames([
+		...(response?.records ?? []),
+		...myEvents.upcoming,
+		...myEvents.past
+	]);
 
 	if (!response) {
 		return {

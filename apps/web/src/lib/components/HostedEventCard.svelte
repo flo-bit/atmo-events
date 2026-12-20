@@ -1,12 +1,11 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { Icon } from '@atmo-dev/kit';
 	import { EventCard } from '@atmo-dev/kit/events';
-	import { Users } from '@sketchyicons/svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import type { FlatEventRecord } from '#lib/contrail.js';
 	import { allowedPublicEvent } from '#lib/event-pages/creators.js';
 	import { eventPage } from '#lib/event-pages/page.js';
+	import EventGroupName from './EventGroupName.svelte';
 
 	let {
 		event,
@@ -24,7 +23,7 @@
 </script>
 
 {#snippet byGroup()}
-	<Icon img={Users} size={12} class="mr-1 inline align-[-2px]" />{group}
+	<EventGroupName name={group ?? ''} />
 {/snippet}
 
 {#if editable}

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { EventCard } from '@atmo-dev/kit/events';
-	import { LockKeyhole, Users } from '@sketchyicons/svelte';
+	import { LockKeyhole } from '@sketchyicons/svelte';
+	import EventGroupName from '#lib/components/EventGroupName.svelte';
 	import HeroGlobe from '#lib/components/HeroGlobe.svelte';
 	import AtmosphereFeatures from '#lib/components/AtmosphereFeatures.svelte';
 	import { Button, Icon } from '@atmo-dev/kit';
@@ -90,7 +91,7 @@
 	{#if group}
 		<EventCard {event} {actor}>
 			{#snippet belowTitle()}
-				<Icon img={Users} size={12} class="mr-1 inline align-[-2px]" />{group}
+				<EventGroupName name={group} />
 			{/snippet}
 		</EventCard>
 	{:else}
