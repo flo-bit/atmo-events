@@ -132,6 +132,8 @@ export function fakeCalendar() {
 		readers: new Set<string>(),
 		/** What the simulated index reports as the calendar's revision; a test moves it on to simulate a write. */
 		revision: 'test',
+		/** The simulated index cannot say, as when its database is down: reads answer `unavailable`. */
+		indexUnavailable: false,
 		/** Whether the host has its listing of a space's records; an older host answers 501. */
 		listing: true,
 		/** People whose own server will not vouch for the listing: a sign-in granted before it

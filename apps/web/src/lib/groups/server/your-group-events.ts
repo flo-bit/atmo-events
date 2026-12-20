@@ -11,7 +11,7 @@ import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
 import { indexedAnswers, indexedEvent } from './calendar-read';
 import { groupPath } from './context';
-import { resolveGroup } from './group';
+import { lookUpGroup } from './group';
 import { groups } from './groups';
 import { groupHostName } from './known-group';
 import { within } from './limits';
@@ -57,7 +57,9 @@ const NONE: MyGroupEvents = { events: [], cutOff: false, unread: false };
 /** A group left out because it could not be read. */
 const UNREAD: MyGroupEvents = { events: [], cutOff: false, unread: true };
 
-type PendingGroup = MyGroupEvents & { still?: () => Promise<'same' | 'changed' | 'gone'> };
+type PendingGroup = MyGroupEvents & {
+	still?: () => Promise<'same' | 'changed' | 'gone' | 'unknown'>;
+};
 
 async function inGroup(
 	caller: CallerSession,
@@ -67,7 +69,9 @@ async function inGroup(
 ): Promise<PendingGroup> {
 	if (key !== SELF_KEY) return NONE;
 	const space = calendarSpaceUri(groupDid);
-	const group = await resolveGroup(groupDid);
+	const { group, failed } = await lookUpGroup(groupDid);
+	// A lookup that failed says nothing of the group: it is left out and said so.
+	if (failed) return UNREAD;
 	// At a host this site does not ask, there is no event for anyone here, as on its page.
 	const origin = group ? groups().allowedOrigin(group.pds) : null;
 	if (!group || !origin) return NONE;
@@ -164,8 +168,9 @@ export async function myGroupEvents(
 			try {
 				const since = await group.still();
 				if (since === 'same') return group;
-				// No longer theirs to read: nothing of it. Moved on while they waited (an answer, a new
-				// event): what was read is out of date, which the page says rather than dropping it.
+				// Closed to them now: nothing of it. Moved on while they waited (an answer, a new event),
+				// or the index could not say: what was read is not to be relied on, which the page says
+				// rather than dropping it.
 				return since === 'gone' ? NONE : UNREAD;
 			} catch {
 				// Whether they may still read it could not be told, so nothing of it is shown.

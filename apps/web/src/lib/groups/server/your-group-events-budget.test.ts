@@ -11,7 +11,10 @@ vi.mock('./projection', async (importActual) => ({
 	unchangedSince: async () => true
 }));
 vi.mock('./group', () => ({
-	resolveGroup: async (did: string) => ({ did, handle: null, pds: 'https://groups.example' })
+	lookUpGroup: async (did: string) => ({
+		group: { did, handle: null, pds: 'https://groups.example' },
+		failed: false
+	})
 }));
 vi.mock('./groups', () => ({ groups: () => ({ allowedOrigin: (origin: string) => origin }) }));
 vi.mock('./known-group', () => ({ groupHostName: async () => 'A group' }));
