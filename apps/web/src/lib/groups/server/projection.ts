@@ -323,6 +323,21 @@ export async function readIndexedCalendar(
 	throw new GroupsError('unavailable', 'The group calendar could not be read');
 }
 
+/** Where a read stands after something was awaited: `same` when the person may still read what
+ *  `snapshot` was read from and nothing it was decided on has changed; `changed` when they may
+ *  still read it but the calendar moved on (any write there counts), so what was read is out of
+ *  date; `gone` when they may no longer read it. */
+export async function readSince(
+	index: GroupsRuntime,
+	snapshot: Extract<GroupRead, { read: true }>
+): Promise<'same' | 'changed' | 'gone'> {
+	const { userDid, group, space } = snapshot.view;
+	await ensureLeaveGuard();
+	const now = await index.read({ userDid, group, space, ...leaveGate(group, userDid) });
+	if (!now.read) return 'gone';
+	return now.revision === snapshot.revision ? 'same' : 'changed';
+}
+
 /** Whether the person may still read what `snapshot` was read from, and nothing it was decided on
  *  has changed since. Ask after anything awaited between the read and the reply: a read that no
  *  longer holds, or holds on other evidence, releases nothing. */
@@ -330,8 +345,5 @@ export async function unchangedSince(
 	index: GroupsRuntime,
 	snapshot: Extract<GroupRead, { read: true }>
 ): Promise<boolean> {
-	const { userDid, group, space } = snapshot.view;
-	await ensureLeaveGuard();
-	const now = await index.read({ userDid, group, space, ...leaveGate(group, userDid) });
-	return now.read && now.revision === snapshot.revision;
+	return (await readSince(index, snapshot)) === 'same';
 }
