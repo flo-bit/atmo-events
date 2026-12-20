@@ -375,10 +375,38 @@ describe("a member posting an event of their own in a group's calendar", () => {
 		);
 		expect(await post()).toBe('unchecked');
 		mocks.networkFetch.mockImplementation(calendar.fetch);
-		// Kept out by the host, as someone who is no member is.
+		// Kept out by the host, as someone who is no member is: not open to them, so not worth a retry.
 		calendar.state.readers.delete(ALICE);
-		expect(await post()).toBe('unchecked');
+		expect(await post()).toBe('no-calendar');
+		calendar.state.readers.add(ALICE);
+		// No policy published there: not turned on.
+		calendar.state.policy = null;
+		expect(await post()).toBe('no-calendar');
 		expect(writes()).toEqual([]);
+	});
+
+	it('is refused, unsent, once no role of theirs may write there, though they still read and their server would take it', async () => {
+		const post = () =>
+			refusal(postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record: event('x') }));
+		// Their role lost its write: they still read the calendar, hold the permission, and their own
+		// server takes any record, but the host would leave them out as a writer.
+		mocks.roles.mockResolvedValue(['guest']);
+		expect(await readOwnMembersOnlyEvent(person(), GROUP, '3lwalk')).toMatchObject({
+			rkey: '3lwalk'
+		});
+		expect(await post()).toBe('no-write');
+		// The role kept, but the calendar's policy no longer lets members write.
+		mocks.roles.mockResolvedValue(['member']);
+		calendar.state.policy = READY_POLICY;
+		expect(await post()).toBe('no-write');
+		// Their roles unread: not taken as a yes.
+		calendar.state.policy = MEMBERS_WRITE_POLICY;
+		mocks.roles.mockRejectedValue(new Error('index down'));
+		expect(await post()).toBe('unchecked');
+		mocks.roles.mockResolvedValue(null);
+		expect(await post()).toBe('no-calendar');
+		expect(writes()).toEqual([]);
+		expect(calendar.state.memberEvents.has(`${ALICE}/3lnew`)).toBe(false);
 	});
 
 	it('says allow again for a lost permission and try again for an outage, as an edit does', async () => {
