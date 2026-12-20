@@ -15,8 +15,11 @@ function signedIn() {
 		pageDescription: '',
 		server: null,
 		q: null,
-		upcoming: [],
+		view: 'directory',
+		directory: [],
+		directoryUnavailable: false,
 		servers: [],
+		serversUnavailable: false,
 		groups: [],
 		linked: [],
 		yourGroups: [],
@@ -59,5 +62,42 @@ describe('coming back from making a group', () => {
 		await new Promise((done) => setTimeout(done, 50));
 		expect(shown()).not.toContain(PROMPT);
 		expect(document.querySelector('details')?.open).toBe(false);
+	});
+});
+
+describe('the cards of groups', () => {
+	const group = (n: number, name = `Group ${n}`) => ({
+		did: `did:plc:g${n}`,
+		name,
+		description: 'A description that goes on a while and then a while more '.repeat(6),
+		avatar: null,
+		join: 'open',
+		next: {
+			title: 'An event with a title that runs on and on '.repeat(4),
+			startsAt: '2030-01-02T12:00:00.000Z'
+		}
+	});
+
+	it('keeps every card inside the page, however long its name, description and event title are', async () => {
+		const long = 'W'.repeat(120);
+		render(GroupsPage, {
+			data: { ...signedIn(), directory: [group(1, long), group(2), group(3)] } as never
+		});
+		await expect.element(page.getByRole('link', { name: long })).toBeVisible();
+		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+		for (const card of document.querySelectorAll('li')) {
+			expect(card.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth);
+		}
+	});
+
+	it('goes to the group from anywhere on its card', async () => {
+		render(GroupsPage, { data: { ...signedIn(), directory: [group(1)] } as never });
+		const link = page.getByRole('link', { name: 'Group 1' }).element() as HTMLElement;
+		const card = link.closest('li')!.getBoundingClientRect();
+		const reach = link.getBoundingClientRect();
+		// The link's own box is a line of text; its target spreads over the whole card.
+		const target = getComputedStyle(link, '::after');
+		expect(target.position).toBe('absolute');
+		expect(reach.width).toBeLessThan(card.width);
 	});
 });

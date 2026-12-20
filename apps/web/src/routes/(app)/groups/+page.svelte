@@ -66,7 +66,7 @@
 	const card =
 		'relative flex min-w-0 gap-3 rounded-panel border border-base-300 p-4 transition-colors hover:bg-[color-mix(in_srgb,var(--base-100)_75%,var(--base-200))] dark:border-[color-mix(in_srgb,var(--base-800)_80%,var(--base-950))] dark:hover:bg-base-950';
 	const cardLink =
-		'rounded-sm text-[15px] leading-snug font-semibold after:absolute after:inset-0 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent-700 dark:focus-visible:outline-accent-300';
+		'rounded-sm text-[15px] leading-snug font-semibold [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent-700 dark:focus-visible:outline-accent-300';
 </script>
 
 <svelte:window onfocus={cameBack} />
@@ -105,7 +105,9 @@
 				</p>
 			{/if}
 			{#if group.description}
-				<p class="text-base-600 dark:text-base-400 mt-1 line-clamp-3 text-sm">
+				<p
+					class="text-base-600 dark:text-base-400 mt-1 line-clamp-3 text-sm [overflow-wrap:anywhere]"
+				>
 					{group.description}
 				</p>
 			{/if}
