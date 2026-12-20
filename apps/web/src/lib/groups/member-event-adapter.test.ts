@@ -20,7 +20,7 @@ vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
 import { createMemberEventAdapter } from './member-event-adapter';
 
 const GROUP = 'did:plc:group';
-const NO_IMAGE = 'A members-only event takes no image, so nothing was saved.';
+const NO_IMAGE = "A picture on this event can't be used here, so nothing was saved.";
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -29,13 +29,13 @@ describe("the adapter for a member's own event in a group", () => {
 	const person = { isLoggedIn: true, did: ALICE, canPostToBluesky: false };
 	const EVENT = 'community.lexicon.calendar.event';
 
-	it("saves to the server as the person, with no image, listing, index or delete, and nothing the group's", async () => {
+	it("saves to the server as the person, with an image but no listing, index or delete, and nothing the group's", async () => {
 		mocks.saveOwnMembersOnlyEvent.mockResolvedValue({ uri: 'at:space/u', cid: 'c' });
 		const adapter = createMemberEventAdapter(GROUP, person);
 		expect(adapter.features).toEqual({
 			delete: false,
 			recurring: false,
-			images: false,
+			images: true,
 			visibility: false
 		});
 		expect(adapter.linkedRecords).toBeUndefined();
@@ -51,7 +51,6 @@ describe("the adapter for a member's own event in a group", () => {
 		const other = { collection: EVENT, rkey: 'r', record: {} };
 		expect(() => adapter.createRecord(other)).toThrow();
 		expect(() => adapter.deleteRecord(other)).toThrow();
-		expect(() => adapter.uploadBlob(new Blob([new Uint8Array([1])]))).toThrow();
 		await expect(
 			adapter.putRecord({ collection: 'community.lexicon.calendar.rsvp', rkey: 'r', record: {} })
 		).rejects.toThrow();

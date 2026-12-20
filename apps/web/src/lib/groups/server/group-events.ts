@@ -16,6 +16,7 @@ import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
+import { onlyPictures } from '../pictures';
 import { CALENDAR_POLICY, policyFit } from './calendar-policy';
 import { readCalendarPrivacy, readPublishedPolicy, type CalendarPrivacy } from './calendar-read';
 import type { GroupWriter } from './context';
@@ -26,7 +27,8 @@ import { errorKind, isGroupsError, isRefusal, isLinkBroken, isRoleRefused } from
 
 const REFUSALS = {
 	'not-an-event': 'That is not a valid event, so nothing was saved.',
-	'has-image': 'A members-only event takes no image, so nothing was saved.',
+	'not-a-picture':
+		"A picture on this event can't be used here, so nothing was saved. Try another, or none.",
 	'no-calendar-space':
 		"Members-only events aren't turned on for this group, so the event was not saved.",
 	'calendar-space-readable':
@@ -234,10 +236,9 @@ export async function putMembersOnlyEvent(
 	if (typeof record.startsAt !== 'string' || !v.safeParse(eventSchema, record).ok) {
 		throw new GroupEventRefused('not-an-event');
 	}
-	// A blob is public wherever its record is.
-	if (Array.isArray(record.media) ? record.media.length > 0 : record.media !== undefined) {
-		throw new GroupEventRefused('has-image');
-	}
+	// Only a picture atmo serves, to the members who read the calendar: it is uploaded to the group,
+	// and only this record in the calendar space cites it, so the host gives it to no one else.
+	if (!onlyPictures(record.media)) throw new GroupEventRefused('not-a-picture');
 	const { state, space } = await readCalendarSpace(writer);
 	if (state !== 'ready') throw new GroupEventRefused(SPACE_REFUSALS[state]);
 

@@ -54,6 +54,11 @@ const BOB = 'did:plc:bob';
 const EVENT = 'community.lexicon.calendar.event';
 const SCOPE = `atproto ${GUEST_SCOPE} ${MEMBER_EVENT_SCOPE}`;
 let calendar: ReturnType<typeof fakeCalendar>;
+const cover = {
+	role: 'thumbnail',
+	content: { $type: 'blob', ref: { $link: ANSWER_CID }, mimeType: 'image/png', size: 1 },
+	aspect_ratio: { width: 1, height: 1 }
+};
 const person = (did = ALICE, scope = SCOPE) => ({
 	did,
 	scope,
@@ -139,25 +144,64 @@ describe("a member's own event in a group's calendar", () => {
 		]);
 	});
 
-	it("keeps the picture atmo.garden gave it, which this editor doesn't show", async () => {
-		const picture = {
-			role: 'header',
-			content: { $type: 'blob', ref: { $link: ANSWER_CID }, mimeType: 'image/png', size: 1 }
+	const other = {
+		...cover,
+		content: {
+			...cover.content,
+			ref: { $link: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku' }
+		}
+	};
+
+	it('saves the pictures the editor sends, as a change to the cover is', async () => {
+		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, { ...event('Walk'), media: [cover] });
+		await putOwnMembersOnlyEvent(person(), GROUP, {
+			rkey: '3lwalk',
+			record: { ...event('Walk'), media: [{ ...cover, content: { ...cover.content, size: 2 } }] }
+		});
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lwalk`)).toMatchObject({
+			media: [{ content: { size: 2 } }]
+		});
+		// And a cover taken away is gone, not put back.
+		await putOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lwalk', record: event('Walk') });
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lwalk`)).not.toHaveProperty('media');
+	});
+
+	it('lets media the record already holds stay as it is, but takes no other that atmo would not serve', async () => {
+		// A valid image as the lexicon has it, in a type atmo never shows, as another app may write it.
+		const vector = {
+			...cover,
+			role: 'flyer',
+			content: { ...cover.content, mimeType: 'image/svg+xml' }
 		};
-		const image = { name: 'Event Image', uri: 'https://garden.example/p.png' };
-		const link = { name: 'Menu', uri: 'https://example.com/menu' };
 		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, {
 			...event('Walk'),
-			media: [picture],
-			uris: [link, image]
+			media: [cover, vector]
 		});
+		const put = (media: unknown) =>
+			refusal(
+				putOwnMembersOnlyEvent(person(), GROUP, {
+					rkey: '3lwalk',
+					record: { ...event('Walk'), media } as Record<string, unknown>
+				})
+			);
+		expect(await put([cover, vector])).toBeNull();
+		expect(await put([other, vector])).toBeNull();
+		expect(await put([cover, { ...vector, role: 'banner' }])).toBe('not-a-picture');
+		expect(await put([cover, { ...vector, alt: 'a different one' }])).toBe('not-a-picture');
+		expect(await put('not a list')).toBe('not-an-event');
+		expect(await put([{ role: 'video' }])).toBe('not-an-event');
+	});
+
+	it("keeps the links to pictures atmo.garden gave it, which this editor doesn't show", async () => {
+		const image = { name: 'Event Image', uri: 'https://garden.example/p.png' };
+		const link = { name: 'Menu', uri: 'https://example.com/menu' };
+		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, { ...event('Walk'), uris: [link, image] });
 		await putOwnMembersOnlyEvent(person(), GROUP, {
 			rkey: '3lwalk',
 			// As the editor sends what it loaded, with a link changed and the image's own copy dropped
 			// or put forward as a new one.
 			record: {
 				...event('Walk'),
-				media: [{ ...picture, role: 'flyer' }],
 				uris: [
 					{ ...link, uri: 'https://example.com/new' },
 					{ ...image, uri: 'https://x.test/y' }
@@ -165,18 +209,15 @@ describe("a member's own event in a group's calendar", () => {
 			}
 		});
 		expect(calendar.state.memberEvents.get(`${ALICE}/3lwalk`)).toMatchObject({
-			media: [picture],
 			uris: [{ ...link, uri: 'https://example.com/new' }, image]
 		});
 		// And none appears from nothing.
 		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, event('Walk'));
 		await putOwnMembersOnlyEvent(person(), GROUP, {
 			rkey: '3lwalk',
-			record: { ...event('Walk'), media: [picture], uris: [image] }
+			record: { ...event('Walk'), uris: [image] }
 		});
-		const kept = calendar.state.memberEvents.get(`${ALICE}/3lwalk`)!;
-		expect(kept).not.toHaveProperty('media');
-		expect(kept).not.toHaveProperty('uris');
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lwalk`)).not.toHaveProperty('uris');
 	});
 
 	it('is refused, unsent, without the permission, for an event not theirs or not there, or one with no start', async () => {
@@ -294,7 +335,7 @@ describe("a member posting an event of their own in a group's calendar", () => {
 		expect(calendar.state.memberEvents.get(`${BOB}/3lnew`)).toEqual(event('Bob swim'));
 	});
 
-	it('is refused, unsent, without the permission, with no start, under the reserved key, or with an image', async () => {
+	it('is refused, unsent, without the permission, with no start, under the reserved key, or with a picture atmo would not serve', async () => {
 		const post = (record: Record<string, unknown>, who = person(), rkey = '3lnew') =>
 			refusal(postOwnMembersOnlyEvent(who, GROUP, { rkey, record }));
 		expect(await post(event('x'), person(ALICE, `atproto ${GUEST_SCOPE}`))).toBe('no-grant');
@@ -302,10 +343,23 @@ describe("a member posting an event of their own in a group's calendar", () => {
 		delete noStart.startsAt;
 		expect(await post(noStart)).toBe('not-an-event');
 		expect(await post(event('x'), person(), 'self')).toBe('not-an-event');
+		// Media that is no picture atmo would serve, in the way an event cites one.
+		expect(await post({ ...event('x'), media: [{ role: 'header' }] })).toBe('not-an-event');
+		expect(await post({ ...event('x'), media: 'one' })).toBe('not-an-event');
+		expect(
+			await post({
+				...event('x'),
+				media: [{ ...cover, content: { ...cover.content, mimeType: 'image/svg+xml' } }]
+			})
+		).toBe('not-a-picture');
 		expect(writes()).toEqual([]);
-		// An image is taken out, not refused: this editor shows none.
-		await post({ ...event('x'), media: [{ role: 'header' }] });
-		expect(calendar.state.memberEvents.get(`${ALICE}/3lnew`)).not.toHaveProperty('media');
+	});
+
+	it('is written with the picture it cites, in their own repo, never a public one', async () => {
+		const record = { ...event('Dawn swim'), media: [cover] };
+		await postOwnMembersOnlyEvent(person(), GROUP, { rkey: '3lnew', record });
+		expect(calendar.state.memberEvents.get(`${ALICE}/3lnew`)).toMatchObject({ media: [cover] });
+		expect(calendar.state.publicRepo.size).toBe(0);
 	});
 
 	it('is refused, unsent, once the calendar is not for members alone, is not there, or cannot be told', async () => {

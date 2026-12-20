@@ -359,7 +359,7 @@ describe('a members-only event', () => {
 		expect(nsids()).not.toContain('com.atproto.space.putRecord');
 	});
 
-	it('is refused, unsent, when it is no event, carries an image, which would be public, or is keyed `self`', async () => {
+	it('is refused, unsent, when it is no event, carries a picture atmo would not serve, or is keyed `self`', async () => {
 		expect(await put('r1', { name: 'No start or date' })).toBe('not-an-event');
 		// A valid event, as the lexicon has it, with no start: no page would show it.
 		const noStart: Record<string, unknown> = { ...event('Supper') };
@@ -374,10 +374,39 @@ describe('a members-only event', () => {
 				size: 1
 			}
 		};
-		expect(await put('r1', { ...event('Supper'), media: [image] })).toBe('has-image');
+		for (const media of [
+			// Not an image type a browser shows as one, never to run.
+			[{ ...image, content: { ...image.content, mimeType: 'image/svg+xml' } }],
+			// Larger than atmo serves.
+			[{ ...image, content: { ...image.content, size: 6 * 1024 * 1024 } }]
+		])
+			expect(await put('r1', { ...event('Supper'), media })).toBe('not-a-picture');
+		// Media that is no media at all is no event, as before.
+		expect(await put('r1', { ...event('Supper'), media: 'one' })).toBe('not-an-event');
+		expect(await put('r1', { ...event('Supper'), media: [{ role: 'video' }] })).toBe(
+			'not-an-event'
+		);
 		// The key private events give the one event in a space of their own.
 		expect(await put('self', event('Supper'))).toBe('reserved-key');
 		expect(calendar.state.sent).toEqual([]);
+	});
+
+	it('is written with a picture, which only the record in the calendar space cites', async () => {
+		const media = [
+			{
+				role: 'thumbnail',
+				content: {
+					$type: 'blob',
+					ref: { $link: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku' },
+					mimeType: 'image/png',
+					size: 1
+				},
+				aspect_ratio: { width: 1, height: 1 }
+			}
+		];
+		expect(await put('r1', { ...event('Supper'), media })).toBeUndefined();
+		expect(calendar.state.events.get('r1')).toMatchObject({ media });
+		expect(calendar.state.publicRepo.size).toBe(0);
 	});
 
 	it('is deleted from the space, and read back as stored, with the group session alone', async () => {

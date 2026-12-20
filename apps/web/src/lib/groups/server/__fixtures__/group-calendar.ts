@@ -141,6 +141,8 @@ export function fakeCalendar() {
 		sent: [] as [string, string, Body][],
 		/** Replaces what a person's own server sends for page `n` (from 0) of their own listing. */
 		ownPage: null as ((n: number, page: Body) => Body | Response) | null,
+		/** The files kept in the space, by `<repo>/<cid>`. */
+		blobs: new Map<string, Uint8Array<ArrayBuffer>>(),
 		/** What the next call as the group or a person answers instead, by method. */
 		refuse: new Map<string, Response>()
 	};
@@ -409,6 +411,11 @@ export function fakeCalendar() {
 				(record) => record.collection === q.get('collection')
 			);
 			return Response.json({ records: await listed(records), cursor: null });
+		}
+		if (url.pathname.endsWith('getBlob')) {
+			if (!spaceAt(q.get('space'))) return fail(400, 'SpaceNotFound');
+			const bytes = state.blobs.get(`${q.get('repo')}/${q.get('cid')}`);
+			return bytes ? new Response(bytes) : fail(400, 'BlobNotFound');
 		}
 		if (url.pathname.endsWith('getRecord')) {
 			const repo = q.get('repo')!;

@@ -20,7 +20,7 @@
 			value: 'private',
 			label: 'Members only',
 			description:
-				"Only the group's members can see it, and it can't be made public later. It has no image or repeats.",
+				"Only the group's members can see it, and it can't be made public later. It has no repeats.",
 			unavailable: data.membersOnlyUnavailable ?? undefined
 		}
 	]);

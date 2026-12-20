@@ -12,6 +12,7 @@
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import GroupHeader from '#lib/groups/components/GroupHeader.svelte';
 	import { askGroupAccess } from '#lib/groups/ask-access.js';
+	import { groupPictureUrl } from '#lib/groups/pictures.js';
 	import { dropJoinIntent, keepJoinIntent, readJoinIntent } from '#lib/groups/join-intent.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { turnOnMembersOnlyEvents, unlinkGroupSession } from '#lib/groups/group.remote.js';
@@ -532,6 +533,7 @@
 											author: event.did,
 											rkey: event.rkey
 										})}
+										mediaUrl={groupPictureUrl(group.did, event.did, event.rkey)}
 									/>
 								{:else if membersOnly}
 									<EventCard
@@ -540,6 +542,7 @@
 											actor: group.did,
 											rkey: event.rkey
 										})}
+										mediaUrl={groupPictureUrl(group.did, group.did, event.rkey)}
 									/>
 								{:else}
 									<EventCard {event} actor={group.did} />
