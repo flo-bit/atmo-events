@@ -8,6 +8,7 @@
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import { groupPictureUrl } from '#lib/groups/pictures.js';
+	import { cancelMembersOnlyRsvp } from '#lib/groups/members-only.remote.js';
 	import { createMembersOnlyRsvpAdapter } from '#lib/groups/rsvp-adapter.js';
 	import type { MembersOnlyEventPageData } from '#lib/groups/server/event-page.js';
 	import { holdPrivateEmbeds } from '#lib/private-events/embeds.js';
@@ -30,6 +31,26 @@
 	// failed, so the page shows the refusal's words, on the address they were said for.
 	let refusals = $state(0);
 	let refusal: { at: string; message: string } | null = $state(null);
+	// A person kept out who still has an RSVP of their own to it: the one thing the page offers.
+	let takingBack: 'idle' | 'working' | 'done' = $state('idle');
+	let takeBackRefusal: string | null = $state(null);
+	async function takeBack(away: Extract<MembersOnlyEventPageData, { view: 'take-back' }>) {
+		takingBack = 'working';
+		takeBackRefusal = null;
+		try {
+			await cancelMembersOnlyRsvp({
+				groupDid: away.groupDid,
+				rkey: away.rkey,
+				...(away.author === away.groupDid ? {} : { author: away.author }),
+				viewerDid: away.did
+			});
+			takingBack = 'done';
+		} catch (e) {
+			takingBack = 'idle';
+			const said = (e as { body?: { message?: unknown } } | null)?.body?.message;
+			takeBackRefusal = typeof said === 'string' ? said : "That didn't go through.";
+		}
+	}
 	function onRefusal(message: string | null) {
 		refusal = message === null ? null : { at: page.url.pathname, message };
 		if (message !== null) refusals++;
@@ -109,6 +130,27 @@
 			{/snippet}
 		</EventView>
 	{/key}
+{:else if data.view === 'take-back'}
+	<!-- The same words as the not-found page says, and nothing of the event or the group. -->
+	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12" data-testid="take-back">
+		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Event not found</h1>
+		<p class="text-base-600 dark:text-base-400 mt-2">
+			If this is a members-only event, sign in as a member to see it.
+		</p>
+		{#if takingBack === 'done'}
+			<p class="text-base-900 dark:text-base-50 mt-6" role="status">Your RSVP was removed.</p>
+		{:else}
+			<p class="text-base-600 dark:text-base-400 mt-6">
+				You have an RSVP to it, saved in your own account.
+			</p>
+			<Button class="mt-4" disabled={takingBack === 'working'} onclick={() => takeBack(data)}
+				>Remove your RSVP</Button
+			>
+			{#if takeBackRefusal}
+				<p role="alert" class="text-base-950 dark:text-base-50 mt-3 text-sm">{takeBackRefusal}</p>
+			{/if}
+		{/if}
+	</div>
 {:else}
 	<div class="mx-auto max-w-3xl px-6 py-8 sm:py-12">
 		<h1 class="text-base-900 dark:text-base-50 text-2xl font-bold">Members-only event</h1>

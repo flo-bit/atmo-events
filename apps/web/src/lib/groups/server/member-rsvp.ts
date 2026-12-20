@@ -335,6 +335,30 @@ async function afterWithdrawal(group: string, space: string, caller: CallerSessi
 			delegation: ownDelegation(caller)
 		});
 }
+/** Whether the caller's own server holds an RSVP of theirs to this event, for a page that would
+ *  otherwise only say it is not found: it tells them nothing of the event or the group, since it
+ *  reads only their own records, so it cannot be told from "none" by anyone but the one who made
+ *  it. False when it cannot be told (no grant, an outage, more answers than are read). */
+export async function holdsOwnAnswerTo(
+	caller: CallerSession,
+	groupDid: string,
+	rkey: string,
+	author = groupDid
+): Promise<boolean> {
+	if (!holdsGuestGrant(caller.scope)) return false;
+	const space = calendarSpaceUri(groupDid);
+	try {
+		const found = await readOwnAnswersAtTheirServer(caller, space);
+		return (
+			(found.recordsByEventUri.get(membersOnlyEventUri(groupDid, rkey, space, author))?.length ??
+				0) > 0
+		);
+	} catch (e) {
+		console.error(`[groups] a person's own answers unread for a missing event: ${errorKind(e)}`);
+		return false;
+	}
+}
+
 /** Takes back every record of theirs naming the event (by `author`, the group by default), under
  *  any key and from any app, even one this site would not count. Read from their own server, so it
  *  works after the host keeps them out or the calendar is gone. */
