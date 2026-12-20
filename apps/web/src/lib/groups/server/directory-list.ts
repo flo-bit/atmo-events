@@ -117,7 +117,7 @@ const KEPT_MS = 60_000;
 const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
 
 /** The order of the list: groups with a public event coming first, the soonest first; then those
- *  whose latest public event is behind them, the most recent first; then the rest, each by name.
+ *  whose latest public event is behind them, the most recent first; then the rest, those with a picture and a description before those without, each by name.
  *  Each group's one event that shows its activity: its next public event, or, when none is coming,
  *  its latest. Public is what the events lists show: discoverable, not a part of a conference,
  *  visible. Takes the time, as ISO text, once. */
@@ -153,6 +153,8 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 			ORDER BY CASE WHEN a.did IS NULL THEN 2 WHEN a.upcoming = 1 THEN 0 ELSE 1 END,
 				CASE WHEN a.upcoming = 1 THEN a.starts_at END ASC,
 				CASE WHEN a.upcoming = 0 THEN a.starts_at END DESC,
+				CASE WHEN a.did IS NULL AND p.avatar_cid IS NOT NULL AND COALESCE(p.description, '') <> ''
+					THEN 0 ELSE 1 END,
 				lower(p.name), p.did
 			LIMIT ? OFFSET ?`
 		)
