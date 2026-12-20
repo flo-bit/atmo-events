@@ -3,7 +3,9 @@ vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail/queries.js', () => ({
 	happeningNowQuery: vi.fn(async () => ({ events: [], handles: {}, cursor: null }))
 }));
+vi.mock('#lib/groups/server/event-groups.js', () => ({ groupNames: vi.fn(async () => ({})) }));
 import { happeningNowQuery } from '#lib/contrail/queries.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import { nextCursor } from '#lib/contrail/cursor.js';
 import { load } from './+page.server';
 const run = (search = '') =>
@@ -13,6 +15,17 @@ const run = (search = '') =>
 afterEach(() => vi.clearAllMocks());
 
 describe('happening-now page', () => {
+	it('names the groups that wrote the events on now', async () => {
+		const events = [{ did: 'did:plc:g' }];
+		vi.mocked(happeningNowQuery).mockResolvedValueOnce({
+			events,
+			handles: {},
+			cursor: null
+		} as never);
+		vi.mocked(groupNames).mockResolvedValueOnce({ 'did:plc:g': 'Knitters' });
+		expect((await run()).groups).toEqual({ 'did:plc:g': 'Knitters' });
+		expect(groupNames).toHaveBeenCalledWith(events);
+	});
 	it('uses the same database query for the page and its ongoing band', async () => {
 		await run('?q=jazz');
 		expect(happeningNowQuery).toHaveBeenCalledWith({}, undefined, {

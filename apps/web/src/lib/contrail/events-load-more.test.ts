@@ -52,6 +52,14 @@ describe('load-more uses server-owned database queries', () => {
 		});
 		expect(none).not.toHaveProperty('groups');
 	});
+	it("names no group on one account's own lists, as their first pages do not", async () => {
+		authored.mockResolvedValueOnce({ records: [{ did: 'did:plc:g' }], cursor: 'next' } as never);
+		const page = await runLoadMoreEvents(env, {
+			cursor: nextCursor('hosting', 'k', { actor: 'did:plc:g' })!
+		});
+		expect(page).not.toHaveProperty('groups');
+		expect(groupNames).not.toHaveBeenCalled();
+	});
 	it('resumes All without a minimum', async () => {
 		await runLoadMoreEvents(env, { cursor: nextCursor('events', 'all', { popular: false })! });
 		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsGoingCountMin');

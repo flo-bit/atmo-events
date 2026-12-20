@@ -107,6 +107,11 @@ const REGISTRY: Record<CursorQuery, Resumer> = {
 	}
 };
 
+/** The lists whose cards name the group an event came from, on their first page and so on every
+ *  page they load: the lists of everyone's events. One account's own lists, and the city lists,
+ *  name none. */
+const NAMES_GROUPS = new Set<CursorQuery>(['events', 'happening-now', 'topic', 'search-d1']);
+
 /**
  * Shared load-more handler. Kept out of the `.remote.ts` adapter so it is a
  * plain function the SvelteKit remote-functions plugin won't wrap — that lets it
@@ -140,6 +145,7 @@ export async function runLoadMoreEvents(
 
 	const client = getServerClient(env.DB);
 	const page = await resumer(env, client, envelope, searchTerm);
+	if (!NAMES_GROUPS.has(envelope.q)) return page;
 	const groups = await groupNames(page.events);
 	return Object.keys(groups).length > 0 ? { ...page, groups } : page;
 }

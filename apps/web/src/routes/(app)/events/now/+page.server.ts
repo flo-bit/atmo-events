@@ -3,6 +3,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { happeningNowQuery } from '#lib/contrail/queries.js';
 import { rawForQuery } from '#lib/contrail/cursor.js';
 import { getTopicBySlug } from '#lib/topics.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url }) => {
@@ -19,6 +20,7 @@ export const load: PageServerLoad = async ({ url }) => {
 			: await happeningNowQuery(client, cursor, { slug: topic ? slug : undefined, search: term });
 	return {
 		...page,
+		groups: await groupNames(page.events),
 		pageTitle: 'Happening Now',
 		scopeLabel: topic?.name ?? term,
 		term,
