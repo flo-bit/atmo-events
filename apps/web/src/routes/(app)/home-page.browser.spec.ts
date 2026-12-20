@@ -41,6 +41,7 @@ async function markup(
 			data: {
 				events: [],
 				handles: {},
+				groups: {},
 				myUpcoming: mine.filter((e) => !privateLinks[e.uri]),
 				myPast: [],
 				privateEvents: Promise.resolve({
@@ -66,6 +67,7 @@ describe('Your events on the home page', () => {
 				data: {
 					events: [],
 					handles: {},
+					groups: {},
 					myUpcoming: [PICNIC],
 					myPast: [],
 					privateEvents: new Promise((resolve) => (arrive = resolve))
@@ -157,6 +159,7 @@ describe('Your events on the home page', () => {
 					data: {
 						events: [],
 						handles: {},
+						groups: {},
 						myUpcoming: [PICNIC],
 						myPast: [],
 						privateEvents: new Promise((_, reject) => (fail = reject))

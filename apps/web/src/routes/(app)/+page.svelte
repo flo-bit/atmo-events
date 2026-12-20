@@ -85,16 +85,16 @@
 {/snippet}
 
 <!-- An event card, naming its group when the event was written as one. -->
-{#snippet eventCard(event: (typeof data.events)[number])}
+{#snippet eventCard(event: (typeof data.events)[number], actor?: string)}
 	{@const group = data.groups[event.did]}
 	{#if group}
-		<EventCard {event} actor={data.handles[event.did]}>
+		<EventCard {event} {actor}>
 			{#snippet belowTitle()}
 				<Icon img={Users} size={12} class="mr-1 inline align-[-2px]" />{group}
 			{/snippet}
 		</EventCard>
 	{:else}
-		<EventCard {event} actor={data.handles[event.did]} />
+		<EventCard {event} {actor} />
 	{/if}
 {/snippet}
 
@@ -203,7 +203,7 @@
 		{:else}
 			<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
 				{#each data.events as event (event.uri)}
-					{@render eventCard(event)}
+					{@render eventCard(event, data.handles[event.did])}
 				{/each}
 			</div>
 		{/if}
