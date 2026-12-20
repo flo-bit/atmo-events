@@ -17,6 +17,8 @@ import { ttlCache } from './limits';
 
 /** Groups on a page of the directory. */
 export const DIRECTORY_PAGE = 24;
+/** Pages deep a list goes. */
+const PAGES_MAX = 100;
 /** What a search takes: words, and characters. */
 const QUERY_WORDS = 8;
 const QUERY_CHARS = 200;
@@ -116,53 +118,59 @@ function wordsOf(query: string | null): string[] {
 const KEPT_MS = 60_000;
 const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
 
-/** The order of the list: groups with a public event coming first, the soonest first; then those
- *  whose latest public event is behind them, the most recent first; then the rest, those with a picture and a description before those without, each by name.
- *  Each group's one event that shows its activity: its next public event, or, when none is coming,
- *  its latest. Public is what the events lists show: discoverable, not a part of a conference,
- *  visible. Takes the time, as ISO text, once. */
-const ACTIVITY = `WITH ev AS (
+/** The order of the list: groups with a public event coming or going on first, the soonest first;
+ *  then those whose latest public event is behind them, the most recent first; then the rest, those
+ *  with a picture and a description before those without, each by name.
+ *
+ *  `found` is the groups the page is about (all, or those a search matches), so a search looks at
+ *  the events of those groups alone. Each one's single event that shows its activity is its next
+ *  public event, or, when none is coming, its latest. Public is what the events lists show:
+ *  discoverable, not a part of a conference, visible. Takes: the groups, as JSON
+ *  (`FROM`); the search's words (twice each); then the time, as ISO text. */
+function pageQuery(words: number): string {
+	const matches = Array.from(
+		{ length: words },
+		() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0)`
+	).join(' AND ');
+	return `WITH found AS (
+		SELECT ${COLUMNS} FROM ${FROM}${matches ? ` WHERE ${matches}` : ''}
+	), ev AS (
 		SELECT e.did, json_extract(e.record, '$.name') AS title,
 			json_extract(e.record, '$.startsAt') AS starts_at,
-			json_extract(e.record, '$.startsAt') >= ? AS upcoming
+			COALESCE(json_extract(e.record, '$.endsAt'), json_extract(e.record, '$.startsAt')) >= ? AS upcoming,
+			e.uri
 		FROM ${EVENTS} e
-		WHERE e.did IN (SELECT json_extract(value, '$.did') FROM json_each(?))
+		WHERE e.did IN (SELECT did FROM found)
 			AND json_extract(e.record, '$.startsAt') IS NOT NULL
 			AND ${discoverableSql('e.record')} AND NOT ${hasParentEventSql('e.record')}
 			AND ${visibleRecordSql('e')}
 	), latest AS (
 		SELECT ev.*, ROW_NUMBER() OVER (
 			PARTITION BY did
-			ORDER BY upcoming DESC, CASE WHEN upcoming THEN starts_at END ASC, starts_at DESC
+			ORDER BY upcoming DESC, CASE WHEN upcoming THEN starts_at END ASC, starts_at DESC, uri
 		) AS rn FROM ev
-	)`;
+	)
+	SELECT p.*, a.title, a.starts_at, a.upcoming
+	FROM found p LEFT JOIN latest a ON a.did = p.did AND a.rn = 1
+	ORDER BY CASE WHEN a.did IS NULL THEN 2 WHEN a.upcoming = 1 THEN 0 ELSE 1 END,
+		CASE WHEN a.upcoming = 1 THEN a.starts_at END ASC,
+		CASE WHEN a.upcoming = 0 THEN a.starts_at END DESC,
+		CASE WHEN a.did IS NULL AND p.avatar_cid IS NOT NULL AND COALESCE(p.description, '') <> ''
+			THEN 0 ELSE 1 END,
+		lower(p.name), p.did
+	LIMIT ? OFFSET ?`;
+}
 
 async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	const db = env.DB;
 	await ensureInit(db);
 	const listed = await named(db);
-	const matches = words
-		.map(() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0)`)
-		.join(' AND ');
 	const { results } = await db
-		.prepare(
-			`${ACTIVITY}
-			SELECT ${COLUMNS}, a.title, a.starts_at, a.upcoming
-			FROM ${FROM} LEFT JOIN latest a ON a.did = p.did AND a.rn = 1
-			${matches ? `WHERE ${matches}` : ''}
-			ORDER BY CASE WHEN a.did IS NULL THEN 2 WHEN a.upcoming = 1 THEN 0 ELSE 1 END,
-				CASE WHEN a.upcoming = 1 THEN a.starts_at END ASC,
-				CASE WHEN a.upcoming = 0 THEN a.starts_at END DESC,
-				CASE WHEN a.did IS NULL AND p.avatar_cid IS NOT NULL AND COALESCE(p.description, '') <> ''
-					THEN 0 ELSE 1 END,
-				lower(p.name), p.did
-			LIMIT ? OFFSET ?`
-		)
+		.prepare(pageQuery(words.length))
 		.bind(
-			new Date().toISOString(),
-			JSON.stringify(listed),
 			JSON.stringify(listed),
 			...words.flatMap((word) => [word, word]),
+			new Date().toISOString(),
 			DIRECTORY_PAGE + 1,
 			from
 		)
@@ -170,12 +178,15 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	const rows = results ?? [];
 	return {
 		groups: rows.slice(0, DIRECTORY_PAGE).map(shown),
-		cursor: rows.length > DIRECTORY_PAGE ? String(from + DIRECTORY_PAGE) : null
+		cursor:
+			rows.length > DIRECTORY_PAGE && from + DIRECTORY_PAGE < PAGES_MAX * DIRECTORY_PAGE
+				? String(from + DIRECTORY_PAGE)
+				: null
 	};
 }
 
-/** One page of the groups anyone can read, in the order set out at ACTIVITY: those whose name or description holds every word of
- *  `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
+/** One page of the groups anyone can read, in the order set out at `pageQuery`: those whose name or
+ *  description holds every word of `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
  *  answer. */
 export async function listDirectory({
 	query = null,
@@ -185,7 +196,9 @@ export async function listDirectory({
 	cursor?: string | null;
 } = {}): Promise<DirectoryPage> {
 	const words = wordsOf(query);
-	const from = cursor && /^\d{1,6}$/.test(cursor) ? Number(cursor) : 0;
+	const at = cursor && /^\d{1,4}$/.test(cursor) ? Number(cursor) : 0;
+	// Only a place this list hands out: a multiple of a page, and no deeper than it goes.
+	const from = at % DIRECTORY_PAGE === 0 && at <= PAGES_MAX * DIRECTORY_PAGE ? at : 0;
 	const key = JSON.stringify([words, from]);
 	let reading = pages.get(key);
 	if (!reading) {

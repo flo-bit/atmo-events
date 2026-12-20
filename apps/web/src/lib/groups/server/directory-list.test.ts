@@ -243,6 +243,38 @@ describe('listDirectory', () => {
 		expect(same.groups.map((entry) => entry.did)).toEqual(first.groups.map((entry) => entry.did));
 	});
 
+	it('takes a cursor only at the start of a page, and no deeper than the list goes', async () => {
+		for (let n = 0; n < DIRECTORY_PAGE + 2; n++) await group(`g${String(n).padStart(2, '0')}`);
+		const first = (await listDirectory()).groups.map((entry) => entry.did);
+		for (const cursor of ['5', '25', '999999', '0024000', '-1']) {
+			expect((await listDirectory({ cursor })).groups.map((entry) => entry.did)).toEqual(first);
+		}
+		expect((await listDirectory({ cursor: String(DIRECTORY_PAGE) })).groups).toHaveLength(2);
+	});
+
+	it('counts an event under way as the one that is on now, not as a past one', async () => {
+		await group('now');
+		await group('soon');
+		await group('past');
+		await event('now', -1, { endsAt: new Date(Date.now() + DAY).toISOString() }, 'Under way');
+		await event('soon', 3);
+		await event('past', -5, { endsAt: new Date(Date.now() - 4 * DAY).toISOString() });
+		const [first, second, third] = (await listDirectory()).groups;
+		expect([first.name, second.name, third.name]).toEqual(['now', 'soon', 'past']);
+		expect(first.next?.title).toBe('Under way');
+		expect(third.last).toBeDefined();
+	});
+
+	it('looks at the events of the groups a search found, not those of every group', async () => {
+		await group('a', { name: 'Knitters' });
+		await group('b', { name: 'Chess' });
+		await event('a', 2, {}, 'Purl');
+		await event('b', 1, {}, 'Rook');
+		const found = (await listDirectory({ query: 'knit' })).groups;
+		expect(found.map((entry) => entry.name)).toEqual(['Knitters']);
+		expect(found[0].next?.title).toBe('Purl');
+	});
+
 	it('fits a page exactly without offering another', async () => {
 		for (let n = 0; n < DIRECTORY_PAGE; n++) await group(`g${n}`);
 		expect((await listDirectory()).cursor).toBeNull();
