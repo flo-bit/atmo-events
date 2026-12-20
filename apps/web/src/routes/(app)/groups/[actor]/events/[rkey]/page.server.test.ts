@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	requireGroupWriter: vi.fn(),
 	callerSession: vi.fn(),
 	readPage: vi.fn(),
+	holdsOwn: vi.fn(),
 	readAsGroup: vi.fn(),
 	privacyAsGroup: vi.fn()
 }));
@@ -20,6 +21,7 @@ vi.mock('#lib/groups/server/context.js', () => ({
 vi.mock('#lib/private-events/server/caller.js', () => ({ callerSession: mocks.callerSession }));
 vi.mock('#lib/groups/server/member-rsvp.js', () => ({
 	readMembersOnlyEventPage: mocks.readPage,
+	holdsOwnAnswerTo: mocks.holdsOwn,
 	NO_ATTENDEES: { going: [], interested: [], goingCount: 0, interestedCount: 0 },
 	// The group at its host, as a host this site asks.
 	pinnedGroup: async (did: string) => ({ did, origin: 'https://host.example' })
@@ -105,6 +107,8 @@ beforeEach(() => {
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	theCalendarHolds([BOB]);
+	// Nobody has an RSVP of their own to it, unless a test says so.
+	mocks.holdsOwn.mockResolvedValue(false);
 });
 
 describe("a members-only event's page", () => {
@@ -217,6 +221,73 @@ describe("a members-only event's page", () => {
 				group: expect.anything(),
 				view: 'signed-out'
 			});
+	});
+
+	describe('for someone kept out who still has an RSVP of their own to it', () => {
+		const FORMER = { did: 'did:plc:dana', scope: `atproto ${GUEST_SCOPE}` };
+
+		it.each([
+			['a former member', { member: null }],
+			['a member the host no longer lets in', { member: true }]
+		])(
+			'offers %s only the take-back, saying nothing of the event or the group',
+			async (_, view) => {
+				group(view);
+				mocks.holdsOwn.mockImplementation(
+					async (_c: unknown, g: string, rkey: string, author: string) =>
+						g === GROUP && rkey === RKEY && author === GROUP
+				);
+				// Exactly this: no name, handle, title or anything the group or event holds.
+				expect(await answer(FORMER)).toEqual({
+					pageTitle: 'Members-only event',
+					view: 'take-back',
+					did: FORMER.did,
+					groupDid: GROUP,
+					rkey: RKEY,
+					author: GROUP
+				});
+				expect(mocks.holdsOwn).toHaveBeenCalledWith(
+					expect.objectContaining({ did: FORMER.did }),
+					GROUP,
+					RKEY,
+					GROUP
+				);
+				// The same refusal as ever where they have no answer of their own.
+				expect(await answer(FORMER, '3lmadeup')).toMatchObject({
+					status: 404,
+					body: { message: NOT_FOUND }
+				});
+			}
+		);
+
+		it('looks for it at the author of a member-posted event, not the group', async () => {
+			group({ member: null });
+			mocks.holdsOwn.mockImplementation(
+				async (_c: unknown, _g: string, rkey: string, author: string) =>
+					rkey === '3lpicnic' && author === 'did:plc:alice'
+			);
+			const res = await (loadMemberEvent as (e: never) => Promise<unknown>)({
+				...(request(FORMER, '3lpicnic') as object),
+				params: { actor: GROUP, author: 'did:plc:alice', rkey: '3lpicnic' }
+			} as never);
+			expect(res).toMatchObject({ view: 'take-back', author: 'did:plc:alice', rkey: '3lpicnic' });
+		});
+
+		it('is never looked for for someone signed out, and a failed look is the usual not-found', async () => {
+			group({ member: null });
+			mocks.holdsOwn.mockResolvedValue(true);
+			await answer(null);
+			expect(mocks.holdsOwn).not.toHaveBeenCalled();
+			mocks.holdsOwn.mockResolvedValue(false);
+			expect(await answer(FORMER)).toMatchObject({ status: 404, body: { message: NOT_FOUND } });
+		});
+
+		it('does not look at all while the group is one they cannot see', async () => {
+			mocks.groupView.mockImplementation(async () => error(404, 'Group not found'));
+			mocks.holdsOwn.mockResolvedValue(true);
+			expect(await answer(FORMER)).toMatchObject({ status: 404 });
+			expect(mocks.holdsOwn).not.toHaveBeenCalled();
+		});
 	});
 
 	it("tells anyone a group they can't see is not found, at any key", async () => {

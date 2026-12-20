@@ -52,6 +52,7 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 import { OWN_PAGES_MAX } from './calendar-read';
 import {
 	deleteMembersOnlyRsvp,
+	holdsOwnAnswerTo,
 	putMembersOnlyRsvp,
 	readMembersOnlyEventPage,
 	RsvpRefused
@@ -706,6 +707,49 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 				expect(mocks.networkFetch).not.toHaveBeenCalled();
 			}
 		);
+
+		it.each(Object.entries(hostSays))(
+			'%s: finds an answer of theirs to the event, from their own server alone',
+			async (_, setUp) => {
+				calendar.state.rsvps.set(`${BOB}/r1`, another);
+				calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+				setUp();
+				calendar.state.sent.length = 0;
+				mocks.networkFetch.mockClear();
+				expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1')).toBe(true);
+				expect(writes()).toEqual([]);
+				expect(mocks.networkFetch).not.toHaveBeenCalled();
+			}
+		);
+
+		it('finds nothing for an event they have no answer to, another key, another author, or no grant, and says nothing else', async () => {
+			calendar.state.rsvps.set(`${BOB}/r1`, another);
+			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+			// Someone else's answer to the event is not theirs to find.
+			calendar.state.rsvps.set(`${CAROL}/3lcarol`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+			expect(await holdsOwnAnswerTo(bob(), GROUP, 'r3')).toBe(false);
+			expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1', 'did:plc:alice')).toBe(false);
+			expect(await holdsOwnAnswerTo(bob(), 'did:plc:other', 'r1')).toBe(false);
+			expect(
+				await holdsOwnAnswerTo(
+					{ ...bob(), did: DAN, handle: calendar.personHandle(DAN) },
+					GROUP,
+					'r1'
+				)
+			).toBe(false);
+			calendar.state.sent.length = 0;
+			expect(await holdsOwnAnswerTo(bob('atproto'), GROUP, 'r1')).toBe(false);
+			expect(calendar.state.sent).toEqual([]);
+		});
+
+		it('finds nothing, rather than failing, when their own server cannot say', async () => {
+			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+			calendar.state.refuse.set(
+				'com.atproto.space.listRecords',
+				new Response('busy', { status: 502 })
+			);
+			expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1')).toBe(false);
+		});
 
 		it('is refused, and deletes nothing, when their own server does not give their answers', async () => {
 			calendar.state.rsvps.set(`${BOB}/r1`, gardenAnswer('going', '2026-11-01T00:00:00Z'));
