@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { error } from '@sveltejs/kit';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
 // Who gets a members-only event's picture, and how it is sent.
@@ -41,7 +42,7 @@ describe("a members-only event's picture route", () => {
 		expect(new Uint8Array(await res.arrayBuffer())).toEqual(BYTES);
 		expect(Object.fromEntries(res.headers)).toMatchObject({
 			'content-type': 'image/png',
-			'cache-control': 'private, max-age=300',
+			'cache-control': 'private, max-age=60',
 			'x-content-type-options': 'nosniff',
 			'content-security-policy': "default-src 'none'; sandbox"
 		});
@@ -52,6 +53,14 @@ describe("a members-only event's picture route", () => {
 			'3lwalk',
 			CID
 		);
+	});
+
+	it('is the same 404 for a group that is unknown or concealed, not a 503', async () => {
+		mocks.groupView.mockImplementation(() => error(404, 'Group not found'));
+		const res = await get();
+		expect(res.status).toBe(404);
+		expect(res.headers.get('cache-control')).toBe('no-store');
+		expect(mocks.picture).not.toHaveBeenCalled();
 	});
 
 	it.each([
