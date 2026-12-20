@@ -19,7 +19,7 @@
 		data-testid="post-as-note"
 	>
 		{#if data.postingAs === 'me'}
-			Only you can edit it; admins can take it down.
+			Only members see it. Only you can edit it; admins can take it down.
 		{:else}
 			Admins who can post for the group can edit it.
 		{/if}

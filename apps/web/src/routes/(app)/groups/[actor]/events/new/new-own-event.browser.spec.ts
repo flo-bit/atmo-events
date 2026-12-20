@@ -74,7 +74,7 @@ describe("a member's new event of their own in a group", () => {
 		render(NewEventPage, { data: ownData() } as never);
 		await expect.element(page.getByTestId('post-as-note')).toBeVisible();
 		expect(page.getByTestId('post-as-note').element().textContent).toContain(
-			'Only you can edit it; admins can take it down.'
+			'Only members see it. Only you can edit it; admins can take it down.'
 		);
 		// Nothing to choose: only the one way.
 		expect(page.getByTestId('post-as').elements()).toHaveLength(0);
@@ -149,7 +149,7 @@ describe('the choice of who posts, for someone who may post either way', () => {
 		expect(mine.element().textContent).toContain('Members only');
 		expect(group.element().textContent).toContain('Public or members-only');
 		expect(page.getByTestId('post-as-note').element().textContent).toContain(
-			'Only you can edit it; admins can take it down.'
+			'Only members see it. Only you can edit it; admins can take it down.'
 		);
 	});
 
