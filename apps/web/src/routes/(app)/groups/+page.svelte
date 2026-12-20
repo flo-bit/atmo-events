@@ -155,7 +155,7 @@
 						maxlength={64}
 						placeholder={data.server
 							? 'Search by address or name'
-							: 'Search group names and descriptions'}
+							: 'Search by name, description or address'}
 					/>
 				</div>
 				<Button type="submit" variant="secondary">Search</Button>

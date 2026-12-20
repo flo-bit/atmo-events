@@ -144,11 +144,13 @@ const PAST = 2;
  *  the events of those groups alone. Each one's single event that shows its activity is the first
  *  of its events in that same order. Public is what the events lists show: discoverable, not a part
  *  of a conference, visible. Takes: the time and the time ON_NOW_RANKED_MS before, as ISO text; the
- *  groups, as JSON (`FROM`); the search's words (twice each); the limit and the offset. */
+ *  groups, as JSON (`FROM`); the search's words (three times each); the limit and the offset. */
 function pageQuery(words: number): string {
 	const matches = Array.from(
 		{ length: words },
-		() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0)`
+		() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0
+			OR EXISTS (SELECT 1 FROM identities i WHERE i.did = p.did
+				AND i.handle <> 'handle.invalid' AND instr(lower(i.handle), ?) > 0))`
 	).join(' AND ');
 	return `WITH clock AS (SELECT ? AS now, ? AS day_ago), found AS (
 		SELECT ${COLUMNS} FROM ${FROM}${matches ? ` WHERE ${matches}` : ''}
@@ -197,7 +199,7 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 			new Date().toISOString(),
 			new Date(Date.now() - ON_NOW_RANKED_MS).toISOString(),
 			JSON.stringify(listed),
-			...words.flatMap((word) => [word, word]),
+			...words.flatMap((word) => [word, word, word]),
 			DIRECTORY_PAGE + 1,
 			from
 		)
@@ -212,8 +214,8 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 	};
 }
 
-/** One page of the groups anyone can read, in the order set out at `pageQuery`: those whose name or
- *  description holds every word of `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
+/** One page of the groups anyone can read, in the order set out at `pageQuery`: those whose name,
+ *  description or handle holds every word of `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
  *  answer. */
 export async function listDirectory({
 	query = null,

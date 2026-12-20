@@ -218,6 +218,18 @@ describe('listDirectory', () => {
 		expect(await names({ query: '   ' })).toHaveLength(4);
 	});
 
+	it('searches handles too, but not one that is invalid', async () => {
+		await group('a', { name: 'Knitters' });
+		await group('b', { name: 'Chess' });
+		const handle = (id: string, value: string) =>
+			db.prepare(`UPDATE identities SET handle = ? WHERE did = ?`).bind(value, did(id)).run();
+		await handle('a', 'purl.example.com');
+		await handle('b', 'handle.invalid');
+		expect(await names({ query: 'Purl.Example' })).toEqual(['Knitters']);
+		expect(await names({ query: 'knit example' })).toEqual(['Knitters']);
+		expect(await names({ query: 'invalid' })).toEqual([]);
+	});
+
 	it('finds a name with letters past ASCII as it is written: only ASCII letters match in any case, as SQLite cases only those', async () => {
 		await group('a', { name: 'Über Berlin', description: 'Café Ölmühle' });
 		await group('b', { name: 'Uber drivers' });
