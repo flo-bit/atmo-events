@@ -338,25 +338,31 @@ export async function holdsOwnAnswerTo(
 	rkey: string,
 	author = groupDid
 ): Promise<boolean> {
-	if (!holdsGuestGrant(caller.scope)) return false;
+	// Each way of saying no says why, in one line, so a take-back that is not offered can be traced.
+	const no = (why: string) => {
+		console.info(`[groups] no take-back on a missing event: ${why}`);
+		return false;
+	};
+	if (!holdsGuestGrant(caller.scope)) return no('their sign-in lacks the guest grant');
 	// An address that no event can have costs nothing, and could never be taken back.
-	if (!isDid(groupDid) || !isDid(author) || !/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) return false;
+	if (!isDid(groupDid) || !isDid(author) || !/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey))
+		return no('not an address an event can have');
 	const space = calendarSpaceUri(groupDid);
 	// Every refusal asks this, so it gets a short time of its own and then says no.
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const late = new Promise<false>((resolve) => {
-		timer = setTimeout(() => resolve(false), HOLDS_ANSWER_WITHIN_MS);
+	const late = new Promise<'late'>((resolve) => {
+		timer = setTimeout(() => resolve('late'), HOLDS_ANSWER_WITHIN_MS);
 	});
 	try {
-		return await Promise.race([
-			readOwnAnswersAtTheirServer(caller, space).then(
-				(found) =>
-					!found.cutOff &&
-					(found.recordsByEventUri.get(membersOnlyEventUri(groupDid, rkey, space, author))
-						?.length ?? 0) > 0
-			),
-			late
-		]);
+		const found = await Promise.race([readOwnAnswersAtTheirServer(caller, space), late]);
+		if (found === 'late')
+			return no(`their own server did not list their RSVPs within ${HOLDS_ANSWER_WITHIN_MS} ms`);
+		if (found.cutOff) return no('their RSVPs there are past what atmo reads');
+		const eventUri = membersOnlyEventUri(groupDid, rkey, space, author);
+		if ((found.recordsByEventUri.get(eventUri)?.length ?? 0) > 0) return true;
+		return no(
+			`none of their ${found.total} RSVPs there, naming ${found.recordsByEventUri.size} events, names this one`
+		);
 	} catch (e) {
 		console.error(`[groups] a person's own answers unread for a missing event: ${errorKind(e)}`);
 		return false;

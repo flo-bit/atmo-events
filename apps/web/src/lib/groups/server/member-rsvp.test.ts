@@ -776,6 +776,35 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			}
 		});
 
+		it('says in one line why it finds nothing, each way it can', async () => {
+			calendar.state.rsvps.set(`${BOB}/r1`, another);
+			const said = vi.mocked(console.info);
+			const why = async (ask: () => Promise<boolean>) => {
+				said.mockClear();
+				expect(await ask()).toBe(false);
+				const lines = said.mock.calls.map(([line]) => String(line));
+				expect(lines).toHaveLength(1);
+				expect(lines[0]).toMatch(/^\[groups\] no take-back on a missing event: /);
+				// Nothing that names the person, the group or the event.
+				expect(lines[0]).not.toMatch(/did:|r1|r3/);
+				return lines[0];
+			};
+			expect(await why(() => holdsOwnAnswerTo(bob('atproto'), GROUP, 'r1'))).toMatch(/guest grant/);
+			expect(await why(() => holdsOwnAnswerTo(bob(), GROUP, 'not a key!'))).toMatch(/address/);
+			expect(await why(() => holdsOwnAnswerTo(bob(), GROUP, 'r3'))).toMatch(
+				/none of their 1 RSVPs there, naming 1 events, names this one/
+			);
+			vi.useFakeTimers();
+			try {
+				const slow = { ...bob(), handle: () => new Promise<Response>(() => {}) };
+				const asked = why(() => holdsOwnAnswerTo(slow, GROUP, 'r1'));
+				await vi.advanceTimersByTimeAsync(4_000);
+				expect(await asked).toMatch(/did not list their RSVPs within 4000 ms/);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('finds nothing, rather than failing, when their own server cannot say', async () => {
 			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
 			calendar.state.refuse.set(
