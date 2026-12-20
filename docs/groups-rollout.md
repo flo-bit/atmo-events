@@ -10,8 +10,9 @@ for indexed reads. Membership alone cannot grant access to a calendar.
 1. Inventory the effective Worker configuration, including overrides. Record
    the deployed version and binding IDs for rollback. Check that `GROUPS_DB`
    and `SPACES_DB` each have their own D1 ID, distinct from `DB`, `OAUTH_DB`,
-   `REPORTS_DB` and `INVITES_DB`. Check preview IDs too. The build checks
-   the Wrangler configuration only. Configure `SPACES_CREDENTIAL_ENCRYPTION_KEY`
+   `REPORTS_DB` and `INVITES_DB`. Check preview IDs too. The build fails on
+   a shared ID, preview IDs included, but checks the Wrangler configuration
+   only. Configure `SPACES_CREDENTIAL_ENCRYPTION_KEY`
    without logging the key. If private events read live, keep that mode.
 2. [Spaces 0.8](https://github.com/flo-bit/contrail/tree/84658c4/packages/contrail-spaces#upgrade-to-08)
    requires an empty v4 database for each upgraded projection. This includes
@@ -58,6 +59,12 @@ for indexed reads. Membership alone cannot grant access to a calendar.
    success on reload is a failed check. Never serve a cached result on
    refusal. For removal outside RSVP, check denial after the 60-second
    roster window. Check a concealed group reveals no private details.
+   Post a members-only event with a picture, as the group and as a member.
+   The picture must be served to a member and refused with no sign-in and
+   to a signed-in nonmember. Its privacy rests on the group host and the
+   member's PDS refusing a blob only a space record cites, which has been
+   checked only on a local test network: ask both for it by CID with no
+   session (`com.atproto.sync.getBlob`) and expect a refusal.
 7. Measure D1 queries, Worker CPU, subrequests and timeouts on the target
    plan for a cold group, a warm visit and Your events with many calendars.
    Include simultaneous leaves and interrupted index updates. Verify the
@@ -72,6 +79,40 @@ they can allow it at the group host. This should be rare. RSVP does not
 change the policy itself. To fix one, an admin adds
 `space:community.lexicon.calendar.collection?collection=community.lexicon.calendar.event`
 to the admin role in the calendar's policy, at the group host or in Garden.
+
+## Query limits
+
+Cloudflare's Free plan allows 50 D1 queries per request, across all
+databases, and a batch counts as one. RSVP sends the index reads a request
+starts together as one batch. A group page, across both databases, measured
+locally:
+
+| Group page                            | Queries | With contrail#188 |
+| ------------------------------------- | ------- | ----------------- |
+| Warm                                  | 8       | 8                 |
+| First visit after the 60-second check | 82      | 45                |
+| First request after the Worker starts | 107     | 59                |
+
+Over the limit, the page says its members-only events could not be loaded,
+and a reload works. Your events opens at most 6 calendars per visit that
+need a fresh check, and leaves the rest out of that visit. Each members-only
+picture costs a calendar read. A members-only event's not-found page reads
+the visitor's own RSVPs from their own PDS, waiting up to 4 seconds, to
+offer taking one back.
+
+## Groups made before Groups was on
+
+They need no manual step. The index learns of a group's declaration from
+Jetstream only once Groups is on, so the cron catches up the rest. From the
+first scheduled run with Groups on, it takes five accounts a minute from
+the relay's list of accounts with a declaration (the first relay in the
+Contrail configuration) and asks the index for any it lacks. That is about
+12 requests and 20 queries a run, and a few hundred groups take about an
+hour; the test Worker found 101 within an hour. It walks the list again a
+day after reaching the end, and starts over if the relay refuses the place
+it kept. A visit to a group page the index lacks asks for its declaration
+too, at most once in ten minutes per Worker instance, so a group can appear
+sooner. A concealed group has no declaration and stays not found.
 
 ## Release and rollback
 
@@ -93,12 +134,6 @@ Stop on unexpected disclosure, a failed access check, or lost private data.
 3. Check Groups routes are unavailable, personal sign-in works, and public
    invitations, private event reads and RSVP edits still work. Retain the
    isolated failed databases for restricted investigation.
-
-Groups made before Groups was turned on need no manual step. From the first
-scheduled run with Groups on, the cron asks the index for their declarations
-from the relay's list, five accounts a minute (a few hundred groups take about
-an hour), and walks the list again each day. A group page asks for its own
-declaration on a visit, so it can appear sooner.
 
 ## Interrupted leaves
 
