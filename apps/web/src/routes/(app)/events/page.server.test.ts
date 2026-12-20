@@ -62,7 +62,8 @@ describe('events page load', () => {
 		mockDiscoverable.mockResolvedValue(page('keyset-p1'));
 		const result = await runLoad(); // no filter => popular
 
-		expect(listCall()).toMatchObject({ rsvpsCountMin: 2 });
+		expect(listCall()).toMatchObject({ rsvpsGoingCountMin: 4 });
+		expect(listCall()).not.toHaveProperty('rsvpsCountMin');
 		expect(decodeCursor(result.cursor)).toEqual({
 			v: 1,
 			q: 'events',
@@ -71,11 +72,12 @@ describe('events page load', () => {
 		});
 	});
 
-	it('drops rsvpsCountMin for the all/non-popular filter and says so in the envelope', async () => {
+	it('drops the RSVP minimum for the all/non-popular filter and says so in the envelope', async () => {
 		mockDiscoverable.mockResolvedValue(page('keyset-all'));
 		const result = await runLoad({ filter: 'all' });
 
 		expect(listCall()).not.toHaveProperty('rsvpsCountMin');
+		expect(listCall()).not.toHaveProperty('rsvpsGoingCountMin');
 		expect(decodeCursor(result.cursor)).toEqual({
 			v: 1,
 			q: 'events',
@@ -98,6 +100,7 @@ describe('events ongoing band', () => {
 		expect(band.startsAtMin).toBeUndefined();
 		// Cursorless by construction — this is what leaves the list's keyset alone.
 		expect(band.cursor).toBeUndefined();
+		expect(band).not.toHaveProperty('rsvpsGoingCountMin');
 	});
 
 	it('runs on the all filter too — being under way is not a popularity question', async () => {
@@ -105,6 +108,7 @@ describe('events ongoing band', () => {
 		await runLoad({ filter: 'all' });
 		expect(bandCall()).toBeDefined();
 		expect(bandCall()).not.toHaveProperty('rsvpsCountMin');
+		expect(bandCall()).not.toHaveProperty('rsvpsGoingCountMin');
 	});
 
 	it('does NOT re-send the band on a resumed continuation', async () => {

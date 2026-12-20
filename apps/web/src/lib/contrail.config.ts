@@ -1,5 +1,5 @@
 import type { ContrailConfig } from '@atmo-dev/contrail';
-import { discoverableSql } from './contrail/discoverability';
+import { discoverableSql, POPULAR_FILTER } from './contrail/discoverability';
 import { moderationConfig } from './moderation/config';
 import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
@@ -68,6 +68,18 @@ export const config: ContrailConfig = {
 				// Not on "Popular" (an RSVP minimum): copies with RSVPs are rare, and the
 				// check would cost every upcoming event the list walks a lookup.
 				listDiscoverable: async (db, params) => {
+					const minimum = POPULAR_FILTER.rsvpsGoingCountMin;
+					if (params.get('rsvpsGoingCountMin') === String(minimum)) {
+						// D1 can miss the partial index with Contrail's bound minimum alone.
+						// Repeat its predicate using only the server constant, never request text.
+						return {
+							conditions: [
+								`r.count_rsvp_going >= ${minimum}`,
+								DISCOVERABLE_CONDITION,
+								TOP_LEVEL_CONDITION
+							]
+						};
+					}
 					if (params.has('rsvpsCountMin')) {
 						return { conditions: [DISCOVERABLE_CONDITION, TOP_LEVEL_CONDITION] };
 					}
