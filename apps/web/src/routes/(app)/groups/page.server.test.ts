@@ -257,6 +257,16 @@ describe('making a group from the list', () => {
 		});
 	});
 
+	it('shows a group once, in "Your groups", and not again in the directory below', async () => {
+		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
+		mocks.yourGroups.mockResolvedValue([{ did: 'did:plc:soon', name: 'Soon', handle: null }]);
+		mocks.listDirectory.mockResolvedValue({
+			groups: [{ did: 'did:plc:soon' }, { did: 'did:plc:other' }],
+			cursor: null
+		});
+		expect((await load(request('', ALICE))).directory).toEqual([{ did: 'did:plc:other' }]);
+	});
+
 	it('shows a linked group once, in "Your groups", when that lists it', async () => {
 		mocks.callerSession.mockResolvedValue({ did: ALICE, scope: 'atproto', handle: vi.fn() });
 		mocks.yourGroups.mockResolvedValue([{ did: 'did:plc:a', name: 'A', handle: 'a.example' }]);

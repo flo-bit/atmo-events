@@ -77,7 +77,7 @@ export async function load({ locals, url, setHeaders }) {
 		/** Which list: the directory of groups, one server's, or the servers. */
 		view,
 		/** The directory's page, groups with events first; searched, if `q`. */
-		directory: listed?.groups ?? [],
+		directory: (listed?.groups ?? []).filter((group) => !ownDids.has(group.did)),
 		/** The directory could not be read. */
 		directoryUnavailable: view === 'directory' && listed === null,
 		/** On the page by host: every server with declared groups, and its counts. */
