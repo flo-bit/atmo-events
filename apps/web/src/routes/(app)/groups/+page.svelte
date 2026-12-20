@@ -307,12 +307,6 @@
 		{/if}
 	{/if}
 
-	{#if data.unavailable && data.view === 'directory'}
-		<p class="text-base-600 dark:text-base-400 mt-6 text-sm">
-			The groups list could not be loaded. Try again shortly.
-		</p>
-	{/if}
-
 	<!-- The fine print and the rarer asks, last and small. -->
 	<footer class="border-base-200 dark:border-base-800 mt-12 space-y-4 border-t pt-4 text-sm">
 		<p class="text-base-600 dark:text-base-400 flex flex-wrap gap-x-4 gap-y-1">

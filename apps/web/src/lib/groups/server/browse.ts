@@ -58,16 +58,13 @@ export interface UpcomingPage {
 }
 
 /** One page of the groups with an event coming; on the first, the servers too. */
-export async function browseUpcoming(
-	cursor: string | null = null,
-	{ servers: withServers = true }: { servers?: boolean } = {}
-): Promise<UpcomingPage> {
+export async function browseUpcoming(cursor: string | null = null): Promise<UpcomingPage> {
 	const [page, servers] = await Promise.all([
 		listUpcomingGroups(cursor).catch((e) => {
 			console.error(`[groups] the groups with events coming could not be read: ${errorKind(e)}`);
 			return null;
 		}),
-		cursor || !withServers
+		cursor
 			? []
 			: listGroupServers().catch((e) => {
 					console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
