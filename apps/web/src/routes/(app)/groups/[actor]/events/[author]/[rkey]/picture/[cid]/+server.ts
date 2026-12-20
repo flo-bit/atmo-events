@@ -1,4 +1,5 @@
 import { isDid } from '@atcute/lexicons/syntax';
+import { isHttpError } from '@sveltejs/kit';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
@@ -43,6 +44,8 @@ export async function GET({ params, locals }) {
 			params.cid
 		);
 	} catch (e) {
+		// An unknown, undeclared or concealed group answers as a group they are not in.
+		if (isHttpError(e, 404)) return notFound();
 		// Its kind only: a message can name the space, the person or the picture.
 		console.error(`[groups] a members-only picture unread: ${errorKind(e)}`);
 		return new Response('This picture could not be read right now.', {
@@ -54,8 +57,9 @@ export async function GET({ params, locals }) {
 	return new Response(found.bytes, {
 		headers: {
 			'content-type': found.type,
-			// The viewer's own copy only: a shared cache would hand it to anyone at this address.
-			'cache-control': 'private, max-age=300',
+			// The viewer's own copy only: a shared cache would hand it to anyone at this address. Kept for
+			// a minute, the longest the app lets someone just removed keep reading.
+			'cache-control': 'private, max-age=60',
 			'x-content-type-options': 'nosniff',
 			// Bytes another server chose, so nothing in them may run if opened on their own.
 			'content-security-policy': "default-src 'none'; sandbox"
