@@ -13,6 +13,9 @@ vi.mock('#lib/contrail.js', () => ({
 	listAuthoredEventsFromContrail: vi.fn()
 }));
 
+vi.mock('#lib/groups/server/event-groups.js', () => ({
+	groupNames: vi.fn(async () => ({ 'did:plc:a': 'Knitters' }))
+}));
 import { load } from './+page.server';
 import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { decodeCursor, encodeCursor } from '#lib/contrail/cursor.js';
@@ -21,6 +24,7 @@ import { orQueryFromSlug } from '#lib/topics.js';
 const mockListDiscoverable = vi.mocked(listDiscoverableEventsFromContrail);
 
 type LoadResult = {
+	groups: Record<string, string>;
 	pageTitle: string;
 	topic: { slug: string; name: string };
 	events: unknown[];
@@ -54,6 +58,15 @@ const run = async (slug: string, cursor?: string) =>
 afterEach(() => vi.clearAllMocks());
 
 describe('topic page load', () => {
+	it('names the groups that wrote the events listed', async () => {
+		mockListDiscoverable.mockResolvedValue({
+			records: [{ uri: 'at://did:plc:a/community.lexicon.calendar.event/1' }],
+			profiles: [],
+			cursor: null
+		} as unknown as Awaited<ReturnType<typeof listDiscoverableEventsFromContrail>>);
+		expect((await run('technology')).groups).toEqual({ 'did:plc:a': 'Knitters' });
+	});
+
 	it("builds a 'topic' envelope carrying the slug, deriving the OR-search server-side", async () => {
 		mockListDiscoverable.mockResolvedValue({
 			records: [{ uri: 'at://did:plc:a/community.lexicon.calendar.event/1' }],

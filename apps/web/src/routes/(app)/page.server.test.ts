@@ -69,6 +69,8 @@ import {
 } from '#lib/groups/server/__fixtures__/group-calendar.js';
 import { memoryKV } from '#lib/groups/server/__fixtures__/kv.js';
 import { forgetGroups } from '#lib/groups/server/groups.js';
+vi.mock('#lib/groups/server/event-groups.js', () => ({ groupNames: vi.fn(async () => ({})) }));
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import { load } from './+page.server';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
@@ -123,6 +125,13 @@ describe('home page load', () => {
 		});
 		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
 		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('hydrateRsvps');
+	});
+
+	it('names the groups that wrote the events listed, asking the directory for this request', async () => {
+		vi.mocked(groupNames).mockResolvedValueOnce({ 'did:plc:alice': 'Knitters' });
+		const data = (await load(request())) as unknown as { groups: Record<string, string> };
+		expect(data.groups).toEqual({ 'did:plc:alice': 'Knitters' });
+		expect(groupNames).toHaveBeenCalledWith(expect.arrayContaining([event]));
 	});
 
 	it('does not fetch, cache, or return happening-now or recent-activity sections on the homepage', async () => {

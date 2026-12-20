@@ -8,6 +8,9 @@ vi.mock('#lib/contrail/ongoing.js', async (actual) => ({
 	...(await actual<typeof import('#lib/contrail/ongoing.js')>()),
 	ongoingQuery: vi.fn(async () => ({ events: [], handles: {}, total: 0, totalIsFloor: false }))
 }));
+vi.mock('#lib/groups/server/event-groups.js', () => ({
+	groupNames: vi.fn(async () => ({ 'did:plc:g': 'Knitters' }))
+}));
 import { load } from './+page.server';
 import { searchD1Query } from '#lib/contrail/queries.js';
 import { ongoingQuery } from '#lib/contrail/ongoing.js';
@@ -32,5 +35,9 @@ describe('database-backed search', () => {
 		expect(ongoingQuery).toHaveBeenCalledWith({}, { term: 'jazz' });
 		expect(result.query).toBe('jazz');
 		expect(result.cursor).toBe('next');
+	});
+	it('names the groups that wrote the events found', async () => {
+		expect((await run('?q=knit')).groups).toEqual({ 'did:plc:g': 'Knitters' });
+		expect((await run('')).groups).toEqual({});
 	});
 });

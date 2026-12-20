@@ -13,6 +13,9 @@ vi.mock('#lib/contrail.js', () => ({
 	listAuthoredEventsFromContrail: vi.fn()
 }));
 
+vi.mock('#lib/groups/server/event-groups.js', () => ({
+	groupNames: vi.fn(async () => ({ 'did:plc:a': 'Knitters' }))
+}));
 import { load } from './+page.server';
 import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { decodeCursor, encodeCursor } from '#lib/contrail/cursor.js';
@@ -34,6 +37,7 @@ const page = (cursor: string | null) =>
 	}) as unknown as Awaited<ReturnType<typeof listDiscoverableEventsFromContrail>>;
 
 type LoadResult = {
+	groups: Record<string, string>;
 	events: unknown[];
 	handles: Record<string, string>;
 	cursor: string | null;
@@ -55,6 +59,11 @@ const bandCall = () =>
 afterEach(() => vi.clearAllMocks());
 
 describe('events page load', () => {
+	it('names the groups that wrote the events listed', async () => {
+		mockDiscoverable.mockResolvedValue(page('keyset-p1'));
+		expect((await runLoad()).groups).toEqual({ 'did:plc:a': 'Knitters' });
+	});
+
 	// The envelope names the query that minted it, so this also pins that the
 	// route called the events query and not another one — a mis-wired route would
 	// emit some other `q` here.
