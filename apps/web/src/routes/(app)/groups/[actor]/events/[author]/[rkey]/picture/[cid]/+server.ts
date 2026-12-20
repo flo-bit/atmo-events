@@ -57,9 +57,10 @@ export async function GET({ params, locals }) {
 	return new Response(found.bytes, {
 		headers: {
 			'content-type': found.type,
-			// The viewer's own copy only: a shared cache would hand it to anyone at this address. Kept for
-			// a minute, the longest the app lets someone just removed keep reading.
-			'cache-control': 'private, max-age=60',
+			// Never kept: the address is the same for every viewer, so a browser's copy would show the
+			// picture to someone who has left, or to another account in the same browser, without
+			// the access check that decides it.
+			'cache-control': 'private, no-store',
 			'x-content-type-options': 'nosniff',
 			// Bytes another server chose, so nothing in them may run if opened on their own.
 			'content-security-policy': "default-src 'none'; sandbox"
