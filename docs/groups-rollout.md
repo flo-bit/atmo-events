@@ -63,6 +63,16 @@ for indexed reads. Membership alone cannot grant access to a calendar.
    Include simultaneous leaves and interrupted index updates. Verify the
    repair procedure below on an isolated copy before enabling writes.
 
+## Older group calendars
+
+A group calendar made before Garden and RSVP agreed on its policy
+(December 2026) lets admins read and write but not post events. RSVP
+refuses to post a members-only event as such a group, and tells the admin
+they can allow it at the group host. This should be rare. RSVP does not
+change the policy itself. To fix one, an admin adds
+`space:community.lexicon.calendar.collection?collection=community.lexicon.calendar.event`
+to the admin role in the calendar's policy, at the group host or in Garden.
+
 ## Release and rollback
 
 After approval, watch authorization failures, projection errors and the
