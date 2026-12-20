@@ -24,6 +24,7 @@ import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/con
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
+import { isDid } from '@atcute/lexicons/syntax';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import {
@@ -346,18 +347,33 @@ export async function holdsOwnAnswerTo(
 	author = groupDid
 ): Promise<boolean> {
 	if (!holdsGuestGrant(caller.scope)) return false;
+	// An address that no event can have costs nothing, and could never be taken back.
+	if (!isDid(groupDid) || !isDid(author) || !/^[a-zA-Z0-9._:~-]{1,512}$/.test(rkey)) return false;
 	const space = calendarSpaceUri(groupDid);
+	// Every refusal asks this, so it gets a short time of its own and then says no.
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), HOLDS_ANSWER_WITHIN_MS);
+	});
 	try {
-		const found = await readOwnAnswersAtTheirServer(caller, space);
-		return (
-			(found.recordsByEventUri.get(membersOnlyEventUri(groupDid, rkey, space, author))?.length ??
-				0) > 0
-		);
+		return await Promise.race([
+			readOwnAnswersAtTheirServer(caller, space).then(
+				(found) =>
+					(found.recordsByEventUri.get(membersOnlyEventUri(groupDid, rkey, space, author))
+						?.length ?? 0) > 0
+			),
+			late
+		]);
 	} catch (e) {
 		console.error(`[groups] a person's own answers unread for a missing event: ${errorKind(e)}`);
 		return false;
+	} finally {
+		clearTimeout(timer);
 	}
 }
+
+/** How long a page that would be not found waits to see whether they have an answer to take back. */
+const HOLDS_ANSWER_WITHIN_MS = 4_000;
 
 /** Takes back every record of theirs naming the event (by `author`, the group by default), under
  *  any key and from any app, even one this site would not count. Read from their own server, so it

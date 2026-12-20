@@ -742,6 +742,24 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 			expect(calendar.state.sent).toEqual([]);
 		});
 
+		it('asks nothing for an address no event can have, and gives up when their own server is slow', async () => {
+			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
+			calendar.state.sent.length = 0;
+			expect(await holdsOwnAnswerTo(bob(), GROUP, 'not a key!')).toBe(false);
+			expect(await holdsOwnAnswerTo(bob(), GROUP, 'r1', 'someone.example')).toBe(false);
+			expect(await holdsOwnAnswerTo(bob(), 'nobody', 'r1')).toBe(false);
+			expect(calendar.state.sent).toEqual([]);
+			vi.useFakeTimers();
+			try {
+				const slow = { ...bob(), handle: () => new Promise<Response>(() => {}) };
+				const asked = holdsOwnAnswerTo(slow, GROUP, 'r1');
+				await vi.advanceTimersByTimeAsync(4_000);
+				expect(await asked).toBe(false);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it('finds nothing, rather than failing, when their own server cannot say', async () => {
 			calendar.state.rsvps.set(`${BOB}/3lgarden`, gardenAnswer('going', '2026-11-02T00:00:00Z'));
 			calendar.state.refuse.set(
