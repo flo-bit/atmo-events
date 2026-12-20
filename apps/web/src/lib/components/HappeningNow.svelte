@@ -14,6 +14,7 @@
 		totalIsFloor = false,
 		seeAllHref = undefined,
 		handles = {},
+		groups = {},
 		actor = undefined,
 		gridClass = 'grid gap-x-6 gap-y-4 sm:grid-cols-2',
 		headingClass = 'text-lg font-semibold',
@@ -38,6 +39,8 @@
 		 *  would otherwise fall back to is a different, wider list. */
 		seeAllHref?: string | null | undefined;
 		handles?: Record<string, string>;
+		/** Names of the groups that wrote the events, by DID. */
+		groups?: Record<string, string>;
 		actor?: string | undefined;
 		gridClass?: string;
 		headingClass?: string;
@@ -83,7 +86,7 @@
 
 		<div class={gridClass}>
 			{#each events as event (event.uri)}
-				<HostedEventCard {event} actor={actor ?? handles[event.did]} />
+				<HostedEventCard {event} actor={actor ?? handles[event.did]} group={groups[event.did]} />
 			{/each}
 		</div>
 	</section>

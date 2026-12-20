@@ -3,6 +3,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { eventsQuery } from '#lib/contrail/queries.js';
 import { ongoingQuery, withOngoing } from '#lib/contrail/ongoing.js';
 import { rawForQuery } from '#lib/contrail/cursor.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url }) => {
@@ -20,11 +21,13 @@ export const load: PageServerLoad = async ({ url }) => {
 	//
 	// Page 1 only. A deep-linked continuation is resuming the upcoming keyset
 	// mid-list, where re-sending the band would repeat events already seen above.
+	const page = await withOngoing(
+		await eventsQuery(client, { popular: isPopular }, cursor),
+		cursor ? null : ongoingQuery(client)
+	);
 	return {
-		...(await withOngoing(
-			await eventsQuery(client, { popular: isPopular }, cursor),
-			cursor ? null : ongoingQuery(client)
-		)),
+		...page,
+		groups: await groupNames([...page.events, ...page.ongoing]),
 		pageTitle: 'All Upcoming Events'
 	};
 };

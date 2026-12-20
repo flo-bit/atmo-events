@@ -14,6 +14,7 @@
 		events,
 		cursor,
 		handles = {},
+		groups = {},
 		actor = undefined,
 		q = undefined,
 		ongoing = [],
@@ -27,6 +28,8 @@
 		events: FlatEventRecord[];
 		cursor: string | null;
 		handles?: Record<string, string>;
+		/** Names of the groups that wrote the events, by DID. */
+		groups?: Record<string, string>;
 		actor?: string | undefined;
 		// Events happening RIGHT NOW, soonest-ending first, already capped per
 		// actor server-side. They render at the head of this same list — an
@@ -61,12 +64,14 @@
 	let extraEvents = $state<FlatEventRecord[]>([]);
 	let currentCursor = $state<string | null>(null);
 	let currentHandles = $state<Record<string, string>>({});
+	let currentGroups = $state<Record<string, string>>({});
 	let loading = $state(false);
 
 	$effect(() => {
 		currentCursor = cursor;
 		extraEvents = [];
 		currentHandles = { ...handles };
+		currentGroups = { ...groups };
 	});
 
 	// Dedupe by uri so the keyed {#each}es below cannot collide: a dirty source
@@ -112,6 +117,9 @@
 			if (result.handles) {
 				currentHandles = { ...currentHandles, ...result.handles };
 			}
+			if (result.groups) {
+				currentGroups = { ...currentGroups, ...result.groups };
+			}
 		} catch (err) {
 			console.error('Failed to load more events:', err);
 		} finally {
@@ -126,6 +134,7 @@
 	totalIsFloor={ongoingTotalIsFloor}
 	seeAllHref={ongoingSeeAllHref}
 	handles={currentHandles}
+	groups={currentGroups}
 	{actor}
 	{gridClass}
 />
@@ -143,7 +152,11 @@
 
 <div class={gridClass}>
 	{#each upcomingEvents as event (event.uri)}
-		<HostedEventCard {event} actor={actor ?? currentHandles[event.did]} />
+		<HostedEventCard
+			{event}
+			actor={actor ?? currentHandles[event.did]}
+			group={currentGroups[event.did]}
+		/>
 	{/each}
 </div>
 

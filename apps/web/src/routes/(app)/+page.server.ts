@@ -10,6 +10,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { POPULAR_FILTER } from '#lib/contrail/discoverability.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { holdsGuestGrant, holdsHostGrant } from '#lib/private-events/scopes.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
@@ -160,9 +161,14 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	const privateEvents = reader ? ownPrivateEvents(reader) : null;
 	if (locals.did) setHeaders({ 'cache-control': 'private, no-store' });
 
+	// The groups that wrote the events listed, by name. Not kept with the shared list, which is the
+	// same for everyone: the directory is read for this request.
+	const groups = await groupNames([...(response?.records ?? []), ...myEvents.upcoming]);
+
 	if (!response) {
 		return {
 			events: [],
+			groups,
 			handles: {} as Record<string, string>,
 			myUpcoming: myEvents.upcoming,
 			myPast: myEvents.past,
@@ -177,6 +183,7 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 
 	return {
 		events: flattenEventRecords(response.records),
+		groups,
 		handles,
 		myUpcoming: myEvents.upcoming,
 		myPast: myEvents.past,
