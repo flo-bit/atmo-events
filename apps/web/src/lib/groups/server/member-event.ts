@@ -1,9 +1,10 @@
-// A member changing an event they posted in the group's calendar, as atmo.garden lets any member:
-// the record in their own repo in the calendar space, written with their own session, as an RSVP
-// is (./member-rsvp.ts), never as the group and never through its link. Only the author can write
-// their repo there, so an admin can moderate the event but not edit it. The record keeps its space
+// A member posting, or changing, an event of their own in the group's calendar, as atmo.garden lets
+// any member: the record in their own repo in the calendar space, written with their own session,
+// as an RSVP is (./member-rsvp.ts), never as the group and never through its link. Only the author
+// can write their repo there, so an admin can moderate the event but not edit it. The record keeps its space
 // and its key, so Garden shows the change. Reading it takes what viewing it takes: the host lets
 // them read the calendar, and its authority lists them as a writer there.
+import { mayWrite, parsePublishedPolicy } from '@atmo-dev/groups';
 import { createSpaceRepo, type SpaceRecord } from '@atmo-dev/groups/space';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import * as v from '@atcute/lexicons/validations';
@@ -15,17 +16,21 @@ import {
 	isKeptOut,
 	isUngranted,
 	readCalendarPrivacy,
+	readPublishedPolicy,
 	readWriters,
 	writesThere
 } from './calendar-read';
 import { groupReader } from './group-reader';
 import { pinnedGroup } from './member-rsvp';
+import { readRolesAsPerson } from './person';
 import { afterAccepted, groupIndex, ownDelegation } from './projection';
 import { errorKind, isGroupsError, isLinkBroken, XrpcError } from './xrpc';
 
 const REFUSALS = {
 	'no-grant':
-		"atmo doesn't have your permission to change your events in groups yet, so nothing was saved.",
+		"atmo doesn't have your permission to write your events in groups yet, so nothing was saved.",
+	'no-calendar':
+		"This group's members-only calendar isn't open to you, so nothing was posted. It may not be turned on, or your role may not let you post there.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
 	'not-an-event': 'That is not a valid event, so nothing was saved.',
 	'not-private':
@@ -148,6 +153,83 @@ export async function putOwnMembersOnlyEvent(
 	}
 	// Their write is taken whether or not the index hears of it.
 	await afterAccepted("a member's own event saved", () =>
+		groupIndex(group.origin).changed({
+			group: groupDid,
+			space,
+			repo: caller.did,
+			delegation: ownDelegation(caller)
+		})
+	);
+	return {
+		uri: membersOnlyEventUri(groupDid, input.rkey, space, caller.did),
+		cid: saved.cid
+	};
+}
+
+/** Whether a member may post an event of their own in the group's calendar now, as the page that
+ *  offers it can tell: `ready`; `not-private` when the calendar can be read by more than members;
+ *  `no-write` when none of their roles is a writer there, which the host would refuse; `unavailable`
+ *  when the calendar is not open to them (not turned on, or they are kept out) or could not be
+ *  read. Nothing is written or asked of the host beyond reads. */
+export type MemberPosting = 'ready' | 'not-private' | 'no-write' | 'unavailable';
+
+export async function readMemberPosting(
+	caller: CallerSession,
+	groupDid: string
+): Promise<MemberPosting> {
+	try {
+		const calendar = await openCalendar(caller, groupDid);
+		if (!calendar) return 'unavailable';
+		const published = await readPublishedPolicy(calendar.reader, groupDid, calendar.space);
+		const policy = published ? parsePublishedPolicy(published) : null;
+		if (!policy) return 'unavailable';
+		if (policy.publicRead) return 'not-private';
+		const roles = await readRolesAsPerson(caller, calendar.group);
+		if (!roles) return 'unavailable';
+		return mayWrite(policy, roles) ? 'ready' : 'no-write';
+	} catch (e) {
+		if (isKeptOut(e)) return 'unavailable';
+		console.info(`[groups] a member's posting unchecked: ${errorKind(e)}`);
+		return 'unavailable';
+	}
+}
+
+/** Posts the event as the member's own record in the group's calendar, under `rkey`, in the same
+ *  space and way as an edit saves it, with their own session: never as the group. The calendar must
+ *  still be for members alone, and the member needs the permission to write their own events in
+ *  groups; whether their roles may write there is the host's to say at the write. Saving again
+ *  under the same key, as a retry after a lost answer does, writes over their own record only. */
+export async function postOwnMembersOnlyEvent(
+	caller: CallerSession,
+	groupDid: string,
+	input: { rkey: string; record: Record<string, unknown> }
+): Promise<{ uri: string; cid: string }> {
+	if (!holdsMemberEventGrant(caller.scope, groupDid, caller.did))
+		throw new OwnEventRefused('no-grant');
+	// `self` is the key a private event has in a space of its own.
+	if (input.rkey === 'self') throw new OwnEventRefused('not-an-event');
+	const sent: Record<string, unknown> = { ...input.record, $type: GROUP_EVENT_COLLECTION };
+	delete sent.media;
+	if (typeof sent.startsAt !== 'string' || !v.safeParse(eventSchema, sent).ok)
+		throw new OwnEventRefused('not-an-event');
+	const calendar = await openCalendar(caller, groupDid).catch((e) => {
+		console.error(`[groups] a member's own event not posted, calendar unopened: ${errorKind(e)}`);
+		throw refusedFor(e);
+	});
+	if (!calendar) throw new OwnEventRefused('no-calendar');
+	const { reader, space, group } = calendar;
+	const privacy = await readCalendarPrivacy(reader, groupDid, space);
+	if (privacy === 'public') throw new OwnEventRefused('not-private');
+	if (privacy !== 'private') throw new OwnEventRefused('unchecked');
+
+	let saved: { cid: string };
+	try {
+		saved = await createSpaceRepo(caller).put(space, GROUP_EVENT_COLLECTION, input.rkey, sent);
+	} catch (e) {
+		console.error(`[groups] a member's own event not posted: ${errorKind(e)}`);
+		throw refusedFor(e);
+	}
+	await afterAccepted("a member's own event posted", () =>
 		groupIndex(group.origin).changed({
 			group: groupDid,
 			space,

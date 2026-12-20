@@ -1044,6 +1044,66 @@ describe("the group's header", () => {
 	});
 });
 
+describe("posting an event of their own, as a group's member", () => {
+	const OWN = '/groups/did%3Aplc%3Agroup/events/new?as=me';
+	const calendar = {
+		events: [],
+		unread: false,
+		stoppedAt: null,
+		membersPartial: false,
+		postedBy: {},
+		privacy: 'private'
+	};
+
+	it("is offered to a member who can read the group's calendar", async () => {
+		render(GroupPage, {
+			data: { ...personPage({ joinPolicy: 'open' }, true), membersOnly: calendar } as never
+		});
+		await expect
+			.element(page.getByRole('link', { name: 'Post an event' }))
+			.toHaveAttribute('href', OWN);
+		// Not the group's posting tools: that takes a link.
+		expect(manageButton().elements()).toHaveLength(0);
+	});
+
+	it('is not offered with no calendar to read, to a non-member, or to a visitor', async () => {
+		render(GroupPage, {
+			data: { ...personPage({ joinPolicy: 'open' }, true), membersOnly: null } as never
+		});
+		await expect.element(page.getByRole('button', { name: 'Joined' })).toBeVisible();
+		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
+		render(GroupPage, {
+			data: { ...personPage({ joinPolicy: 'open' }, false), membersOnly: calendar } as never
+		});
+		await expect.element(page.getByRole('button', { name: 'Join' })).toBeVisible();
+		expect(page.getByRole('link', { name: 'Post an event' }).elements()).toHaveLength(0);
+	});
+
+	it("goes to the group's own form for someone who also holds a link that posts, with the choice there", async () => {
+		const data = {
+			...linkedPage({ public: true, listed: true }),
+			membersOnly: calendar
+		};
+		data.group = { ...data.group, member: true } as never;
+		render(GroupPage, { data: data as never });
+		await expect
+			.element(page.getByRole('link', { name: 'Post an event' }))
+			.toHaveAttribute('href', '/groups/did%3Aplc%3Agroup/events/new');
+	});
+
+	it('goes to their own form for a member whose link cannot post', async () => {
+		const data = {
+			...linkedPage({ public: true, listed: true }, { post: false } as never),
+			membersOnly: calendar
+		};
+		data.group = { ...data.group, member: true } as never;
+		render(GroupPage, { data: data as never });
+		await expect
+			.element(page.getByRole('link', { name: 'Post an event' }))
+			.toHaveAttribute('href', OWN);
+	});
+});
+
 describe('Posting tools', () => {
 	it('is shown to no visitor and no member who has not linked the group', async () => {
 		render(GroupPage, { data: personPage({ joinPolicy: 'open' }, false) as never });

@@ -3,12 +3,14 @@ import { error } from '@sveltejs/kit';
 
 const mocks = vi.hoisted(() => ({
 	saveOwnMembersOnlyEvent: vi.fn(),
+	postMyMembersOnlyEvent: vi.fn(),
 	putGroupEvent: vi.fn(),
 	deleteGroupEvent: vi.fn(),
 	uploadGroupBlob: vi.fn()
 }));
 vi.mock('./members-only.remote', () => ({
-	saveOwnMembersOnlyEvent: mocks.saveOwnMembersOnlyEvent
+	saveOwnMembersOnlyEvent: mocks.saveOwnMembersOnlyEvent,
+	postMyMembersOnlyEvent: mocks.postMyMembersOnlyEvent
 }));
 vi.mock('./group.remote', () => mocks);
 vi.mock('#lib/components/editor/adapter.js', () => ({ createInAppAdapter: () => ({}) }));
@@ -66,5 +68,47 @@ describe("the adapter for a member's own event in a group", () => {
 		mocks.saveOwnMembersOnlyEvent.mockImplementation(async () => error(502, 'down'));
 		await expect(adapter.putRecord(record)).rejects.toMatchObject({ status: 502 });
 		expect(refused.mock.calls).toEqual([[NO_IMAGE]]);
+	});
+
+	describe('for a new event', () => {
+		it('posts through the server as the person, whichever write the editor makes, and removes nothing', async () => {
+			mocks.postMyMembersOnlyEvent.mockResolvedValue({ uri: 'at:space/u', cid: 'c' });
+			const adapter = createMemberEventAdapter(GROUP, person, () => {}, 'new');
+			expect(
+				await adapter.createRecord({ collection: EVENT, rkey: 'r', record: { name: 'x' } })
+			).toEqual({
+				uri: 'at:space/u',
+				cid: 'c'
+			});
+			expect(
+				await adapter.putRecord({ collection: EVENT, rkey: 'r', record: { name: 'x' } })
+			).toEqual({
+				uri: 'at:space/u'
+			});
+			expect(mocks.postMyMembersOnlyEvent).toHaveBeenCalledTimes(2);
+			expect(mocks.postMyMembersOnlyEvent).toHaveBeenCalledWith({
+				groupDid: GROUP,
+				rkey: 'r',
+				record: { name: 'x' },
+				viewerDid: ALICE
+			});
+			// Never the edit's write, nor the group's.
+			expect(mocks.saveOwnMembersOnlyEvent).not.toHaveBeenCalled();
+			for (const write of [mocks.putGroupEvent, mocks.deleteGroupEvent, mocks.uploadGroupBlob])
+				expect(write).not.toHaveBeenCalled();
+			expect(() => adapter.deleteRecord({ collection: EVENT, rkey: 'r' })).toThrow();
+			// A create with no key is not made up here: the page chose one.
+			await expect(adapter.createRecord({ collection: EVENT, record: {} })).rejects.toThrow();
+		});
+
+		it("hands the page the server's words for a refusal, and still fails the save", async () => {
+			const refused = vi.fn();
+			const adapter = createMemberEventAdapter(GROUP, person, refused, 'new');
+			mocks.postMyMembersOnlyEvent.mockImplementation(async () => error(409, 'Not for you.'));
+			await expect(
+				adapter.createRecord({ collection: EVENT, rkey: 'r', record: {} })
+			).rejects.toMatchObject({ status: 409 });
+			expect(refused.mock.calls).toEqual([['Not for you.']]);
+		});
 	});
 });
