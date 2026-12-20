@@ -1,0 +1,170 @@
+// The directory of groups: what the groups page lists and searches, and what an event card names its
+// group by. A group is in it when it has a visible `self` declaration at a group host this site
+// asks, and a name: readGroupLabels gives that, from Contrail's public directory with
+// GROUP_DIRECTORY on (directory.ts, kept by the cron), else from the profiles this site caches from
+// visits to group pages. This is the only file the page and the event cards read the list through.
+import { env } from 'cloudflare:workers';
+import type { Database } from '@atmo-dev/contrail';
+import { isDid } from '@atcute/lexicons/syntax';
+import { ensureInit } from '#lib/contrail/index.js';
+import { groupPicturePath } from '../ids';
+import { directoryCandidates, serverOrigin } from './declared';
+import { home, readGroupLabels } from './group';
+import { groups } from './groups';
+import { ttlCache } from './limits';
+
+/** Groups on a page of the directory. */
+export const DIRECTORY_PAGE = 24;
+/** What a search takes: words, and characters. */
+const QUERY_WORDS = 8;
+const QUERY_CHARS = 200;
+/** Accounts looked up by DID at once, at most. */
+const BY_DID_MAX = 100;
+
+export type DirectoryJoin = 'open' | 'approval' | 'invite';
+
+export interface DirectoryGroup {
+	did: string;
+	name: string;
+	description: string | null;
+	/** Where this site serves its picture; null when it has none. */
+	avatar: string | null;
+	/** How a person gets in; null for a group whose rule this site does not know. */
+	join: DirectoryJoin | null;
+}
+
+export interface DirectoryPage {
+	groups: DirectoryGroup[];
+	/** For the next page; null on the last. */
+	cursor: string | null;
+}
+
+interface Row {
+	did: string;
+	name: string;
+	description: string | null;
+	avatar_cid: string | null;
+	join_policy: string | null;
+}
+
+/** The named groups among the visible declarations at the hosts this site asks (of `dids` alone,
+ *  when given), as rows for a query to read from JSON (`FROM`). */
+async function named(db: Database, dids?: string[]): Promise<Row[]> {
+	const client = groups();
+	const candidates = (await directoryCandidates(db, await home(), dids)).filter(
+		({ did, origin }) =>
+			isDid(did) && serverOrigin(origin) !== null && client.allowedOrigin(origin) === origin
+	);
+	if (candidates.length === 0) return [];
+	const labels = await readGroupLabels(candidates.map(({ did }) => did));
+	const rows: Row[] = [];
+	for (const [did, label] of labels) {
+		if (!label.name) continue;
+		rows.push({
+			did,
+			name: label.name,
+			description: label.description,
+			avatar_cid: label.avatar ?? null,
+			join_policy: label.join ?? null
+		});
+	}
+	return rows;
+}
+
+const COLUMNS = `p.did, p.name, p.description, p.avatar_cid, p.join_policy`;
+/** The rows `named` gives, bound as one JSON parameter. */
+const FROM = `(SELECT json_extract(j.value, '$.did') AS did, json_extract(j.value, '$.name') AS name,
+		json_extract(j.value, '$.description') AS description,
+		json_extract(j.value, '$.avatar_cid') AS avatar_cid,
+		json_extract(j.value, '$.join_policy') AS join_policy
+	FROM json_each(?) j) p`;
+
+function shown(row: Row): DirectoryGroup {
+	const join = row.join_policy;
+	return {
+		did: row.did,
+		name: row.name,
+		description: row.description || null,
+		avatar: row.avatar_cid ? groupPicturePath(row.did, row.avatar_cid) : null,
+		join: join === 'open' || join === 'approval' || join === 'invite' ? join : null
+	};
+}
+
+/** What was searched for: its first words, and no more characters than a search takes. */
+function wordsOf(query: string | null): string[] {
+	const words = (query ?? '').trim().slice(0, QUERY_CHARS).split(/\s+/).filter(Boolean);
+	return words.slice(0, QUERY_WORDS).map((word) => word.toLowerCase());
+}
+
+// A page is kept a minute per isolate (per search and place), as the other lists are.
+const KEPT_MS = 60_000;
+const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
+
+async function readPage(words: string[], from: number): Promise<DirectoryPage> {
+	const db = env.DB;
+	await ensureInit(db);
+	const listed = await named(db);
+	const matches = words
+		.map(() => `(instr(lower(p.name), ?) > 0 OR instr(lower(COALESCE(p.description, '')), ?) > 0)`)
+		.join(' AND ');
+	const { results } = await db
+		.prepare(
+			`SELECT ${COLUMNS} FROM ${FROM}
+			${matches ? `WHERE ${matches}` : ''}
+			ORDER BY lower(p.name), p.did LIMIT ? OFFSET ?`
+		)
+		.bind(
+			JSON.stringify(listed),
+			...words.flatMap((word) => [word, word]),
+			DIRECTORY_PAGE + 1,
+			from
+		)
+		.all<Row>();
+	const rows = results ?? [];
+	return {
+		groups: rows.slice(0, DIRECTORY_PAGE).map(shown),
+		cursor: rows.length > DIRECTORY_PAGE ? String(from + DIRECTORY_PAGE) : null
+	};
+}
+
+/** One page of the groups anyone can read: those whose name or description holds every word of
+ *  `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
+ *  answer. */
+export async function listDirectory({
+	query = null,
+	cursor = null
+}: {
+	query?: string | null;
+	cursor?: string | null;
+} = {}): Promise<DirectoryPage> {
+	const words = wordsOf(query);
+	const from = cursor && /^\d{1,6}$/.test(cursor) ? Number(cursor) : 0;
+	const key = JSON.stringify([words, from]);
+	let reading = pages.get(key);
+	if (!reading) {
+		const read = readPage(words, from);
+		read.catch(() => pages.get(key) === read && pages.delete(key));
+		pages.set(key, read);
+		reading = read;
+	}
+	return reading;
+}
+
+/** These accounts as groups of the directory, by DID: the ones among them it lists. For naming the
+ *  group an event came from. At most 100 are looked at. Empty, rather than a failure, when the
+ *  database cannot answer. */
+export async function directoryGroupsByDid(dids: string[]): Promise<Map<string, DirectoryGroup>> {
+	const found = new Map<string, DirectoryGroup>();
+	const asked = [...new Set(dids)].slice(0, BY_DID_MAX);
+	if (asked.length === 0) return found;
+	try {
+		const db = env.DB;
+		await ensureInit(db);
+		for (const row of await named(db, asked)) found.set(row.did, shown(row));
+	} catch (e) {
+		console.warn(
+			`[groups] the directory could not name groups: ${e instanceof Error ? e.name : typeof e}`
+		);
+	}
+	return found;
+}

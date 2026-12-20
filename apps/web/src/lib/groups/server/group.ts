@@ -327,6 +327,7 @@ export async function readGroupLabels(dids: string[]): Promise<Map<string, Group
 			const profile = profiles.get(did);
 			label.name = profile?.name ?? null;
 			label.description = profile?.description ?? null;
+			label.join = profile?.joinPolicy ?? null;
 			// The picture route still requires an independent public citation.
 			if (label.avatar !== profile?.avatar?.cid) delete label.avatar;
 		}

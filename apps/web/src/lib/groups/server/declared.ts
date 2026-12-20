@@ -496,6 +496,9 @@ export interface GroupLabel {
 	avatar?: string;
 	/** Its server, as contrail last resolved it; null for an account it has not. */
 	pds: string | null;
+	/** How a person gets in, as the public directory last read it: only with the directory on,
+	 *  and null for a rule this site does not know. */
+	join?: 'open' | 'approval' | 'invite' | null;
 }
 
 /** What a list shows of these groups, from the index's identities and the cached profiles, in one
