@@ -322,7 +322,8 @@ describe("a members-only event's page, for someone kept out who has an RSVP of t
 		}) as never;
 
 	it('says only what the not-found page says, and offers to remove their RSVP', async () => {
-		render(EventPage, { data: away() });
+		// Even were it sent more, it shows none of it.
+		render(EventPage, { data: away({ group, eventData: { name: 'Supper' } }) });
 		await expect.element(page.getByTestId('take-back')).toBeVisible();
 		await expect.element(page.getByRole('heading', { name: 'Event not found' })).toBeVisible();
 		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeVisible();
@@ -334,7 +335,7 @@ describe("a members-only event's page, for someone kept out who has an RSVP of t
 	it("removes it through the member's own server, naming the group's own event by its group", async () => {
 		render(EventPage, { data: away() });
 		await page.getByRole('button', { name: 'Remove your RSVP' }).click();
-		await expect.element(page.getByText('Your RSVP was removed.')).toBeVisible();
+		await expect.element(page.getByText('No RSVP of yours to it remains.')).toBeVisible();
 		expect(mocks.cancel).toHaveBeenCalledWith({
 			groupDid: GROUP,
 			rkey: '3ksupper',
@@ -343,6 +344,15 @@ describe("a members-only event's page, for someone kept out who has an RSVP of t
 		await expect
 			.element(page.getByRole('button', { name: 'Remove your RSVP' }))
 			.not.toBeInTheDocument();
+	});
+
+	it('starts afresh at the next event reached without a reload', async () => {
+		const view = await render(EventPage, { data: away() });
+		await page.getByRole('button', { name: 'Remove your RSVP' }).click();
+		await expect.element(page.getByText('No RSVP of yours to it remains.')).toBeVisible();
+		await view.rerender({ data: away({ rkey: '3kother' }) });
+		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeVisible();
+		expect(shown()).not.toContain('No RSVP of yours to it remains.');
 	});
 
 	it("names the author of a member-posted event, and shows a refusal's own words without saying it is gone", async () => {
@@ -356,7 +366,7 @@ describe("a members-only event's page, for someone kept out who has an RSVP of t
 			author: ALICE,
 			viewerDid: BOB
 		});
-		expect(shown()).not.toContain('Your RSVP was removed.');
+		expect(shown()).not.toContain('No RSVP of yours to it remains.');
 		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeEnabled();
 	});
 });
