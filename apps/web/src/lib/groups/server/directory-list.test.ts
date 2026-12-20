@@ -114,6 +114,13 @@ async function event(
 	return startsAt;
 }
 
+/** Hides a subject as moderation does: an account by its DID, a record by its URI. */
+const hide = (subject: string, kind = 'takedown') =>
+	db
+		.prepare(`INSERT INTO moderation_hidden (subject, kind, cid) VALUES (?, ?, '')`)
+		.bind(subject, kind)
+		.run();
+
 const names = async (options: Parameters<typeof listDirectory>[0] = {}) =>
 	(await listDirectory(options)).groups.map((entry) => entry.name);
 
@@ -186,6 +193,25 @@ describe('listDirectory', () => {
 		await event('c', 3);
 		expect(await names()).toEqual(['c', 'a', 'b']);
 		expect((await listDirectory()).groups.slice(1).every((entry) => !entry.next)).toBe(true);
+	});
+
+	it('leaves out a group whose account or declaration moderation hides, and an event it hides', async () => {
+		await group('shown', { name: 'Shown' });
+		await group('account', { name: 'Account hidden' });
+		await group('declaration', { name: 'Declaration hidden' });
+		await event('shown', 1, {}, 'Hidden talk');
+		await event('shown', 5, {}, 'Open talk');
+		await event('account', 1);
+		await hide(did('account'));
+		await hide(`at://${did('declaration')}/x/self`);
+		const talk = await db
+			.prepare(`SELECT uri FROM records_event WHERE json_extract(record, '$.name') = 'Hidden talk'`)
+			.first<{ uri: string }>();
+		await hide(talk!.uri);
+		const { groups } = await listDirectory();
+		expect(groups.map((entry) => entry.name)).toEqual(['Shown']);
+		expect(groups[0].next?.title).toBe('Open talk');
+		expect(await names({ query: 'hidden' })).toEqual([]);
 	});
 
 	it('does not count an event written by an account that is no group in the list', async () => {
@@ -370,6 +396,16 @@ describe('directoryGroupNames', () => {
 		await group('hidden', { name: 'Hidden', declared: false });
 		const found = await directoryGroupNames([did('a'), did('a'), did('hidden'), did('person')]);
 		expect([...found]).toEqual([[did('a'), 'Alpha']]);
+	});
+
+	it('names no group whose account or declaration moderation hides', async () => {
+		await group('shown', { name: 'Shown' });
+		await group('account', { name: 'Account hidden' });
+		await group('declaration', { name: 'Declaration hidden' });
+		await hide(did('account'));
+		await hide(`at://${did('declaration')}/x/self`);
+		const found = await directoryGroupNames([did('shown'), did('account'), did('declaration')]);
+		expect([...found]).toEqual([[did('shown'), 'Shown']]);
 	});
 
 	it('looks at no more than a hundred accounts', async () => {
