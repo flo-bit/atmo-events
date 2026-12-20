@@ -28,7 +28,7 @@
 				if (current) ownPrivate = found;
 			},
 			() => {
-				if (current) ownPrivate = { events: [], incomplete: true };
+				if (current) ownPrivate = { events: [], incomplete: true, groupsUnread: false };
 			}
 		);
 		return () => (current = false);
@@ -42,9 +42,15 @@
 		return withPrivateEvents(publicOnes, ownPrivate.events, now, now - SEVEN_DAYS_MS);
 	});
 	let privateEventsIncomplete = $derived(ownPrivate?.incomplete ?? false);
+	// A group's calendar that could not be read: the page says so, not that it has no events.
+	let groupEventsUnread = $derived(ownPrivate?.groupsUnread ?? false);
 
 	let hasMyEvents = $derived(
-		user.isLoggedIn && (mine.upcoming.length > 0 || mine.past.length > 0 || privateEventsIncomplete)
+		user.isLoggedIn &&
+			(mine.upcoming.length > 0 ||
+				mine.past.length > 0 ||
+				privateEventsIncomplete ||
+				groupEventsUnread)
 	);
 </script>
 
@@ -153,6 +159,16 @@
 						data-testid="your-private-events-incomplete"
 					>
 						Some of your private events couldn't be loaded just now. Try again shortly.
+					</p>
+				{/if}
+				{#if groupEventsUnread}
+					<p
+						class="text-base-600 dark:text-base-400 mt-6 text-sm"
+						role="status"
+						data-testid="your-group-events-unread"
+					>
+						Some of your members-only group events couldn't be loaded just now, so they may be
+						missing here. Try again shortly.
 					</p>
 				{/if}
 			</section>

@@ -55,7 +55,14 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 });
 /** The group's public name as atmo has it, or null where it has none. */
 let publicName: string | null;
-vi.mock('./known-group', () => ({ groupHostName: async () => publicName }));
+/** The database refuses the read that follows the calendar's, as past the Free plan's 50 queries. */
+let databaseRefuses = false;
+vi.mock('./known-group', () => ({
+	groupHostName: async () => {
+		if (databaseRefuses) throw new Error('D1 refused: too many queries');
+		return publicName;
+	}
+}));
 
 const { myGroupEvents } = await import('./your-group-events');
 
@@ -79,6 +86,7 @@ const read = async (spaces = [CALENDAR], deadline = Infinity, keepGoing?: () => 
 
 beforeEach(() => {
 	publicName = 'Knitters';
+	databaseRefuses = false;
 	asked.length = 0;
 	beforeAnswer = async () => {};
 	forgetGroups();
@@ -122,7 +130,7 @@ describe("a member's own members-only events, for Your events", () => {
 		calendar.state.sent.length = 0;
 		const own = `at:space/${MEMBER}/community.lexicon.calendar.collection/self`;
 		const other = `at:space/${GROUP}/org.atgrp.members/self`;
-		expect(await read([own, other])).toEqual([]);
+		expect(await readAll([own, other])).toEqual({ events: [], cutOff: false, unread: false });
 		expect(calendar.state.sent).toEqual([]);
 	});
 
@@ -173,9 +181,22 @@ describe("a member's own members-only events, for Your events", () => {
 		expect(found).toHaveLength(3);
 	});
 
-	it('stops listing them once the member has left the group or lost access', async () => {
+	it('stops listing them once the member has left the group or lost access, with nothing said to be missing', async () => {
 		calendar.state.readers.delete(MEMBER);
-		expect(await read()).toEqual([]);
+		expect(await readAll()).toEqual({ events: [], cutOff: false, unread: false });
+	});
+
+	it('says a group could not be read when its read fails, rather than that it has none', async () => {
+		expect(await readAll()).toMatchObject({ unread: false });
+		databaseRefuses = true;
+		expect(await readAll()).toEqual({ events: [], cutOff: false, unread: true });
+	});
+
+	it('says a group could not be read when it is too slow, and lists the rest', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const result = await readAll([slow, CALENDAR], Date.now() + 200, () => {});
+		expect(result.unread).toBe(true);
+		expect(result.events).toHaveLength(2);
 	});
 
 	it('leaves out an event the group has since taken down', async () => {

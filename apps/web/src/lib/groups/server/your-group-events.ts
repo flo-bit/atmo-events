@@ -43,11 +43,19 @@ function calendarOf(uri: string): { groupDid: string; key: string } | null {
 export interface MyGroupEvents {
 	events: MyGroupEvent[];
 	/** A group's calendar held more of their answers than are read, so one they are going to may be
-	 *  missing. Not set for a group that could not be read, which is left out alone. */
+	 *  missing. Not set for a group that could not be read, which is `unread`. */
 	cutOff: boolean;
+	/** A group's calendar could not be read: the database refused the read (as past the Free plan's
+	 *  50 queries a request, when one failed read fails every read sent with it), its host did not
+	 *  answer in time, or its recheck failed. The group is left out, and the page says some of their
+	 *  events may be missing, not that there are none. Not set for a group the person may no longer
+	 *  read, or one at a host this site does not ask: nothing is missing there. */
+	unread: boolean;
 }
 
-const NONE: MyGroupEvents = { events: [], cutOff: false };
+const NONE: MyGroupEvents = { events: [], cutOff: false, unread: false };
+/** A group left out because it could not be read. */
+const UNREAD: MyGroupEvents = { events: [], cutOff: false, unread: true };
 
 type PendingGroup = MyGroupEvents & { still?: () => Promise<boolean> };
 
@@ -104,6 +112,7 @@ async function inGroup(
 	return {
 		events: result,
 		cutOff: !!(events.after || answers.after),
+		unread: false,
 		still: () => unchangedSince(index, snapshot)
 	};
 }
@@ -112,7 +121,8 @@ async function inGroup(
  *  groups' calendars. A group not read by `deadline` (ms since the epoch; Infinity waits for each)
  *  is left out, as is one whose read fails; `keepGoing` is handed each read still running then,
  *  which starts no more event reads.
- *  `cutOff` when a group read held more of their answers than are read.
+ *  `cutOff` when a group read held more of their answers than are read; `unread` when a group
+ *  could not be read at all, which is left out alone.
  *  Wait for the parallel private event read before checking access to the combined result. */
 export async function myGroupEvents(
 	caller: CallerSession,
@@ -133,16 +143,16 @@ export async function myGroupEvents(
 		[...groups.values()].map(async ({ groupDid, key }) => {
 			const reading = inGroup(caller, groupDid, key, opens).catch((e): MyGroupEvents => {
 				// Not read this time, which the list says, as for one with more answers than are read.
-				if (e instanceof OpenDeferred) return { events: [], cutOff: true };
+				if (e instanceof OpenDeferred) return { events: [], cutOff: true, unread: false };
 				console.info(`[groups] a group's calendar unread for Your events: ${errorKind(e)}`);
-				return NONE;
+				return UNREAD;
 			});
 			if (!Number.isFinite(deadline)) return reading;
 			const events = await within(reading, deadline - Date.now(), () => 'late' as const);
 			if (events !== 'late') return events;
 			keepGoing(reading);
 			console.info("[groups] a group's calendar too slow for Your events");
-			return NONE;
+			return UNREAD;
 		})
 	);
 	// A leave or takedown can land while another calendar or private event is loading.
@@ -154,12 +164,14 @@ export async function myGroupEvents(
 			try {
 				return (await group.still()) ? group : NONE;
 			} catch {
-				return NONE;
+				// Whether they may still read it could not be told, so nothing of it is shown.
+				return UNREAD;
 			}
 		})
 	);
 	return {
 		events: found.flatMap((group) => group.events),
-		cutOff: found.some((group) => group.cutOff)
+		cutOff: found.some((group) => group.cutOff),
+		unread: found.some((group) => group.unread)
 	};
 }
