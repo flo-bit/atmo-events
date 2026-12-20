@@ -1,4 +1,3 @@
-export const load = () => ({
-	pageTitle: 'Tools · atmo.rsvp',
-	pageDescription: 'Small tools for meeting people at events.'
-});
+import { redirect } from '@sveltejs/kit';
+import type { PageServerLoad } from './$types';
+export const load: PageServerLoad = () => redirect(308, '/tools/meet');

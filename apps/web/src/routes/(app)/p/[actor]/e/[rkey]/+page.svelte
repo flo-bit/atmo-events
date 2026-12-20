@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MeetLink from '#lib/meet/MeetLink.svelte';
 	import { EventView, StarterPackButton } from '@atmo-dev/kit/events';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { createInAppAdapter } from '#lib/components/editor/adapter.js';
@@ -81,6 +82,7 @@
 			loadAttendees={() => loadEventAttendees({ eventUri: data.eventData.uri })}
 		>
 			{#snippet extraActions()}
+				<MeetLink mode={data.eventData.mode} />
 				{#if !data.eventViewport && user.did === data.actorDid && allowedPublicEvent(data.eventData)}
 					<InvitationDesignLink href={`/p/${data.actorDid}/e/${data.eventData.rkey}/design`} />
 				{/if}

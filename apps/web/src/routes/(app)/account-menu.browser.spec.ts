@@ -85,7 +85,10 @@ describe('sidebar account menu', () => {
 		await expect
 			.element(page.getByRole('menuitem', { name: 'Go to profile' }))
 			.toHaveAttribute('href', '/p/alice.test');
-		expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+		await expect
+			.element(page.getByRole('menuitem', { name: 'Meet' }))
+			.toHaveAttribute('href', '/tools/meet');
+		expect(document.querySelectorAll('[role="menuitem"]')).toHaveLength(3);
 		await page.getByRole('menuitem', { name: 'Sign out' }).click();
 		expect(mocks.logout).toHaveBeenCalledExactlyOnceWith();
 		await expect.element(page.getByRole('menu')).not.toBeInTheDocument();

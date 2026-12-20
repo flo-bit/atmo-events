@@ -2,10 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockClientGet = vi.hoisted(() => vi.fn(async () => ({ ok: false })));
 vi.mock('#lib/contrail/index.js', () => ({
-	getServerClient: vi.fn(() => ({ get: mockClientGet }))
+	getServerClient: vi.fn(() => ({ get: mockClientGet })),
+	profilesOf: vi.fn(async () => ({
+		'did:plc:alice': [{ handle: 'alice.test' }],
+		'did:plc:guest': [{ handle: 'guest.test', value: { avatar: {} } }]
+	}))
 }));
 vi.mock('#lib/contrail.js', () => ({
 	listDiscoverableEventsFromContrail: vi.fn(),
+	getProfileBlobUrl: vi.fn((did: string) => `https://cdn.test/${did}`),
 	listEventRecordsFromContrail: vi.fn(),
 	flattenEventRecord: vi.fn((r: unknown) => r),
 	flattenEventRecords: vi.fn((records: unknown[]) => records),
@@ -13,6 +18,8 @@ vi.mock('#lib/contrail.js', () => ({
 }));
 // Keep a spy to guard against reintroducing the unused homepage query.
 vi.mock('#lib/contrail/ongoing.js', () => ({ ongoingQuery: vi.fn() }));
+vi.mock('#lib/server/cities.js', () => ({ readCityCatalog: vi.fn(async () => null) }));
+vi.mock('#lib/server/topic-counts.js', () => ({ readTopicCounts: vi.fn(async () => null) }));
 vi.mock('#lib/server/edge-cache.js', () => ({
 	cachedRead: vi.fn((_key: string, _ttl: number, fn: () => unknown) => fn())
 }));
@@ -67,12 +74,14 @@ import {
 import { memoryKV } from '#lib/groups/server/__fixtures__/kv.js';
 import { forgetGroups } from '#lib/groups/server/groups.js';
 import { load } from './+page.server';
+import { load as loadMine } from './my-events/+page.server';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
 import { myPrivateEvents } from '#lib/private-events/server/events.js';
 import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { ongoingQuery } from '#lib/contrail/ongoing.js';
+import { profilesOf } from '#lib/contrail/index.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 
 const mockDiscoverable = vi.mocked(listDiscoverableEventsFromContrail);
@@ -118,9 +127,39 @@ describe('home page load', () => {
 			limit: 20
 		});
 		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
-		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('hydrateRsvps');
+		expect(mockDiscoverable.mock.calls[0][1]).toHaveProperty('hydrateRsvps', 3);
+		expect(mockDiscoverable).toHaveBeenCalledTimes(3);
+		const [, all, weekend] = mockDiscoverable.mock.calls.map(([, params]) => params);
+		for (const row of [all, weekend]) {
+			expect(row).not.toHaveProperty('hydrateRsvps');
+			expect(row).not.toHaveProperty('rsvpsGoingCountMin');
+		}
+		expect(weekend.startsAtMax).toBeTruthy();
 	});
 
+	it('returns only public Going avatars and no attendee profiles or RSVP records', async () => {
+		const guest = 'did:plc:guest';
+		const interested = 'did:plc:other';
+		mockDiscoverable.mockResolvedValueOnce({
+			records: [
+				{ ...event, rsvps: { going: [{ did: guest }], interested: [{ did: interested }] } }
+			],
+			profiles: [
+				{ did: guest, handle: 'guest.test' },
+				{ did: interested, handle: 'other.test' }
+			]
+		} as never);
+		const data = (await load(request())) as unknown as LoadResult & {
+			avatars: Record<string, string[]>;
+		};
+		expect(data.avatars[event.uri]).toEqual([`https://cdn.test/${guest}`]);
+		expect(profilesOf).toHaveBeenCalledExactlyOnceWith(env.DB, [event.did, guest], {
+			indexedOnly: true
+		});
+		expect(data.handles).not.toHaveProperty(guest);
+		expect(data.handles).not.toHaveProperty(interested);
+		expect(data.events[0]).not.toHaveProperty('rsvps');
+	});
 	it('does not fetch, cache, or return happening-now or recent-activity sections on the homepage', async () => {
 		const data = await load(request());
 		expect(ongoingQuery).not.toHaveBeenCalled();
@@ -199,6 +238,22 @@ describe('your own private events in Your events', () => {
 		});
 	});
 
+	it('keeps My events personal and uncached, with the same private read but no discovery queries', async () => {
+		turnOn();
+		const { event, setHeaders } = signedIn();
+		const data = (await loadMine(event as never)) as unknown as LoadResult;
+		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
+		expect((await data.privateEvents)?.events).toHaveLength(1);
+		expect(mockDiscoverable).not.toHaveBeenCalled();
+		expect(cachedRead).not.toHaveBeenCalled();
+	});
+	it('redirects guests away from My events before reading anything', async () => {
+		await expect(loadMine(request() as never)).rejects.toMatchObject({
+			status: 303,
+			location: '/'
+		});
+		expect(mockClientGet).not.toHaveBeenCalled();
+	});
 	it('reads none without a grant to read them, and asks their server nothing', async () => {
 		turnOn();
 		vi.mocked(callerSession).mockResolvedValue({ did: ME, scope: 'atproto' } as never);
@@ -344,8 +399,19 @@ describe('the members-only events of their groups in Your events', () => {
 			expect(JSON.stringify(data)).not.toContain('Members supper');
 		}
 		// The shared list is the same for everyone, and holds none of it.
-		expect(vi.mocked(cachedRead).mock.calls.map(([key]) => key)).toEqual(
-			Array(3).fill('home:discoverable:going-records-4')
+		const keys = vi
+			.mocked(cachedRead)
+			.mock.calls.map(([key]) => key)
+			.filter((key) => key.startsWith('home:'));
+		expect(keys).toEqual(
+			Array(3)
+				.fill([
+					'home:rows:popular-4',
+					'home:rows:all',
+					expect.stringMatching(/^home:rows:weekend-\d{4}-\d{2}-\d{2}T23:59:59\.999Z$/),
+					'home:directories'
+				])
+				.flat()
 		);
 		const cached = await Promise.all(vi.mocked(cachedRead).mock.results.map((r) => r.value));
 		expect(JSON.stringify(cached)).not.toContain('Members supper');

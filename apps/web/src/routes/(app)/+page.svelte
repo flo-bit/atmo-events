@@ -1,212 +1,138 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { EventCard } from '@atmo-dev/kit/events';
-	import { LockKeyhole } from '@sketchyicons/svelte';
-	import HeroGlobe from '#lib/components/HeroGlobe.svelte';
-	import AtmosphereFeatures from '#lib/components/AtmosphereFeatures.svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import { Button, Icon } from '@atmo-dev/kit';
+	import { MapPin } from '@sketchyicons/svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
-	import { describeLinkBy, privateNoteId } from '#lib/private-events/describe-link.js';
-	import { pictureUrl } from '#lib/private-events/pictures.js';
-	import { withPrivateEvents, type PrivateLink } from '#lib/private-events/your-events.js';
-
+	import HeroGlobe from '#lib/components/HeroGlobe.svelte';
+	import DiscoveryRow from '#lib/components/DiscoveryRow.svelte';
+	import EventPoster from '#lib/components/EventPoster.svelte';
+	import PersonalEvents from '#lib/components/PersonalEvents.svelte';
+	import TopicIcon from '#lib/components/TopicIcon.svelte';
+	import { TOPICS } from '#lib/topics.js';
+	import { cityContext } from '#lib/cities.js';
 	let { data } = $props();
-
-	const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-	// Their private events arrive after the page has drawn, and join their public ones then.
-	let ownPrivate = $state<Awaited<NonNullable<typeof data.privateEvents>> | null>(null);
-	$effect(() => {
-		const pending = data.privateEvents;
-		// Kept while a reload brings a new list, so the section doesn't flicker.
-		if (!pending) ownPrivate = null;
-		let current = true;
-		// A stream that breaks on the way leaves them as unread, which the page says.
-		pending?.then(
-			(found) => {
-				if (current) ownPrivate = found;
-			},
-			() => {
-				if (current) ownPrivate = { events: [], incomplete: true };
-			}
-		);
-		return () => (current = false);
-	});
-
-	let mine = $derived.by(() => {
-		const publicOnes = { upcoming: data.myUpcoming, past: data.myPast };
-		if (!ownPrivate?.events.length)
-			return { ...publicOnes, privateLinks: {} as Record<string, PrivateLink> };
-		const now = Date.now();
-		return withPrivateEvents(publicOnes, ownPrivate.events, now, now - SEVEN_DAYS_MS);
-	});
-	let privateEventsIncomplete = $derived(ownPrivate?.incomplete ?? false);
-
-	let hasMyEvents = $derived(
-		user.isLoggedIn && (mine.upcoming.length > 0 || mine.past.length > 0 || privateEventsIncomplete)
+	const allHref = `${resolve('/(app)/events')}?filter=all`;
+	const topics = $derived(
+		TOPICS.filter((t) => data.topicCounts?.[t.slug] !== 0)
+			.sort((a, b) => (data.topicCounts?.[b.slug] ?? 0) - (data.topicCounts?.[a.slug] ?? 0))
+			.slice(0, 12)
 	);
+	// Keep the first meaningful row for each event. Sparse weekend results can
+	// still appear in Upcoming, and all directories remain reachable.
+	const rows = $derived.by(() => {
+		const shown = new SvelteSet(data.myUpcoming.slice(0, 20).map((event) => event.uri));
+		const groups = [];
+		for (const [title, href, list] of [
+			['Popular', resolve('/(app)/events'), data.events],
+			['This weekend', resolve('/(app)/events/weekend'), data.weekend ?? []],
+			['Upcoming', allHref, data.upcoming ?? []]
+		] as const) {
+			const events = list.filter((e) => !shown.has(e.uri));
+			if (!events.length || (title === 'This weekend' && events.length < 3)) continue;
+			if (
+				title === 'Popular' &&
+				events.length < 3 &&
+				events.every((e) => data.upcoming?.some((item) => item.uri === e.uri))
+			)
+				continue;
+			groups.push({ title, href, events });
+			for (const event of events) shown.add(event.uri);
+		}
+		return groups;
+	});
 </script>
 
-{#snippet yourEvent(event: (typeof data.myUpcoming)[number])}
-	{@const link = mine.privateLinks[event.uri]}
-	{#if link?.group}
-		{@const noteId = privateNoteId(event.uri)}
-		{@const label = `Members-only event · ${link.group.name}`}
-		<div data-testid="your-members-only-event" {@attach describeLinkBy(noteId)}>
-			<EventCard {event} href={link.href}>
-				{#snippet belowTitle()}
-					<span id={noteId}>
-						<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />{label}
-					</span>
-				{/snippet}
-			</EventCard>
-		</div>
-	{:else if link}
-		{@const noteId = privateNoteId(event.uri)}
-		<div data-testid="your-private-event" {@attach describeLinkBy(noteId)}>
-			<EventCard {event} href={link.href} mediaUrl={pictureUrl(event.rkey)}>
-				{#snippet belowTitle()}
-					<span id={noteId}>
-						<Icon img={LockKeyhole} size={12} class="mr-1 inline align-[-2px]" />Private event
-					</span>
-				{/snippet}
-			</EventCard>
-		</div>
+<div class="mx-auto w-full max-w-[108rem] px-5 pt-6 pb-12 sm:px-8 lg:px-12">
+	{#if user.isLoggedIn}
+		<h1 class="sr-only">Home</h1>
+		<PersonalEvents {data}>
+			{#snippet children(mine)}
+				{#if mine.upcoming.length}
+					<DiscoveryRow title="Your events" href={resolve('/(app)/my-events')}>
+						{#each mine.upcoming.slice(0, 20) as event (event.uri)}
+							<EventPoster
+								{event}
+								link={mine.privateLinks[event.uri]}
+								avatars={data.avatars?.[event.uri]}
+							/>
+						{/each}
+					</DiscoveryRow>
+				{/if}
+			{/snippet}
+		</PersonalEvents>
 	{:else}
-		<EventCard {event} />
+		<section class="flex items-center justify-between gap-3 sm:gap-8">
+			<div>
+				<h1 class="max-w-[18ch] text-2xl leading-tight font-bold tracking-tight sm:text-4xl">
+					Events for the open social web.
+				</h1>
+				<div class="mt-4">
+					<Button onclick={() => atProtoLoginModalState.show()}>Create event</Button>
+				</div>
+			</div>
+			<div class="w-[38%] max-w-56 shrink-0" aria-hidden="true"><HeroGlobe /></div>
+		</section>
 	{/if}
-{/snippet}
-
-<div class="py-8 sm:py-12">
-	<section class="home-hero mx-auto mb-16 max-w-3xl px-6" aria-labelledby="home-heading">
-		<div class="home-hero-copy">
-			<h1
-				id="home-heading"
-				class="text-base-900 dark:text-base-50 text-4xl font-semibold tracking-tight sm:text-5xl"
-			>
-				Events for the open social web.
-			</h1>
-			<div class="mt-7 flex flex-wrap items-center gap-x-6 gap-y-3">
-				{#if user.isLoggedIn}
-					<Button href={resolve('/(app)/create')}>Create Event</Button>
-				{:else}
-					<Button onclick={() => atProtoLoginModalState.show()}>Create Event</Button>
-				{/if}
-				<a
-					href={resolve('/(app)/events')}
-					class="text-accent-600 hover:text-accent-700 dark:text-accent-400 dark:hover:text-accent-300 text-sm font-medium transition-colors"
-				>
-					Browse Events &rarr;
-				</a>
-			</div>
-		</div>
-		<div class="home-hero-art">
-			<HeroGlobe />
-		</div>
-	</section>
-
-	<div class="mx-auto max-w-3xl px-6">
-		{#if hasMyEvents}
-			<section class="mb-16">
-				<div class="mb-8 flex items-baseline justify-between">
-					<h2 class="text-base-900 dark:text-base-50 text-xl font-bold">Your events</h2>
-					<a
-						href={resolve('/(app)/p/[actor]', { actor: user.profile?.handle || user.did || '' })}
-						class="text-accent-600 hover:text-accent-700 dark:text-accent-400 dark:hover:text-accent-300 text-sm font-medium transition-colors"
-					>
-						Your profile &rarr;
-					</a>
-				</div>
-
-				<div class="space-y-8">
-					{#if mine.upcoming.length > 0}
-						<div>
-							<h3 class="text-base-600 dark:text-base-400 mb-4 text-sm font-medium">
-								Upcoming events
-							</h3>
-							<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-								{#each mine.upcoming.slice(0, 6) as event (event.uri)}
-									{@render yourEvent(event)}
-								{/each}
-							</div>
-						</div>
-					{/if}
-
-					{#if mine.past.length > 0}
-						<div>
-							<h3 class="text-base-600 dark:text-base-400 mb-4 text-sm font-medium">
-								Recent past events
-							</h3>
-							<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-								{#each mine.past.slice(0, 4) as event (event.uri)}
-									{@render yourEvent(event)}
-								{/each}
-							</div>
-						</div>
-					{/if}
-				</div>
-				{#if privateEventsIncomplete}
-					<p
-						class="text-base-600 dark:text-base-400 mt-6 text-sm"
-						role="status"
-						data-testid="your-private-events-incomplete"
-					>
-						Some of your private events couldn't be loaded just now. Try again shortly.
-					</p>
-				{/if}
-			</section>
-		{/if}
-
-		<div class="mb-8 flex items-baseline justify-between">
-			<h2 class="text-base-900 dark:text-base-50 text-xl font-bold">Upcoming Popular Events</h2>
-			<a
-				href={resolve('/(app)/events')}
-				class="text-accent-600 hover:text-accent-700 dark:text-accent-400 dark:hover:text-accent-300 shrink-0 text-sm font-medium whitespace-nowrap transition-colors"
-			>
-				See all &rarr;
-			</a>
-		</div>
-
-		{#if data.events.length === 0}
-			<p class="text-base-500 text-center text-lg">No upcoming events found.</p>
-		{:else}
-			<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-				{#each data.events as event (event.uri)}
-					<EventCard {event} actor={data.handles[event.did]} />
+	<div class="space-y-10 [p+&]:mt-9 [section+&]:mt-9">
+		{#each rows as row (row.title)}
+			<DiscoveryRow title={row.title} href={row.href}>
+				{#each row.events as event (event.uri)}
+					<EventPoster
+						{event}
+						actor={data.handles[event.did]}
+						avatars={data.avatars?.[event.uri]}
+					/>
 				{/each}
-			</div>
+			</DiscoveryRow>
+		{/each}
+		{#if !rows.some((row) => row.title === 'Upcoming')}
+			<a
+				href={resolve('/(app)/events?filter=all')}
+				class="text-accent-700 dark:text-accent-300 block font-medium hover:underline"
+				>Browse all upcoming events →</a
+			>
 		{/if}
-
-		<AtmosphereFeatures />
+		{#if data.cities?.length}
+			<DiscoveryRow title="Cities" href={`${resolve('/(app)/cities')}?choose`} compact>
+				{#each data.cities as city (JSON.stringify(city))}
+					<a
+						class="bg-base-100 hover:bg-base-200 dark:bg-base-900 dark:hover:bg-base-800 rounded-ui flex items-center gap-2 p-4"
+						href={resolve(`/(app)/cities?${new URLSearchParams(city)}`)}
+					>
+						<Icon img={MapPin} class="text-accent-700 dark:text-accent-300 shrink-0" size={20} />
+						<div class="min-w-0">
+							<div class="truncate font-semibold">{city.city}</div>
+							<div class="text-base-600 dark:text-base-400 truncate text-sm">
+								{cityContext(city)}
+							</div>
+						</div>
+					</a>
+				{/each}
+			</DiscoveryRow>
+		{/if}
+		<a
+			href={resolve('/(app)/cities')}
+			class="text-accent-700 dark:text-accent-300 block font-medium hover:underline"
+			>Find events near you →</a
+		>
+		{#if topics.length}
+			<DiscoveryRow title="Topics" href={resolve('/(app)/topics')} compact>
+				{#each topics as topic (topic.slug)}
+					<a
+						class="bg-base-100 hover:bg-base-200 dark:bg-base-900 dark:hover:bg-base-800 rounded-ui flex items-center gap-3 p-4 font-medium"
+						href={resolve('/(app)/topics/[slug]', { slug: topic.slug })}
+					>
+						<TopicIcon
+							slug={topic.slug}
+							class="text-accent-700 dark:text-accent-300 size-5 shrink-0"
+						/>{topic.name}
+					</a>
+				{/each}
+			</DiscoveryRow>
+		{:else}
+			<a href={resolve('/(app)/topics')}>Browse topics →</a>
+		{/if}
 	</div>
 </div>
-
-<style>
-	.home-hero {
-		display: grid;
-	}
-	.home-hero-art {
-		grid-row: 1;
-		width: min(99%, 25.85rem);
-		justify-self: end;
-		transform: translateY(-1rem);
-	}
-	.home-hero-copy {
-		position: relative;
-		margin-top: -0.5rem;
-	}
-	@media (min-width: 768px) {
-		.home-hero {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-		.home-hero-art {
-			grid-column: 2;
-			width: calc(110% + 0.55rem);
-		}
-		.home-hero-copy {
-			grid-area: 1 / 1;
-			margin-top: 16.5rem;
-		}
-	}
-</style>

@@ -208,12 +208,10 @@ describe('Your events on the home page', () => {
 });
 
 describe('Create Event on the home page', () => {
-	it('links straight to the editor when signed in', async () => {
+	it('skips the hero when signed in and keeps the full upcoming directory in reach', async () => {
 		const html = await markup({}, { mine: [] });
-		const link = new DOMParser()
-			.parseFromString(html, 'text/html')
-			.querySelector<HTMLAnchorElement>('a[href="/create"]');
-		expect(link?.textContent?.trim()).toBe('Create Event');
+		expect(html).not.toContain('Events for the open social web.');
+		expect(html).toContain('href="/events?filter=all"');
 	});
 
 	it('asks to sign in first when signed out', async () => {
@@ -221,7 +219,7 @@ describe('Create Event on the home page', () => {
 		try {
 			const html = await markup({}, { mine: [] });
 			expect(html).not.toContain('href="/create"');
-			expect(shown(html)).toContain('Create Event');
+			expect(shown(html)).toContain('Create event');
 		} finally {
 			user.isLoggedIn = true;
 		}

@@ -3,6 +3,7 @@
 // Clients never supply SQL filters or pipelines.
 export const CURSOR_QUERIES = [
 	'events',
+	'weekend',
 	'happening-now',
 	'hosting',
 	'past-events',

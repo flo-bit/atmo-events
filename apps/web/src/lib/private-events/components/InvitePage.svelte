@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MeetLink from '#lib/meet/MeetLink.svelte';
 	import { Button } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
 	import { getContext, onMount } from 'svelte';
@@ -257,6 +258,7 @@
 		mediaUrl={invitePictureUrl(id)}
 	>
 		{#snippet extraActions()}
+			{#if view.state === 'event'}<MeetLink mode={view.eventData.mode} />{/if}
 			{#if granted === false && user.did}
 				<PrivateEventAccessNotice
 					{access}

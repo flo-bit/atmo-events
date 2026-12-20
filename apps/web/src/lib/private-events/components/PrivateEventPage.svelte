@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MeetLink from '#lib/meet/MeetLink.svelte';
 	import { Button, Icon } from '@atmo-dev/kit';
 	import { Users } from '@sketchyicons/svelte';
 	import InvitationDesignLink from '#lib/event-pages/InvitationDesignLink.svelte';
@@ -71,6 +72,7 @@
 			mediaUrl={pictureUrl(data.rkey)}
 		>
 			{#snippet extraActions()}
+				<MeetLink mode={data.eventData.mode} />
 				{#if data.answersUnread}
 					<p
 						class="text-base-600 dark:text-base-400 text-sm"

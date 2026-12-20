@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MeetLink from '#lib/meet/MeetLink.svelte';
 	import { Button, Icon } from '@atmo-dev/kit';
 	import { EventView } from '@atmo-dev/kit/events';
 	import { LockKeyhole } from '@sketchyicons/svelte';
@@ -59,6 +60,7 @@
 		<!-- It has no public page to share, so the page offers no Bluesky post. -->
 		<EventView {data} {adapter} {viewer} pageUrl={new URL(page.url.href)} share={false}>
 			{#snippet extraActions()}
+				<MeetLink mode={data.eventData.mode} />
 				<!-- Private only while its calendar is still for members alone, as read now. -->
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">
 					{#if data.calendarPrivacy === 'private'}

@@ -8,7 +8,7 @@ import {
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
 
 /** Hosted events plus going/interested RSVPs, as previously shown on /calendar. */
-export async function getPersonalEvents(client: Client, did: ActorIdentifier) {
+export async function getPersonalEvents(client: Client, did: ActorIdentifier, home = false) {
 	const [rsvpResponse, hostingResponse] = await Promise.all([
 		client.get('rsvp.atmo.rsvp.listRecords', {
 			params: { actor: did, hydrateEvent: true, limit: 100 }
@@ -16,7 +16,9 @@ export async function getPersonalEvents(client: Client, did: ActorIdentifier) {
 		listEventRecordsFromContrail(client, {
 			actor: did,
 			sort: 'startsAt',
-			order: 'desc',
+			// Home only needs the next events, with a lookback for ongoing ones.
+			...(home ? { startsAtMin: new Date(Date.now() - 7 * 86400000).toISOString() } : {}),
+			order: home ? 'asc' : 'desc',
 			limit: 100
 		})
 	]);

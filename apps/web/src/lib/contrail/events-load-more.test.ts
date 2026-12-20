@@ -42,6 +42,26 @@ describe('load-more uses server-owned database queries', () => {
 		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsGoingCountMin');
 		expect(discover.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
 	});
+	it.each([
+		['2026-07-01T10:00:00.000Z', '2026-07-04T00:00:00.000Z'],
+		['2026-07-05T13:00:00.000Z', '2026-07-05T13:00:00.000Z']
+	])('resumes this weekend with server-owned bounds at %s', async (now, start) => {
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date(now));
+			const result = await runLoadMoreEvents(env, { cursor: nextCursor('weekend', 'key')! });
+			expect(discover.mock.calls[0][1]).toMatchObject({
+				startsAtMin: start,
+				startsAtMax: '2026-07-05T23:59:59.999Z',
+				cursor: 'key',
+				sort: 'startsAt',
+				order: 'asc'
+			});
+			expect(decodeCursor(result.cursor)?.q).toBe('weekend');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it('keeps both live bounds and an explicit soonest-ending sort', async () => {
 		await runLoadMoreEvents(env, { cursor: nextCursor('happening-now', 'key')!, q: 'jazz' });
 		expect(discover.mock.calls[0][1]).toMatchObject({

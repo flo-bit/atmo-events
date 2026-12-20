@@ -29,6 +29,7 @@ import { hasEnded } from '#lib/past-events.js';
 import { nextCursor, type CursorArgs, type CursorQuery } from './cursor';
 import { literalSearch } from './search';
 import { POPULAR_FILTER } from './discoverability';
+import { weekendBounds } from './weekend';
 
 export const PAGE_SIZE = 20;
 /** Most candidates one city hydration reads; the pipeline in contrail.config.ts takes no more. */
@@ -69,6 +70,18 @@ function toPage(
 		handles,
 		cursor: nextCursor(q, response.cursor ?? null, args)
 	};
+}
+
+export async function weekendQuery(client: Client, cursor?: string): Promise<EventsPage> {
+	const response = await listDiscoverableEventsFromContrail(client, {
+		...weekendBounds(),
+		profiles: true,
+		sort: 'startsAt',
+		order: 'asc',
+		limit: PAGE_SIZE,
+		cursor
+	});
+	return toPage('weekend', undefined, response);
 }
 
 /** The home discovery feed: upcoming, discoverable, soonest first. */

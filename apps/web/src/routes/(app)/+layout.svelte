@@ -1,18 +1,25 @@
 <script lang="ts">
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { user, logout, resumeLogin } from '#lib/atproto/auth.svelte.js';
-	import { AccountMenu, IconRail, IconButton, Icon, Button } from '@atmo-dev/kit';
+	import {
+		Avatar,
+		Menu as AccountMenu,
+		MenuItem,
+		IconRail,
+		IconButton,
+		Icon,
+		Button
+	} from '@atmo-dev/kit';
 	import {
 		House,
-		Compass,
 		CalendarDays,
-		Hash,
-		MapPin,
+		LogOut,
+		UserRound,
+		QrCode,
 		Search,
 		Plus,
 		LogIn,
 		Settings,
-		Wrench,
 		X,
 		Menu,
 		Users
@@ -99,44 +106,21 @@
 		bind:open={navigationOpen}
 		items={[
 			{ label: 'Home', icon: House, href: '/', active: path === '/' },
-			{
-				label: 'Events',
-				icon: Compass,
-				href: '/events',
-				active: path.startsWith('/events') || /\/p\/[^/]+\/e\//.test(path)
-			},
-
-			{
-				label: 'Topics',
-				icon: Hash,
-				href: '/topics',
-				active: path.startsWith('/topics')
-			},
-
-			{
-				label: 'Nearby',
-				icon: MapPin,
-				href: '/cities',
-				active: path.startsWith('/cities')
-			},
+			{ label: 'Search', icon: Search, href: '/search', active: path === '/search' },
+			...(user.isLoggedIn
+				? [
+						{
+							label: 'My events',
+							icon: CalendarDays,
+							href: '/my-events',
+							active: path === '/my-events'
+						}
+					]
+				: []),
 
 			...(page.data.groupsEnabled
 				? [{ label: 'Groups', icon: Users, href: '/groups', active: path.startsWith('/groups') }]
 				: []),
-
-			{
-				label: 'Search events',
-				icon: Search,
-				href: '/search',
-				active: path === '/search'
-			},
-
-			{
-				label: 'Tools',
-				icon: Wrench,
-				href: '/tools',
-				active: path.startsWith('/tools')
-			},
 
 			{
 				label: 'Create event',
@@ -164,20 +148,48 @@
 						<Icon img={Settings} size={22} />
 						<span class={expanded ? '' : 'sr-only'}>Settings</span>
 					</Button>
+					{@const name = user.profile?.displayName || user.profile?.handle || user.did || 'Account'}
 					<AccountMenu
-						name={user.profile?.displayName || user.profile?.handle || user.did || 'Account'}
-						handle={user.profile?.handle}
-						avatar={user.profile?.avatar}
-						profileHref={resolve('/(app)/p/[actor]', {
-							actor: user.profile?.handle || user.did || ''
-						})}
-						{expanded}
-						onprofile={close}
-						onsignout={() => {
-							close();
-							void signOut();
-						}}
-					/>
+						side="top"
+						align="start"
+						label="Account menu"
+						class="dark:bg-base-925 z-60 w-56"
+						data-slot="account-menu"
+					>
+						{#snippet trigger({ props })}
+							<Button
+								{...props}
+								variant="ghost"
+								aria-label="Account menu"
+								data-account-menu-trigger
+								class={expanded ? 'w-full justify-start gap-3 px-2' : 'size-11 p-1.5'}
+							>
+								<Avatar {name} src={user.profile?.avatar} size={30} aria-hidden="true" />
+								{#if expanded}<span class="min-w-0 text-left"
+										><span class="block truncate text-sm">{name}</span
+										>{#if user.profile?.handle}<span
+												class="text-base-600 dark:text-base-400 block truncate text-xs"
+												>@{user.profile.handle}</span
+											>{/if}</span
+									>{/if}
+							</Button>
+						{/snippet}
+						<MenuItem
+							icon={UserRound}
+							href={resolve('/(app)/p/[actor]', { actor: user.profile?.handle || user.did || '' })}
+							onselect={close}>Go to profile</MenuItem
+						>
+						<MenuItem icon={QrCode} href={resolve('/(app)/tools/meet')} onselect={close}
+							>Meet</MenuItem
+						>
+						<MenuItem
+							icon={LogOut}
+							onselect={() => {
+								close();
+								void signOut();
+							}}>Sign out</MenuItem
+						>
+					</AccountMenu>
 				{:else}
 					<Button
 						variant="ghost"
@@ -202,7 +214,9 @@
 		<header
 			class={hideBrand
 				? 'mx-auto flex w-full max-w-3xl items-center px-6 pt-3 sm:hidden'
-				: 'mx-auto flex w-full max-w-3xl items-center justify-between px-6 pt-7 pb-1'}
+				: path === '/' || path === '/my-events'
+					? 'mx-auto flex w-full max-w-[108rem] items-center justify-between px-5 pt-5 pb-1 sm:px-8 lg:px-12'
+					: 'mx-auto flex w-full max-w-3xl items-center justify-between px-6 pt-7 pb-1'}
 		>
 			<div class="flex items-center gap-3">
 				<IconButton
@@ -225,6 +239,12 @@
 					</a>
 				{/if}
 			</div>
+			{#if (path === '/' || path === '/my-events') && user.isLoggedIn}
+				<Button href={resolve('/(app)/create')} class="max-[375px]:size-10 max-[375px]:p-0"
+					><Icon img={Plus} size={17} /><span class="max-[375px]:sr-only">Create event</span
+					></Button
+				>
+			{/if}
 		</header>
 	{/if}
 	<main id="app-main" tabindex="-1" class="flex-1 outline-none">{@render children()}</main>

@@ -337,9 +337,6 @@
 {/if}
 
 <div class="mx-auto max-w-3xl px-4 py-3 sm:px-6 sm:py-6">
-	<a href={resolve('/(app)/tools')} class="text-base-600 dark:text-base-400 text-sm hover:underline"
-		>← Tools</a
-	>
 	<h1 class="mt-1 mb-2 text-xl font-semibold tracking-tight sm:mb-3 sm:text-2xl">Meet</h1>
 
 	{#if !user.isLoggedIn}
