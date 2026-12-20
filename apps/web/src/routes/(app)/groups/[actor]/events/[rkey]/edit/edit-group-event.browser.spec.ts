@@ -87,6 +87,44 @@ describe('a refused edit of a group event', () => {
 	});
 });
 
+describe("a members-only group event's cover", () => {
+	const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+	const cover = {
+		role: 'thumbnail',
+		content: { $type: 'blob', ref: { $link: cid }, mimeType: 'image/png', size: 1 },
+		aspect_ratio: { width: 1, height: 1 }
+	};
+
+	it("shows from atmo's own route for the event, never a public CDN", async () => {
+		const members = { ...data(), placement: 'members' };
+		Object.assign(members.eventData, { media: [cover] });
+		render(EditGroupEventPage, { data: members } as never);
+		await expect.element(page.getByTestId('members-only-note')).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')]
+				.map((img) => decodeURIComponent(img.getAttribute('src') ?? ''))
+				.filter((src) => src.includes(cid));
+			expect(sources.length).toBeGreaterThan(0);
+			for (const src of sources)
+				expect(src).toBe(`/groups/${GROUP.did}/events/${GROUP.did}/3kswim/picture/${cid}`);
+		});
+	});
+
+	it("is a public event's own, from the public CDN, when the event is public", async () => {
+		const pub = data();
+		Object.assign(pub.eventData, { media: [cover] });
+		render(EditGroupEventPage, { data: pub } as never);
+		await expect.element(page.getByRole('textbox', { name: 'Event name' })).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')]
+				.map((img) => img.getAttribute('src') ?? '')
+				.filter((src) => src.includes(cid));
+			expect(sources.length).toBeGreaterThan(0);
+			for (const src of sources) expect(src).not.toContain('/picture/');
+		});
+	});
+});
+
 describe('local drafts on an edit of a group event', () => {
 	it('keeps none: drafts are off here', async () => {
 		localStorage.clear();

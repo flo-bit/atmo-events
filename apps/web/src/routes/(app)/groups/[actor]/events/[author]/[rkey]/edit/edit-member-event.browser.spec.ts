@@ -93,6 +93,30 @@ describe("a member's edit of their own event in a group", () => {
 		expect(mocks.putRecord).not.toHaveBeenCalled();
 	});
 
+	it("shows the event's cover from atmo's own route, and offers a cover image", async () => {
+		const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const withCover = data();
+		Object.assign(withCover.eventData, {
+			media: [
+				{
+					role: 'thumbnail',
+					content: { $type: 'blob', ref: { $link: cid }, mimeType: 'image/png', size: 1 },
+					aspect_ratio: { width: 1, height: 1 }
+				}
+			]
+		});
+		render(EditMemberEventPage, { data: withCover } as never);
+		await expect.element(page.getByTestId('members-only-note')).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')]
+				.map((img) => decodeURIComponent(img.getAttribute('src') ?? ''))
+				.filter((src) => src.includes(cid));
+			expect(sources.length).toBeGreaterThan(0);
+			for (const src of sources)
+				expect(src).toBe(`/groups/${GROUP.did}/events/${ALICE}/3kswim/picture/${cid}`);
+		});
+	});
+
 	it('says why in a notice below the editor when the server refuses, and keeps what was typed', async () => {
 		const words = "This group's calendar isn't members-only anymore, so atmo won't save changes.";
 		mocks.saveOwnMembersOnlyEvent.mockImplementationOnce(async () => error(409, words));

@@ -411,7 +411,7 @@ async function indexedPage(
 	const [events, answers, theirs] = snapshot.lists;
 	const record = events.records.find((row) => row.did === author && row.rkey === rkey);
 	if (!record && events.after) throw new Error('Group calendar exceeds the event read limit');
-	const event = record && indexedEvent(group, record);
+	const event = record && indexedEvent(group, record, true);
 	if (!event) return null;
 	const latest =
 		indexedAnswers(space, answers.records, group).get(event.uri) ?? new Map<string, OwnAnswer>();

@@ -7,6 +7,7 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
+	import { groupPictureUrl } from '#lib/groups/pictures.js';
 	import { createMembersOnlyRsvpAdapter } from '#lib/groups/rsvp-adapter.js';
 	import type { MembersOnlyEventPageData } from '#lib/groups/server/event-page.js';
 	import { holdPrivateEmbeds } from '#lib/private-events/embeds.js';
@@ -57,7 +58,16 @@
 	)}
 	{#key [viewer.did, data.group.did, data.actorDid, data.rkey, refusals].join(' ')}
 		<!-- It has no public page to share, so the page offers no Bluesky post. -->
-		<EventView {data} {adapter} {viewer} pageUrl={new URL(page.url.href)} share={false}>
+		<!-- Pictures load from atmo's own route for the event, which serves them to members only, never
+		     from a public CDN. -->
+		<EventView
+			{data}
+			{adapter}
+			{viewer}
+			pageUrl={new URL(page.url.href)}
+			share={false}
+			mediaUrl={groupPictureUrl(data.group.did, data.actorDid, data.rkey)}
+		>
 			{#snippet extraActions()}
 				<!-- Private only while its calendar is still for members alone, as read now. -->
 				<p class="text-base-600 dark:text-base-400 text-sm" data-testid="private-note">

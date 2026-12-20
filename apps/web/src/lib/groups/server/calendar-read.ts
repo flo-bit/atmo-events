@@ -30,6 +30,7 @@ import {
 import { type SpaceRecord, createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
+import { isPicture } from '#lib/private-events/pictures.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { calendarSkeyOf, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
@@ -135,16 +136,22 @@ function isEvent(value: Record<string, unknown>): boolean {
 }
 
 /** As the event components take it: the record, its address beside it, and `did` its author, the
- *  group or a member. No picture of any kind: a page would load it from wherever it points, telling
- *  a third party someone is reading it. Null for what isn't an event, and with no start. */
+ *  group or a member. The pictures it cites are kept only when `pictures` says the page will load
+ *  them from atmo's own picture route (`../pictures.ts`), which serves them to members only; any
+ *  other picture, and any link to an outside one, is left out, since a page would load it from
+ *  wherever it points, telling a third party someone is reading it. Null for what isn't an event,
+ *  and with no start. */
 export function membersOnlyEvent(
 	groupDid: string,
 	record: SpaceRecord,
-	author = groupDid
+	author = groupDid,
+	pictures = false
 ): FlatEventRecord | null {
 	if (record.collection !== GROUP_EVENT_COLLECTION) return null;
 	const value = { ...record.value };
+	const shown = pictures && Array.isArray(value.media) ? value.media.filter(isPicture) : [];
 	delete value.media;
+	if (shown.length > 0) value.media = shown;
 	delete value.poster;
 	if (Array.isArray(value.uris)) value.uris = value.uris.filter((link) => !isEventImage(link));
 	if (!isEvent(value)) return null;
@@ -212,7 +219,7 @@ export async function listMembersOnlyEvents(
 		if (!snapshot) return null;
 		const [list] = snapshot.lists;
 		return {
-			events: list.records.flatMap((row) => indexedEvent(group.did, row) ?? []),
+			events: list.records.flatMap((row) => indexedEvent(group.did, row, true) ?? []),
 			cutOff: !!list.after,
 			membersPartial: false,
 			privacy: calendarPrivacy(snapshot.view.target.published),
@@ -445,7 +452,8 @@ export function upcoming(events: FlatEventRecord[], now = Date.now()): FlatEvent
 		.sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
 }
 
-export function indexedEvent(group: string, row: GroupRecord) {
+/** `pictures`: as `membersOnlyEvent` takes it. */
+export function indexedEvent(group: string, row: GroupRecord, pictures = false) {
 	// Never rebase a mismatched indexed record onto the group's default calendar.
 	if (
 		row.uri !== spaceRecordUri(calendarSpaceUri(group), row.did, GROUP_EVENT_COLLECTION, row.rkey)
@@ -461,7 +469,8 @@ export function indexedEvent(group: string, row: GroupRecord) {
 			collection: GROUP_EVENT_COLLECTION,
 			value: row.value as Record<string, unknown>
 		},
-		row.did
+		row.did,
+		pictures
 	);
 }
 

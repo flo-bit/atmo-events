@@ -96,6 +96,31 @@ describe("a members-only event's page", () => {
 		expect(page.getByRole('link', { name: 'Edit event' }).elements()).toHaveLength(0);
 	});
 
+	it("shows the event's picture from atmo's own route for it, never a public CDN", async () => {
+		const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const data = memberView();
+		Object.assign(data.eventData, {
+			media: [
+				{
+					role: 'thumbnail',
+					content: { $type: 'blob', ref: { $link: cid }, mimeType: 'image/png', size: 1 },
+					aspect_ratio: { width: 1, height: 1 }
+				}
+			]
+		});
+		render(EventPage, { data: data as never });
+		await expect.element(page.getByTestId('private-note')).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')].map((img) => img.getAttribute('src'));
+			expect(sources.some((src) => src?.includes(cid))).toBe(true);
+			// Every picture of the event goes to atmo's own route for it, which serves members only.
+			for (const src of sources.filter((src) => src?.includes(cid)))
+				expect(src).toBe(
+					`/groups/${encodeURIComponent(GROUP)}/events/${encodeURIComponent(GROUP)}/3ksupper/picture/${cid}`
+				);
+		});
+	});
+
 	it("saves a member's RSVP through the server, with the event as they saw it", async () => {
 		render(EventPage, { data: memberView() as never });
 		await page.getByRole('button', { name: 'Going', exact: true }).click();

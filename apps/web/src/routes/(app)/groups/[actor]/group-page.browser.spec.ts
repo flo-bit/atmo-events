@@ -972,6 +972,37 @@ describe('members-only events', () => {
 		expect(setup().elements()).toHaveLength(0);
 	});
 
+	it("are listed with their picture, from atmo's own route for the event, never a public CDN", async () => {
+		const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const picture = {
+			role: 'thumbnail',
+			content: { $type: 'blob', ref: { $link: cid }, mimeType: 'image/png', size: 1 },
+			aspect_ratio: { width: 1, height: 1 }
+		};
+		const byMember = { ...SUPPER, rkey: '3kwalk', did: 'did:plc:alice', media: [picture] };
+		byMember.uri = byMember.uri
+			.replace('3ksupper', '3kwalk')
+			.replace(`/${GROUP}/c`, '/did:plc:alice/c');
+		render(GroupPage, {
+			data: withCalendar(POSTING, 'ready', {
+				...listing('private', [{ ...SUPPER, media: [picture] }, byMember]),
+				postedBy: { 'did:plc:alice': 'Alice' }
+			}) as never
+		});
+		await expect.element(page.getByTestId('members-only-event').first()).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')]
+				.map((img) => decodeURIComponent(img.getAttribute('src') ?? ''))
+				.filter((src) => src.includes(cid));
+			expect(sources.sort()).toEqual(
+				[
+					`/groups/${GROUP}/events/${GROUP}/3ksupper/picture/${cid}`,
+					`/groups/${GROUP}/events/did:plc:alice/3kwalk/picture/${cid}`
+				].sort()
+			);
+		});
+	});
+
 	it.each([
 		['public', /can now be read by more than its members/],
 		['unknown', /couldn.t be checked/]

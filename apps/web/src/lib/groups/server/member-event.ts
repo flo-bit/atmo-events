@@ -11,6 +11,7 @@ import * as v from '@atcute/lexicons/validations';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION } from '../ids';
+import { onlyPictures, picturesOrAsStored } from '../pictures';
 import { holdsMemberEventGrant } from '../scopes';
 import {
 	isKeptOut,
@@ -31,6 +32,8 @@ const REFUSALS = {
 		"atmo doesn't have your permission to write your events in groups yet, so nothing was saved.",
 	'no-calendar':
 		"This group's members-only calendar isn't open to you, so nothing was posted. It may not be turned on, or your role may not let you post there.",
+	'not-a-picture':
+		"A picture on this event can't be used here, so nothing was saved. Try another, or none.",
 	'no-event': "This event isn't there for you anymore, so nothing was saved.",
 	'not-an-event': 'That is not a valid event, so nothing was saved.',
 	'not-private':
@@ -97,12 +100,11 @@ export async function readOwnMembersOnlyEvent(
 
 const isEventImage = (link: unknown) => (link as { name?: unknown } | null)?.name === 'Event Image';
 
-/** What the editor sends (`sent` has no `media`), with the pictures the record already holds put
- *  back as they were. A members-only event takes no image from this editor, which has none to
- *  show, but one posted from atmo.garden may carry one, which saving here must not take away. */
+/** What the editor sends, with the links to pictures the record already holds put back as they
+ *  were: the editor takes none of them, and one posted from atmo.garden may carry some, which
+ *  saving here must not take away. Its `media` is what the editor sends. */
 function keepingPictures(stored: Record<string, unknown>, sent: Record<string, unknown>) {
 	const next = { ...sent };
-	if (stored.media !== undefined) next.media = stored.media;
 	const links = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 	const others = links(next.uris).filter((link) => !isEventImage(link));
 	const images = links(stored.uris).filter(isEventImage);
@@ -122,9 +124,7 @@ export async function putOwnMembersOnlyEvent(
 	if (!holdsMemberEventGrant(caller.scope, groupDid, caller.did))
 		throw new OwnEventRefused('no-grant');
 	const sent: Record<string, unknown> = { ...input.record, $type: GROUP_EVENT_COLLECTION };
-	delete sent.media;
-	// A space record is not validated by the host, and an event with no start is shown nowhere. Any
-	// picture sent is dropped, since the record's own are kept, as they were written.
+	// A space record is not validated by the host, and an event with no start is shown nowhere.
 	if (typeof sent.startsAt !== 'string' || !v.safeParse(eventSchema, sent).ok)
 		throw new OwnEventRefused('not-an-event');
 	const unread = (e: unknown): never => {
@@ -134,6 +134,8 @@ export async function putOwnMembersOnlyEvent(
 	const stored = await readOwnMembersOnlyEvent(caller, groupDid, input.rkey).catch(unread);
 	// Saving keeps what is there; it never makes an event, which is posted where it is made.
 	if (!stored) throw new OwnEventRefused('no-event');
+	if (!picturesOrAsStored(sent.media, stored.value.media))
+		throw new OwnEventRefused('not-a-picture');
 	const calendar = await openCalendar(caller, groupDid).catch(unread);
 	if (!calendar) throw new OwnEventRefused('no-event');
 	const { reader, space, group } = calendar;
@@ -209,9 +211,9 @@ export async function postOwnMembersOnlyEvent(
 	// `self` is the key a private event has in a space of its own.
 	if (input.rkey === 'self') throw new OwnEventRefused('not-an-event');
 	const sent: Record<string, unknown> = { ...input.record, $type: GROUP_EVENT_COLLECTION };
-	delete sent.media;
 	if (typeof sent.startsAt !== 'string' || !v.safeParse(eventSchema, sent).ok)
 		throw new OwnEventRefused('not-an-event');
+	if (!onlyPictures(sent.media)) throw new OwnEventRefused('not-a-picture');
 	const calendar = await openCalendar(caller, groupDid).catch((e) => {
 		console.error(`[groups] a member's own event not posted, calendar unopened: ${errorKind(e)}`);
 		throw refusedFor(e);

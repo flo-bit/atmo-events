@@ -3,6 +3,7 @@
 	import { user } from '#lib/atproto/auth.svelte.js';
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import { createMemberEventAdapter } from '#lib/groups/member-event-adapter.js';
+	import { groupPictureUrl } from '#lib/groups/pictures.js';
 	import { MEMBER_EVENT_SCOPES } from '#lib/groups/scopes.js';
 
 	// A member editing the members-only event they posted in a group's calendar: the person is the
@@ -48,6 +49,7 @@
 		rkey={data.rkey}
 		{adapter}
 		{viewer}
+		mediaUrl={groupPictureUrl(data.group.did, data.author, data.rkey)}
 	/>
 	{#if refused}
 		<div class="-mt-10 px-6 pb-12">

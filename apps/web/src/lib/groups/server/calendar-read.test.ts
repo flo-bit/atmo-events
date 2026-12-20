@@ -133,6 +133,29 @@ describe("a group's members-only events", () => {
 		expect(list?.events[0]).not.toHaveProperty('poster');
 		expect(list?.events[0]).not.toHaveProperty('media');
 	});
+	it("lists a member's read with the pictures an event cites that atmo serves, and no other picture", async () => {
+		const picture = {
+			role: 'thumbnail',
+			content: { $type: 'blob', ref: { $link: ANSWER_CID }, mimeType: 'image/png', size: 1 }
+		};
+		const vector = {
+			role: 'flyer',
+			content: { $type: 'blob', ref: { $link: ANSWER_CID }, mimeType: 'image/svg+xml', size: 1 }
+		};
+		calendar.state.events.set('r1', {
+			...event('Supper'),
+			poster: 'https://elsewhere.example/p.png',
+			media: [picture, vector],
+			uris: [{ uri: 'https://elsewhere.example/i.png', name: 'Event Image' }]
+		});
+		const list = await listMembersOnlyEvents(bob(), PINNED);
+		expect(list?.events[0]).toMatchObject({ media: [picture], uris: [] });
+		expect(list?.events[0]).not.toHaveProperty('poster');
+		// Through a link, which the picture route does not serve, there is none to show.
+		calendar.state.readers.add('group');
+		const asGroup = await listMembersOnlyEvents(calendar.writer(), PINNED);
+		expect(asGroup?.events[0]).not.toHaveProperty('media');
+	});
 	it('reports a truncated snapshot', async () => {
 		for (let i = 0; i < MEMBERS_ONLY_LIST_LIMIT; i++)
 			calendar.state.events.set('r' + (i + 2), event('Test'));

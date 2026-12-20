@@ -16,9 +16,10 @@ function nothingElse(): never {
 
 /** The in-app adapter for a member posting, or changing, an event of their own in the group's
  *  calendar (`mode`): the save goes to the server, which writes their own record there with their
- *  own session, never as the group and never to the public repo. Nothing is removed or uploaded
- *  here: the event is members-only, so it takes no image, and it stays where it was posted. A
- *  refusal the server explains (a 409) goes to `onRefused`, in its words, for the page to show
+ *  own session, never as the group and never to the public repo. Nothing is removed here, and the
+ *  event stays where it was posted. A picture is uploaded to the person's own server as any is,
+ *  and only the event's record in the calendar space cites it, so it is given out only to the
+ *  people who may read the space (`./pictures.ts`). A refusal the server explains (a 409) goes to `onRefused`, in its words, for the page to show
  *  beside the editor. */
 export function createMemberEventAdapter(
 	groupDid: string,
@@ -51,7 +52,7 @@ export function createMemberEventAdapter(
 	return {
 		...createInAppAdapter({ viewer }),
 		linkedRecords: undefined,
-		features: { delete: false, recurring: false, images: false, visibility: false },
+		features: { delete: false, recurring: false, images: true, visibility: false },
 		async putRecord({ collection, rkey, record }) {
 			const { uri } = await save(collection, rkey, record);
 			return { uri };
@@ -62,7 +63,6 @@ export function createMemberEventAdapter(
 			return save(collection, rkey, record);
 		},
 		deleteRecord: nothingElse,
-		uploadBlob: nothingElse,
 		onSaved({ rkey }) {
 			goto(
 				resolve('/(app)/groups/[actor]/events/[author]/[rkey]', {
