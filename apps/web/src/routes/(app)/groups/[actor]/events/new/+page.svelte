@@ -12,6 +12,19 @@
 {#if data.canPostAs.group && data.canPostAs.member}
 	<PostAs groupDid={data.group.did} groupName={data.group.name} current={data.postingAs} />
 {/if}
+<!-- One line under the choice, the same shape in both ways; with nothing to choose, only for a member's own. -->
+{#if (data.canPostAs.group && data.canPostAs.member) || data.postingAs === 'me'}
+	<p
+		class="text-base-600 dark:text-base-400 mx-auto max-w-3xl px-6 pt-3 text-sm"
+		data-testid="post-as-note"
+	>
+		{#if data.postingAs === 'me'}
+			Only you can edit it; admins can take it down.
+		{:else}
+			Admins who can post for the group can edit it.
+		{/if}
+	</p>
+{/if}
 {#if data.postingAs === 'me'}
 	<NewOwnEvent {data} />
 {:else}
