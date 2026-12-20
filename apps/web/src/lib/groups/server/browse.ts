@@ -58,13 +58,16 @@ export interface UpcomingPage {
 }
 
 /** One page of the groups with an event coming; on the first, the servers too. */
-export async function browseUpcoming(cursor: string | null = null): Promise<UpcomingPage> {
+export async function browseUpcoming(
+	cursor: string | null = null,
+	{ servers: withServers = true }: { servers?: boolean } = {}
+): Promise<UpcomingPage> {
 	const [page, servers] = await Promise.all([
 		listUpcomingGroups(cursor).catch((e) => {
 			console.error(`[groups] the groups with events coming could not be read: ${errorKind(e)}`);
 			return null;
 		}),
-		cursor
+		cursor || !withServers
 			? []
 			: listGroupServers().catch((e) => {
 					console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
@@ -87,6 +90,22 @@ export async function browseUpcoming(cursor: string | null = null): Promise<Upco
 		}),
 		serversUnavailable: servers === null,
 		unavailable: page === null
+	};
+}
+
+/** The servers with declared groups, each with its counts, for the page that lists groups by host;
+ *  `unavailable` when they could not be read. */
+export async function browseServers(): Promise<{ servers: ServerEntry[]; unavailable: boolean }> {
+	const servers = await listGroupServers().catch((e) => {
+		console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
+		return null;
+	});
+	return {
+		servers: (servers ?? []).flatMap(({ server, groups, upcoming }) => {
+			const origin = serverOrigin(server);
+			return origin ? [{ server: origin, host: new URL(origin).host, groups, upcoming }] : [];
+		}),
+		unavailable: servers === null
 	};
 }
 

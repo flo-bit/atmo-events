@@ -4,10 +4,12 @@ import { holdsParticipate } from '#lib/groups/scopes.js';
 import {
 	browseDeclared,
 	browseLinked,
-	browseUpcoming,
+	browseServers,
 	yourGroups
 } from '#lib/groups/server/browse.js';
+import { listDirectory } from '#lib/groups/server/directory-list.js';
 import { searchTerm, serverOrigin } from '#lib/groups/server/declared.js';
+import { errorKind } from '#lib/groups/server/xrpc.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
 import { newGroupUrl } from '#lib/groups/server/host-api.js';
 import { groupSignInAvailable } from '#lib/groups/server/sign-in.js';
@@ -41,15 +43,22 @@ export async function load({ locals, url, setHeaders }) {
 	if (asked !== null && !server) error(404, 'Not found');
 	const q = searchTerm(url.searchParams.get('q'));
 	const cursor = url.searchParams.get('cursor');
-	// One server's groups, or a search's, newest first; otherwise those with an event coming.
-	const declared = Boolean(server || q);
+	// One server's groups (the old list, with its own search), the servers themselves, or, by
+	// default, the directory of groups with the groups that have an event coming above it.
+	const view = server ? 'server' : url.searchParams.get('by') === 'host' ? 'host' : 'directory';
 	const canLink = Boolean(locals.did) && groupSignInAvailable();
-	// The person's own groups lead the whole list's first page.
-	const firstPage = !declared && !cursor;
+	// The person's own groups lead the first page of the directory.
+	const firstPage = view === 'directory' && !cursor;
 	const person = firstPage && locals.did ? await callerSession(locals.session ?? null) : null;
-	const [upcoming, found, own, linked] = await Promise.all([
-		declared ? null : browseUpcoming(cursor),
-		declared ? browseDeclared({ cursor, server, q }) : null,
+	const [found, listed, hosts, own, linked] = await Promise.all([
+		view === 'server' ? browseDeclared({ cursor, server, q }) : null,
+		view === 'directory'
+			? listDirectory({ query: q, cursor }).catch((e) => {
+					console.error(`[groups] the directory could not be read: ${errorKind(e)}`);
+					return null;
+				})
+			: null,
+		view === 'host' ? browseServers() : null,
 		person ? yourGroups(person) : null,
 		firstPage && locals.did ? browseLinked(locals.did) : []
 	]);
@@ -60,20 +69,24 @@ export async function load({ locals, url, setHeaders }) {
 	const host = server ? new URL(server).host : null;
 	const link = url.searchParams.get('link');
 	return {
-		pageTitle: host ? `Groups at ${host}` : 'Groups',
+		pageTitle: host ? `Groups at ${host}` : view === 'host' ? 'Groups by host' : 'Groups',
 		pageDescription: 'Groups on atmo and the events they host.',
 		server: server && host ? { origin: server, host } : null,
 		/** What was searched for, as searched; null for no search. */
 		q,
-		/** The groups with an event coming, on the whole list. */
-		upcoming: upcoming?.groups ?? [],
-		/** On its first page: every server with declared groups, and its counts. */
-		servers: upcoming?.servers ?? [],
-		serversUnavailable: Boolean(upcoming?.serversUnavailable),
-		/** One server's groups, or a search's. */
+		/** Which list: the directory of groups, one server's, or the servers. */
+		view,
+		/** The directory's page, groups with events first; searched, if `q`. */
+		directory: listed?.groups ?? [],
+		/** The directory could not be read. */
+		directoryUnavailable: view === 'directory' && listed === null,
+		/** On the page by host: every server with declared groups, and its counts. */
+		servers: hosts?.servers ?? [],
+		serversUnavailable: Boolean(hosts?.unavailable),
+		/** One server's groups. */
 		groups: found?.groups ?? [],
-		cursor: (upcoming ?? found)?.cursor ?? null,
-		unavailable: Boolean((upcoming ?? found)?.unavailable),
+		cursor: (listed ?? found)?.cursor ?? null,
+		unavailable: Boolean(found?.unavailable),
 		canLink,
 		/** Where a group is made: the group host's own page. */
 		newGroupUrl: newGroupUrl(),
