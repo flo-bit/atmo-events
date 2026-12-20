@@ -47,8 +47,8 @@ export async function load({ locals, url, setHeaders }) {
 	// default, the directory of groups with the groups that have an event coming above it.
 	const view = server ? 'server' : url.searchParams.get('by') === 'host' ? 'host' : 'directory';
 	const canLink = Boolean(locals.did) && groupSignInAvailable();
-	// The person's own groups lead the first page of the directory.
-	const firstPage = view === 'directory' && !cursor;
+	// The person's own groups lead the first page of the whole directory, not a search's.
+	const firstPage = view === 'directory' && !cursor && !q;
 	const person = firstPage && locals.did ? await callerSession(locals.session ?? null) : null;
 	const [found, listed, hosts, own, linked] = await Promise.all([
 		view === 'server' ? browseDeclared({ cursor, server, q }) : null,
