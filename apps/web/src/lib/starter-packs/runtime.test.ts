@@ -92,6 +92,52 @@ describe('starter-pack background work', () => {
 			vi.useRealTimers();
 		}
 	});
+	it('isolates bare pack 5xx responses and resets the streak on success', async () => {
+		mocks.mappings.mockResolvedValue(
+			['large', 'small', 'other', 'last'].map((event) => ({ event }))
+		);
+		mocks.reconcile.mockImplementation(async (event: string) => {
+			if (event === 'large' || event === 'other')
+				throw new RepositoryRejection('write', { status: 502, headers: new Headers() });
+		});
+		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		expect(mocks.reconcile.mock.calls.map(([event]) => event)).toEqual([
+			'large',
+			'small',
+			'other',
+			'last'
+		]);
+		expect(state.has('packs:v1:bot.test:until')).toBe(false);
+	});
+	it('opens the circuit after two consecutive server errors on distinct packs', async () => {
+		mocks.mappings.mockResolvedValue(['a', 'b', 'c'].map((event) => ({ event })));
+		mocks.reconcile
+			.mockRejectedValueOnce(
+				new RepositoryRejection('metadata', { status: 500, headers: new Headers() })
+			)
+			.mockRejectedValueOnce(
+				new RepositoryRejection('write', { status: 502, headers: new Headers() })
+			);
+		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		expect(mocks.reconcile).toHaveBeenCalledTimes(2);
+		expect(state.has('packs:v1:bot.test:until')).toBe(true);
+		await syncEventStarterPacks(env, DB);
+		expect(mocks.getBotHandle).toHaveBeenCalledOnce();
+	});
+	it.each([
+		['commit', 503, ''],
+		['items', 502, ''],
+		['write', 503, '900'],
+		['write', 403, '']
+	] as const)('stops immediately on shared %s %i backpressure', async (stage, status, retry) => {
+		mocks.mappings.mockResolvedValue([{ event: 'a' }, { event: 'b' }]);
+		mocks.reconcile.mockRejectedValueOnce(
+			new RepositoryRejection(stage, { status, headers: new Headers({ 'Retry-After': retry }) })
+		);
+		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		expect(mocks.reconcile).toHaveBeenCalledOnce();
+		expect(state.has('packs:v1:bot.test:until')).toBe(true);
+	});
 	it('does not replace a visible longer cooldown or shorten its TTL after overlapping checks', async () => {
 		mocks.mappings.mockResolvedValue([{ event: 'first' }]);
 		let release!: () => void;

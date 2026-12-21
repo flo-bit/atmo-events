@@ -117,6 +117,7 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 					.filter((m) => next[m.key].attempted <= now - REFRESH_INTERVAL_MS)
 					.sort((a, b) => next[a.key].attempted - next[b.key].attempted);
 				stats.due = due.length;
+				let previousServerFailure: string | undefined;
 				for (const mapping of due.slice(0, MAX_PACKS_PER_RUN)) {
 					signal.throwIfAborted();
 					if (stopAt - Date.now() < MIN_START_MS) {
@@ -128,12 +129,26 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 					const hint = next[mapping.key];
 					try {
 						await packs.reconcile(mapping.event, signal);
+						previousServerFailure = undefined;
 						hint.synced = Date.now();
 						stats.synced++;
 					} catch (error) {
 						stats.failed++;
 						stage = packs.stage;
-						if (error instanceof RepositoryRejection && error.shared) throw error;
+						// A bare 5xx for one record or write may be deterministic for that
+						// pack. Stop after two consecutive distinct failures, or immediately
+						// for repository-wide requests, denial or explicit backpressure.
+						if (error instanceof RepositoryRejection && error.shared) {
+							if (
+								error.category !== 'server' ||
+								error.retryMs > 0 ||
+								!['mapping', 'metadata', 'write'].includes(error.stage) ||
+								(previousServerFailure !== undefined && previousServerFailure !== mapping.key)
+							) {
+								throw error;
+							}
+							previousServerFailure = mapping.key;
+						} else previousServerFailure = undefined;
 						signal.throwIfAborted();
 						reportFailure(stage, error);
 					} finally {
