@@ -13,7 +13,6 @@ import {
 	listGroupServers,
 	groupHostOrigin,
 	heldAtGroupHost,
-	listUpcomingGroups,
 	readGroupLabels,
 	resolveGroup
 } from './group';
@@ -21,15 +20,6 @@ import { ACTOR_GROUPS_MAX, groups, hostBlocked } from './groups';
 import { within } from './limits';
 import { linkedGroups } from './sign-in';
 import { errorKind, hostLacksMethod } from './xrpc';
-
-export interface UpcomingEntry {
-	did: string;
-	name: string;
-	handle: string | null;
-	/** Where its picture is served, as cached with its name; left out when it has none. */
-	avatar?: string;
-	next: { title: string; startsAt: string };
-}
 
 /** Where a group's picture is served, by the CID cached for it, if any. */
 const pictureOf = (did: string, cid: string | undefined) =>
@@ -42,51 +32,6 @@ export interface ServerEntry {
 	host: string;
 	groups: number;
 	upcoming: number;
-}
-
-export interface UpcomingPage {
-	groups: UpcomingEntry[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-	/** On the first page: every server with declared groups. */
-	servers: ServerEntry[];
-	/** On the first page: the servers could not be read. */
-	serversUnavailable: boolean;
-	/** The index did not answer. */
-	unavailable: boolean;
-}
-
-/** One page of the groups with an event coming; on the first, the servers too. */
-export async function browseUpcoming(cursor: string | null = null): Promise<UpcomingPage> {
-	const [page, servers] = await Promise.all([
-		listUpcomingGroups(cursor).catch((e) => {
-			console.error(`[groups] the groups with events coming could not be read: ${errorKind(e)}`);
-			return null;
-		}),
-		cursor
-			? []
-			: listGroupServers().catch((e) => {
-					console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
-					return null;
-				})
-	]);
-	return {
-		groups: (page?.groups ?? []).map(({ did, name, handle, avatar, next }) => ({
-			did,
-			name: name ?? handle ?? did,
-			handle,
-			...pictureOf(did, avatar),
-			next: { title: next.title, startsAt: next.startsAt }
-		})),
-		cursor: page?.cursor ?? null,
-		servers: (servers ?? []).flatMap(({ server, groups, upcoming }) => {
-			// A server the list could not link to its own page is left out.
-			const origin = serverOrigin(server);
-			return origin ? [{ server: origin, host: new URL(origin).host, groups, upcoming }] : [];
-		}),
-		serversUnavailable: servers === null,
-		unavailable: page === null
-	};
 }
 
 /** The servers with declared groups, each with its counts, for the page that lists groups by host;

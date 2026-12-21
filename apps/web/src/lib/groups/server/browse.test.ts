@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	listUpcomingGroups: vi.fn(),
 	listGroupServers: vi.fn(),
 	readGroupLabels: vi.fn(),
 	resolveGroup: vi.fn(),
@@ -12,7 +11,6 @@ const mocks = vi.hoisted(() => ({
 	heldAtGroupHost: vi.fn()
 }));
 vi.mock('./group', () => ({
-	listUpcomingGroups: mocks.listUpcomingGroups,
 	listGroupServers: mocks.listGroupServers,
 	readGroupLabels: mocks.readGroupLabels,
 	resolveGroup: mocks.resolveGroup,
@@ -36,19 +34,12 @@ vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 
 import { env } from 'cloudflare:workers';
 import { GroupsError } from '@atmo-dev/groups';
-import { browseLinked, browseUpcoming, yourGroups, YOUR_GROUPS_LIMIT_MS } from './browse';
+import { browseLinked, browseServers, yourGroups, YOUR_GROUPS_LIMIT_MS } from './browse';
 import type { GroupLabel } from './declared';
-
-const next = (title: string) => ({
-	uri: `at://x/e/${title}`,
-	title,
-	startsAt: '2030-01-01T00:00:00.000Z'
-});
 
 beforeEach(() => {
 	vi.resetAllMocks();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.listUpcomingGroups.mockResolvedValue({ groups: [], cursor: null });
 	mocks.listGroupServers.mockResolvedValue([]);
 	mocks.readGroupLabels.mockResolvedValue(new Map());
 });
@@ -82,72 +73,23 @@ const named = (
 	pds: 'https://host.example'
 });
 
-describe('browseUpcoming', () => {
-	it('gives a group the address of the picture cached for it', async () => {
-		mocks.listUpcomingGroups.mockResolvedValue({
-			groups: [
-				{ did: 'did:plc:a', handle: null, name: 'A', avatar: CID, next: next('one') },
-				{ did: 'did:plc:b', handle: null, name: 'B', next: next('two') }
-			],
-			cursor: null
-		});
-		const { groups } = await browseUpcoming();
-		expect(groups.map((group) => group.avatar)).toEqual([picture('did:plc:a'), undefined]);
-	});
-
-	it('names each group by its cached name, else its handle, else its DID', async () => {
-		mocks.listUpcomingGroups.mockResolvedValue({
-			groups: [
-				{
-					did: 'did:plc:a',
-					server: 'https://a.example',
-					handle: 'a.example',
-					name: 'Knitters',
-					next: next('Purl')
-				},
-				{
-					did: 'did:plc:b',
-					server: 'https://a.example',
-					handle: 'b.example',
-					name: null,
-					next: next('Ride')
-				},
-				{ did: 'did:plc:c', server: '', handle: null, name: null, next: next('Walk') }
-			],
-			cursor: 'c2'
-		});
-		const page = await browseUpcoming();
-		expect(page.groups.map((g) => [g.did, g.name, g.next.title])).toEqual([
-			['did:plc:a', 'Knitters', 'Purl'],
-			['did:plc:b', 'b.example', 'Ride'],
-			['did:plc:c', 'did:plc:c', 'Walk']
-		]);
-		expect(page).toMatchObject({ cursor: 'c2', unavailable: false });
-	});
-
-	it("names the servers by host on the first page only, leaving out one it couldn't link to", async () => {
+describe('browseServers', () => {
+	it("names the servers by host, leaving out one it couldn't link to", async () => {
 		mocks.listGroupServers.mockResolvedValue([
 			{ server: 'https://pds.example:8443', groups: 4, upcoming: 1 },
 			{ server: 'https://pds.example:443', groups: 2, upcoming: 0 }
 		]);
-		expect((await browseUpcoming()).servers).toEqual([
-			{ server: 'https://pds.example:8443', host: 'pds.example:8443', groups: 4, upcoming: 1 }
-		]);
-		expect((await browseUpcoming('c2')).servers).toEqual([]);
-		expect(mocks.listGroupServers).toHaveBeenCalledOnce();
-		expect(mocks.listUpcomingGroups).toHaveBeenLastCalledWith('c2');
-	});
-
-	it('says when the index did not answer, and when the servers cannot be read, still listing', async () => {
-		mocks.listUpcomingGroups.mockRejectedValueOnce(new Error('down'));
-		expect(await browseUpcoming()).toMatchObject({ groups: [], cursor: null, unavailable: true });
-		mocks.listGroupServers.mockRejectedValueOnce(new Error('down'));
-		expect(await browseUpcoming()).toMatchObject({
-			servers: [],
-			serversUnavailable: true,
+		expect(await browseServers()).toEqual({
+			servers: [
+				{ server: 'https://pds.example:8443', host: 'pds.example:8443', groups: 4, upcoming: 1 }
+			],
 			unavailable: false
 		});
-		expect(await browseUpcoming()).toMatchObject({ serversUnavailable: false });
+	});
+
+	it('says when the servers cannot be read', async () => {
+		mocks.listGroupServers.mockRejectedValueOnce(new Error('down'));
+		expect(await browseServers()).toEqual({ servers: [], unavailable: true });
 	});
 });
 

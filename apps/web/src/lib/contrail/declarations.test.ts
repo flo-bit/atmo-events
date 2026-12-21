@@ -14,9 +14,7 @@ import {
 	groupServers,
 	NEXT_EVENT_LOOKAHEAD,
 	PROFILE_FRESH_MS,
-	storeNextEvents,
-	UPCOMING_PER_SERVER,
-	upcomingGroups
+	storeNextEvents
 } from '../groups/server/declared';
 
 /** What this site's group host answers to listRepos: the accounts it holds. */
@@ -167,62 +165,15 @@ function planned(db: Database) {
 	return { spy, plans };
 }
 
-async function allPages(db: Database) {
-	const pages: string[][] = [];
-	let cursor: string | null = null;
-	do {
-		const page = await upcomingGroups(db, NOW, cursor);
-		pages.push(page.groups.map((group) => group.did));
-		cursor = page.cursor;
-	} while (cursor && pages.length < 20);
-	return pages;
-}
+/** The groups the scheduled job stored a next event for, by DID, with that event's key. */
+const storedNext = async (db: Database) =>
+	(
+		await db
+			.prepare('SELECT did, uri FROM group_next_events ORDER BY did')
+			.all<{ did: string; uri: string }>()
+	).results?.map(({ did, uri }) => [did, uri.slice(uri.lastIndexOf('/') + 1)]);
 
-describe('the groups with an event coming', () => {
-	it('lists them by their next event, soonest first, named by cached name or handle', async () => {
-		const db = await setup();
-		await declare(db, 'did:plc:later', { handle: 'later.example' });
-		await event(db, 'did:plc:later', 'past', at(-60));
-		await event(db, 'did:plc:later', 'far', at(600));
-		await event(db, 'did:plc:later', 'next', at(30));
-		await declare(db, 'did:plc:soon', { pds: 'https://b.example', handle: 'handle.invalid' });
-		await event(db, 'did:plc:soon', 'one', at(5));
-		await cacheProfile(db, 'did:plc:soon', { name: 'Riders', description: null, handle: null });
-		await declare(db, 'did:plc:unresolved', { pds: null });
-		await event(db, 'did:plc:unresolved', 'one', at(10));
-		await storeNextEvents(db, NOW);
-
-		const page = await upcomingGroups(db, NOW);
-		expect(page.groups).toEqual([
-			{
-				did: 'did:plc:soon',
-				server: 'https://b.example',
-				handle: null,
-				name: 'Riders',
-				next: { uri: `at://did:plc:soon/${EVENT}/one`, title: 'one event', startsAt: at(5) }
-			},
-			{
-				did: 'did:plc:unresolved',
-				server: '',
-				handle: null,
-				name: null,
-				next: {
-					uri: `at://did:plc:unresolved/${EVENT}/one`,
-					title: 'one event',
-					startsAt: at(10)
-				}
-			},
-			{
-				did: 'did:plc:later',
-				server: 'https://a.example',
-				handle: 'later.example',
-				name: null,
-				next: { uri: `at://did:plc:later/${EVENT}/next`, title: 'next event', startsAt: at(30) }
-			}
-		]);
-		expect(page.cursor).toBeNull();
-	});
-
+describe('the groups with an event coming, as the servers list counts them', () => {
 	it('leaves out groups with only past events, hidden ones, and events the list does not count', async () => {
 		const db = await setup();
 		await declare(db, 'did:plc:past');
@@ -247,10 +198,7 @@ describe('the groups with an event coming', () => {
 		await hide(db, `at://did:plc:moderated/${EVENT}/taken-down`);
 		await storeNextEvents(db, NOW);
 
-		const page = await upcomingGroups(db, NOW);
-		expect(page.groups.map((group) => [group.did, group.next.title])).toEqual([
-			['did:plc:moderated', 'kept event']
-		]);
+		expect(await storedNext(db)).toEqual([['did:plc:moderated', 'kept']]);
 		expect(await groupServers(db, NOW)).toEqual([
 			{ server: 'https://a.example', groups: 4, upcoming: 1 }
 		]);
@@ -273,54 +221,23 @@ describe('the groups with an event coming', () => {
 		await event(db, 'did:plc:within', 'shown', at(500));
 		await storeNextEvents(db, NOW);
 
-		const page = await upcomingGroups(db, NOW);
-		expect(page.groups.map((group) => [group.did, group.next.title])).toEqual([
-			['did:plc:within', 'shown event']
-		]);
+		expect(await storedNext(db)).toEqual([['did:plc:within', 'shown']]);
 		expect(await groupServers(db, NOW)).toEqual([
 			{ server: 'https://a.example', groups: 2, upcoming: 1 }
 		]);
 		// Once enough of the hidden ones have started, the shown one counts.
 		const later = new Date(Date.parse(at(2))).toISOString();
 		await storeNextEvents(db, later);
-		expect((await upcomingGroups(db, later)).groups.map((group) => group.did)).toEqual([
-			'did:plc:flood',
-			'did:plc:within'
+		expect(await storedNext(db)).toEqual([
+			['did:plc:flood', 'shown'],
+			['did:plc:within', 'shown']
+		]);
+		expect(await groupServers(db, later)).toEqual([
+			{ server: 'https://a.example', groups: 2, upcoming: 2 }
 		]);
 	});
 
-	it.each([
-		{ servers: 'a server', server: 'https://busy.example' },
-		// groupsAt declares an account with no identity when its server is ''.
-		{ servers: 'accounts not resolved, as one server,', server: '' }
-	])(
-		`leaves the groups of $servers past ${UPCOMING_PER_SERVER} for the next page, and pages through the rest`,
-		async ({ server }) => {
-			const db = await setup();
-			const busy = await groupsAt(db, server, 'b', 40, 1);
-			const quiet = await groupsAt(db, 'https://quiet.example', 'q', 3, 500);
-			await storeNextEvents(db, NOW);
-
-			const pages = await allPages(db);
-			expect(pages).toEqual([[...busy.slice(0, 15), ...quiet], busy.slice(15, 30), busy.slice(30)]);
-			// Accounts not resolved yet have no server row to send anyone to.
-			expect(await groupServers(db, NOW)).toEqual([
-				...(server ? [{ server, groups: 40, upcoming: 40 }] : []),
-				{ server: 'https://quiet.example', groups: 3, upcoming: 3 }
-			]);
-		}
-	);
-
-	/** Every group on the pages, once each: what repeats, and what is missing of `expected`. */
-	const onceEach = (pages: string[][], expected: string[]) => {
-		const seen = pages.flat();
-		return {
-			repeated: seen.filter((did, i) => seen.indexOf(did) !== i),
-			missing: expected.filter((did) => !seen.includes(did))
-		};
-	};
-
-	it('lists no group whose declaration is gone, by the name cached for it before', async () => {
+	it('counts no group whose declaration is gone, by the name cached for it before', async () => {
 		const db = await setup();
 		// Made private or unlisted since its name was cached: its group host took the declaration
 		// down, and the index has heard.
@@ -335,76 +252,8 @@ describe('the groups with an event coming', () => {
 			"INSERT INTO identities (did, handle, pds, resolved_at) VALUES ('did:plc:private', 'knit.example', 'https://a.example', 1)"
 		);
 		await storeNextEvents(db, NOW);
-		expect((await upcomingGroups(db, NOW)).groups).toEqual([]);
+		expect(await storedNext(db)).toEqual([]);
 		expect(await groupServers(db, NOW)).toEqual([]);
-	});
-
-	it.each([
-		{
-			between: 'a group’s next event starts',
-			// The first two of the busy server's events have started by the time page 2 is read.
-			change: async () => at(2.5),
-			added: [] as string[]
-		},
-		{
-			between: 'groups and events are added',
-			change: async (db: Database, busy: string[]) => {
-				// A group of the busy server's with an event sooner than all of them, and one later.
-				await declare(db, 'did:plc:b-sooner', { pds: 'https://busy.example' });
-				await event(db, 'did:plc:b-sooner', 'e', at(0.5));
-				await declare(db, 'did:plc:o-later', { pds: 'https://other.example' });
-				await event(db, 'did:plc:o-later', 'e', at(500));
-				// And a new event sooner than its next for a group page 1 showed.
-				await event(db, busy[3], 'sooner', at(0.25));
-				// The job runs before the next page is read.
-				await storeNextEvents(db, NOW);
-				return NOW;
-			},
-			added: ['did:plc:o-later']
-		}
-	])(
-		'shows each group once when $between between one page and the next',
-		async ({ change, added }) => {
-			const db = await setup();
-			const busy = await groupsAt(db, 'https://busy.example', 'b', 20, 1);
-			const other = await groupsAt(db, 'https://other.example', 'o', 20, 100);
-			await storeNextEvents(db, NOW);
-			const first = await upcomingGroups(db, NOW);
-			expect(first.groups.map((group) => group.did)).toEqual([
-				...busy.slice(0, 15),
-				...other.slice(0, 15)
-			]);
-			const asOf = await change(db, busy);
-			const pages = [first.groups.map((group) => group.did)];
-			let cursor = first.cursor;
-			while (cursor && pages.length < 5) {
-				const page = await upcomingGroups(db, asOf, cursor);
-				pages.push(page.groups.map((group) => group.did));
-				cursor = page.cursor;
-			}
-			expect(cursor).toBeNull();
-			expect(onceEach(pages, [...busy, ...other, ...added])).toEqual({ repeated: [], missing: [] });
-			// One placed before where page 1 ended shows on none of the pages after it.
-			expect(pages.flat()).not.toContain('did:plc:b-sooner');
-		}
-	);
-
-	it('takes a page after the first only as of a time in the day before now, so a crafted one lists no past events', async () => {
-		const db = await setup();
-		// A group whose only event started 30 hours ago.
-		await groupsAt(db, 'https://a.example', 'p', 1, -60 * 30);
-		const [soon] = await groupsAt(db, 'https://a.example', 's', 1, 10);
-		await storeNextEvents(db, NOW);
-		const cursor = (when: string) =>
-			btoa(JSON.stringify({ at: when, last: ['', ''], behind: {} })).replace(/=+$/, '');
-		const listed = async (when: string) =>
-			(await upcomingGroups(db, NOW, cursor(when))).groups.map((group) => group.did);
-		expect(await listed(at(-60 * 31))).toEqual([soon]);
-		expect(await listed(at(-60 * 48))).toEqual([soon]);
-		expect(await listed(at(60))).toEqual([soon]);
-		// An honest one, read some minutes before, is taken as it is.
-		expect(await listed(at(-60 * 20))).toEqual([soon]);
-		expect(await listed(at(-60 * 23 - 59))).toEqual([soon]);
 	});
 
 	it('finds each next event in one step of an index, and reads only the declarations whole', async () => {
@@ -418,11 +267,10 @@ describe('the groups with an event coming', () => {
 		expect(job).toContain('SEARCH e USING INDEX sqlite_autoindex_records_event_1 (uri=?)');
 		expect(job.filter((step) => step.startsWith('SCAN d'))).toEqual(['SCAN d']);
 		expect(job.filter((step) => /^SCAN (e|i|mh)\b/.test(step))).toEqual([]);
-		await upcomingGroups(spy, NOW);
 		await groupServers(spy, NOW);
-		expect(plans).toHaveLength(2);
+		expect(plans).toHaveLength(1);
 		for (const plan of plans) {
-			// A page's: each group's stored next event by its key, and that event by its key.
+			// The servers list's: each group's stored next event by its key, and that event by its key.
 			expect(plan).toContain('SEARCH ne USING INDEX sqlite_autoindex_group_next_events_1 (did=?)');
 			expect(plan).toContain('SEARCH e USING INDEX sqlite_autoindex_records_event_1 (uri=?)');
 			expect(plan.filter((step) => step.startsWith('SCAN d'))).toEqual(['SCAN d']);
@@ -433,7 +281,7 @@ describe('the groups with an event coming', () => {
 });
 
 describe('the next events the scheduled job stores', () => {
-	it("lists each group by the next event the job stored for it, and reads no group's events to find it", async () => {
+	it("counts each group by the next event the job stored for it, and reads no group's events to find it", async () => {
 		const db = await setup();
 		const [first, second] = await groupsAt(db, 'https://a.example', 'a', 2, 10);
 		await storeNextEvents(db, NOW);
@@ -443,24 +291,25 @@ describe('the next events the scheduled job stores', () => {
 		await event(db, 'did:plc:new', 'e', at(1));
 		await event(db, second, 'sooner', at(2));
 		const { spy, plans } = planned(db);
-		const listed = async () =>
-			(await upcomingGroups(spy, NOW)).groups.map((group) => [group.did, group.next.startsAt]);
-		expect(await listed()).toEqual([
-			[first, at(10)],
-			[second, at(11)]
-		]);
 		expect(await groupServers(spy, NOW)).toEqual([
 			{ server: 'https://a.example', groups: 3, upcoming: 2 }
 		]);
 		for (const plan of plans) {
 			expect(plan.filter((step) => /idx_event_did/.test(step))).toEqual([]);
 		}
+		expect(await storedNext(db)).toEqual([
+			[first, 'e'],
+			[second, 'e']
+		]);
 		// The job's next run finds them.
 		await storeNextEvents(db, NOW);
-		expect(await listed()).toEqual([
-			['did:plc:new', at(1)],
-			[second, at(2)],
-			[first, at(10)]
+		expect(await storedNext(db)).toEqual([
+			[first, 'e'],
+			[second, 'sooner'],
+			['did:plc:new', 'e']
+		]);
+		expect(await groupServers(db, NOW)).toEqual([
+			{ server: 'https://a.example', groups: 3, upcoming: 3 }
 		]);
 	});
 
@@ -492,22 +341,20 @@ describe("this site's own group host", () => {
 		const real = await groupsAt(db, HOME, 'r', 3, 50);
 		// Accounts whose DID documents name the host, each with an event sooner than any real group.
 		const claims = await groupsAt(db, HOME, 'x', 30, 1);
-		const elsewhere = await groupsAt(db, 'https://other.example', 'o', 2, 60);
+		await groupsAt(db, 'https://other.example', 'o', 2, 60);
 		await storeNextEvents(db, NOW);
 		const home = { origin: HOME, held: real };
 
-		const page = await upcomingGroups(db, NOW, null, home);
-		expect(page.groups.map((group) => group.did)).toEqual([...real, ...elsewhere]);
-		expect(page.cursor).toBeNull();
 		expect(await groupServers(db, NOW, undefined, home)).toEqual([
 			{ server: HOME, groups: 3, upcoming: 3 },
 			{ server: 'https://other.example', groups: 2, upcoming: 2 }
 		]);
-		// Without asking the host, they would have taken its places and its row.
-		const unasked = await upcomingGroups(db, NOW);
-		expect(unasked.groups.slice(0, UPCOMING_PER_SERVER)).toEqual(
-			claims.slice(0, UPCOMING_PER_SERVER).map((did) => expect.objectContaining({ did }))
-		);
+		// Without asking the host, they would have counted in its row.
+		expect((await groupServers(db, NOW))[0]).toEqual({
+			server: HOME,
+			groups: real.length + claims.length,
+			upcoming: real.length + claims.length
+		});
 	});
 
 	it('takes as many accounts as the host may say it holds, in values the database accepts', async () => {
@@ -535,9 +382,6 @@ describe("this site's own group host", () => {
 				} as ReturnType<Database['prepare']>;
 			}
 		};
-		expect((await upcomingGroups(spy, NOW, null, home)).groups.map((group) => group.did)).toEqual(
-			real
-		);
 		expect(await groupServers(spy, NOW, undefined, home)).toEqual([
 			{ server: HOME, groups: 2, upcoming: 2 }
 		]);
@@ -547,15 +391,12 @@ describe("this site's own group host", () => {
 		expect(longest).toBeLessThanOrEqual(1_000_000);
 	});
 
-	it('shows none of the groups that name it while it has not said which it holds', async () => {
+	it('counts none of the groups that name it while it has not said which it holds', async () => {
 		const db = await setup();
 		await groupsAt(db, HOME, 'r', 3, 1);
-		const elsewhere = await groupsAt(db, 'https://other.example', 'o', 2, 60);
+		await groupsAt(db, 'https://other.example', 'o', 2, 60);
 		await storeNextEvents(db, NOW);
 		const home = { origin: HOME, held: [] };
-		expect((await upcomingGroups(db, NOW, null, home)).groups.map((group) => group.did)).toEqual(
-			elsewhere
-		);
 		expect(await groupServers(db, NOW, undefined, home)).toEqual([
 			{ server: 'https://other.example', groups: 2, upcoming: 2 }
 		]);
@@ -1103,10 +944,7 @@ describe('what a list shows of a group', () => {
 			checkedAt: CHECKED
 		});
 		await declare(db, 'did:plc:g');
-		await event(db, 'did:plc:g', 'one', at(5));
-		await storeNextEvents(db, NOW);
-		expect((await groupLabels(db, ['did:plc:g'])).get('did:plc:g')?.avatar).toBe(cid);
-		expect((await upcomingGroups(db, NOW)).groups[0]).toMatchObject({
+		expect((await groupLabels(db, ['did:plc:g'])).get('did:plc:g')).toMatchObject({
 			name: 'Knitters',
 			avatar: cid
 		});

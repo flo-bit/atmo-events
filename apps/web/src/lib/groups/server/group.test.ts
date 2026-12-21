@@ -13,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 	resolve: vi.fn(),
 	/** DID documents, which name the key that checks a repo's answers. */
 	resolveDid: vi.fn(),
-	upcomingGroups: vi.fn(),
 	groupServers: vi.fn(),
 	groupLabels: vi.fn(),
 	cacheProfile: vi.fn(),
@@ -24,7 +23,6 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('./declared', () => ({
 	SERVERS_SHOWN: 50,
-	upcomingGroups: mocks.upcomingGroups,
 	groupLabels: mocks.groupLabels,
 	groupServers: mocks.groupServers,
 	cachedProfiles: vi.fn(),
@@ -56,7 +54,6 @@ import {
 	listGroupServers,
 	linkHost,
 	linkStillAtHost,
-	listUpcomingGroups,
 	readGroupLabels,
 	readLinkedMeta,
 	readPublicMeta,
@@ -191,22 +188,22 @@ describe('the declaration index', () => {
 			groups = true;
 		});
 		const ready = () => (groups ? null : new Error('no such table: group_profiles'));
-		mocks.upcomingGroups.mockImplementation(async () => {
+		mocks.groupServers.mockImplementation(async () => {
 			const missing = ready();
 			if (missing) throw missing;
-			return { groups: [], cursor: null };
+			return [];
 		});
 		mocks.groupLabels.mockImplementation(async () => {
 			const missing = ready();
 			if (missing) throw missing;
 			return new Map();
 		});
-		const upcoming = listUpcomingGroups();
+		const servers = listGroupServers();
 		const labels = readGroupLabels([GROUP]);
 		await vi.waitFor(() => expect(mocks.ensureInit).toHaveBeenCalledTimes(2));
-		expect(mocks.upcomingGroups).not.toHaveBeenCalled();
+		expect(mocks.groupServers).not.toHaveBeenCalled();
 		make();
-		expect(await upcoming).toEqual({ groups: [], cursor: null });
+		expect(await servers).toEqual([]);
 		expect(await labels).toEqual(new Map());
 	});
 });
@@ -633,26 +630,21 @@ describe("the accounts this site's group host holds", () => {
 		expect(await heldAtGroupHost()).toHaveLength(10);
 	});
 
-	it('give lists that are read from the database once a minute, not on every view', async () => {
+	it('give a servers list that is read from the database once a minute, not on every view', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
 			mocks.ensureInit.mockResolvedValue(undefined);
-			mocks.upcomingGroups.mockResolvedValue({ groups: [], cursor: 'next' });
 			mocks.groupServers.mockResolvedValue([]);
-			for (let view = 0; view < 3; view++) {
-				await Promise.all([listUpcomingGroups(), listGroupServers(), listUpcomingGroups('next')]);
-			}
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(2);
+			for (let view = 0; view < 3; view++) await listGroupServers();
 			expect(mocks.groupServers).toHaveBeenCalledTimes(1);
 
 			vi.setSystemTime(Date.now() + 61_000);
-			await Promise.all([listUpcomingGroups(), listGroupServers()]);
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(3);
+			await listGroupServers();
 			expect(mocks.groupServers).toHaveBeenCalledTimes(2);
-			// A group just linked is listed at once.
+			// A group just linked is counted at once.
 			forgetHeldAtGroupHost();
-			await listUpcomingGroups();
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(4);
+			await listGroupServers();
+			expect(mocks.groupServers).toHaveBeenCalledTimes(3);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -665,12 +657,9 @@ describe("the accounts this site's group host holds", () => {
 
 	it("decide the host's own list and its places, and with the host unreachable none count", async () => {
 		mocks.ensureInit.mockResolvedValue(undefined);
-		mocks.upcomingGroups.mockResolvedValue({ groups: [], cursor: null });
 		mocks.groupServers.mockResolvedValue([]);
-		await listUpcomingGroups();
 		await listGroupServers();
 		const home = { origin: HOST, held: [GROUP] };
-		expect(mocks.upcomingGroups).toHaveBeenCalledWith(env.DB, expect.any(String), null, home);
 		expect(mocks.groupServers).toHaveBeenCalledWith(env.DB, expect.any(String), 50, home);
 		expect(await homeFor(HOST)).toEqual(home);
 		// Any other server's list is as its accounts name it: nothing there can be asked cheaply.
@@ -679,8 +668,8 @@ describe("the accounts this site's group host holds", () => {
 
 		forgetHeldAtGroupHost();
 		mocks.networkFetch.mockRejectedValue(new Error('offline'));
-		await listUpcomingGroups();
-		expect(mocks.upcomingGroups).toHaveBeenLastCalledWith(env.DB, expect.any(String), null, {
+		await listGroupServers();
+		expect(mocks.groupServers).toHaveBeenLastCalledWith(env.DB, expect.any(String), 50, {
 			origin: HOST,
 			held: []
 		});

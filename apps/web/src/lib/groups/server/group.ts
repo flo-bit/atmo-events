@@ -37,11 +37,9 @@ import {
 	groupLabels,
 	groupServers,
 	SERVERS_SHOWN,
-	upcomingGroups,
 	type GroupHome,
 	type GroupLabel,
-	type GroupServer,
-	type UpcomingPage
+	type GroupServer
 } from './declared';
 import { ttlCache } from './limits';
 import { errorKind, isRecordNotFound, xrpc, type XrpcHandle } from './xrpc';
@@ -243,25 +241,6 @@ async function listedFor<T>(key: string, read: () => Promise<T>): Promise<T> {
 	const value = await read();
 	listed.set(key, value);
 	return value;
-}
-
-/** A page of the groups with an event coming, soonest first: see upcomingGroups. Read from the
- *  index's tables directly, in one query, at most once a minute per page. */
-export async function listUpcomingGroups(cursor: string | null = null): Promise<UpcomingPage> {
-	const page = await listedFor(`upcoming:${cursor ?? ''}`, async () => {
-		const [db, at] = await Promise.all([groupsDatabase(), home()]);
-		return upcomingGroups(db, new Date().toISOString(), cursor, at);
-	});
-	if (!directoryEnabled()) return page;
-	// Cache placement, never directory visibility or a stale public name.
-	const labels = await readGroupLabels(page.groups.map(({ did }) => did));
-	return {
-		...page,
-		groups: page.groups.map((row) => {
-			const label = labels.get(row.did);
-			return { ...row, name: label?.name ?? null, avatar: label?.avatar };
-		})
-	};
 }
 
 /** The servers with declared groups, with how many each has and how many of those have an event

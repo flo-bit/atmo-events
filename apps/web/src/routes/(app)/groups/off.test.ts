@@ -9,7 +9,6 @@ vi.mock('#lib/groups/server/context.js', () => ({
 	groupView: mocks.groupView
 }));
 vi.mock('#lib/groups/server/browse.js', () => ({
-	browseUpcoming: vi.fn(),
 	browseServers: vi.fn()
 }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
