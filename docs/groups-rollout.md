@@ -114,12 +114,13 @@ offer taking one back.
 ## Optional public names and search
 
 Set `GROUP_DIRECTORY=true` only with Groups enabled and enough D1 budget for
-one additional anonymous profile refresh per cron tick. Leave it unset to keep
-the existing profile cache for lists and search. Enabling starts with handles
-until names are verified. Test preferred-host holdings, blocked hosts, hidden
-profiles and deleted declarations. The `rsvp.atmo.declaration.listDeclared`
-search keeps literal name and handle matches in declaration order; the groups
-page searches its own list (below).
+one additional anonymous profile refresh per cron tick. Unset, group pages
+keep their profile cache (the `listDeclared` search reads it too) and the
+groups list is empty. Enabling starts with handles until names are verified.
+Test preferred-host holdings, blocked hosts, hidden profiles and deleted
+declarations. The `rsvp.atmo.declaration.listDeclared` search keeps handle
+matches and, for names, uses the groups page's search (below): the first 100
+groups the directory finds, in declaration order.
 
 Only currently visible `self` declarations at permitted hosts are candidates.
 The public DB remembers nominated DIDs in `group_nominations`, never directory
@@ -146,32 +147,31 @@ sooner. A concealed group has no declaration and stays not found.
 
 ## The groups list
 
-`/groups` lists the groups with a visible `self` declaration at a host this
-site asks and a name, ordered by their public events, and the event cards
-name a group the same way. RSVP keeps no fill of its own for it: the names
-come from `readGroupLabels`. One list and one search serve every public view:
-all groups, and one host's (`?server=`), which is the same list of that host
-alone, with the same word search over name, description and handle, the same
-order and the same pages. A group with no name there is on neither, and a
-host this site does not ask has none. The page by host (`?by=host`) counts
-every visible declaration per server, so a host's count can be more than its
-page shows.
+`/groups` is a page of Contrail's public directory (`listPublic`) as Contrail
+gives it: by name, with its search (every word in the name or description, in
+any case) and its cursor, 24 a page. All groups asks it about every host the
+visible declarations name that this site asks; one host's page (`?server=`)
+opens it for that host alone, which is how `listPublic` is scoped to a host.
+Of each page the site keeps only the groups with a visible `self` declaration
+at a host it asks, so a hidden or deleted declaration leaves the list at once,
+not at the cron's next withdrawal, and a page can show fewer than 24. Each
+card shows the group's next public event, on now for one under way, or its
+latest, from one query on that page's groups; events do not change the order.
+A picture shows only while the profile a group page last cached cites the
+same one, since the picture route serves only that one. A search reads eight
+words, each cut to the 50 bytes D1 takes in a LIKE pattern. The page by host
+(`?by=host`) counts every visible declaration per server, so a host's count
+can be more than its page shows.
 
-- With `GROUP_DIRECTORY=true`, names, descriptions and how a group lets
-  people join come from Contrail's public directory, which the cron's
-  `directory` phase keeps (one group read a tick). A group appears once
-  the directory has read it. Its picture shows only while the profile a
-  group page last cached cites the same picture, since the picture route
-  serves only that one.
-- Unset, the list reads the profiles group pages cache (`group_profiles`)
-  when someone views them. A group nobody has viewed is not listed, a name
-  stays as it was last viewed, and no group says how it lets people join.
+With `GROUP_DIRECTORY` unset, the list is empty and event cards name no group;
+Your groups, Groups you post for and the page by host still show. Each empty
+answer logs one line saying why.
 
-A page of the list reads the declarations, the labels (with the directory
-on, another declaration query and one directory query per 100 groups) and
-the page's events: about 5 queries, or 3 with the directory off. It is
-kept a minute per Worker instance, per search, host and page. A page of event
-cards spends one fewer to name its groups.
+A page reads the hosts (one query over the declarations), one directory query
+and three queries on its own groups (declarations, cached pictures, events).
+It is kept a minute per Worker instance, per search, host and cursor. Event
+cards name their groups by DID from the directory (`groups:`), after one
+declaration query.
 
 "Your groups" and "Groups you post for" are shown only to the signed-in
 person and keep their own sources (the group host's list and the person's
