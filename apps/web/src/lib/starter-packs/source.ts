@@ -17,7 +17,7 @@ export async function loadPackSource(
 	uri: string,
 	parent?: AbortSignal
 ): Promise<PackSource> {
-	return withDeadline(SOURCE_BUDGET_MS, parent, (signal) =>
+	return withDeadline('source', SOURCE_BUDGET_MS, parent, (signal) =>
 		loadSource(index, resolver, uri, signal)
 	);
 }
@@ -85,7 +85,7 @@ async function loadSource(
 				while (next < pending.length) {
 					signal.throwIfAborted();
 					const position = next++;
-					const resolved = await withDeadline(5_000, signal, (requestSignal) =>
+					const resolved = await withDeadline('request', 5_000, signal, (requestSignal) =>
 						resolver.get('com.atproto.identity.resolveHandle', {
 							params: { handle: pending[position] },
 							signal: requestSignal

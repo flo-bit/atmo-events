@@ -3,7 +3,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { StarterPackService } from './service';
 import { loadPackSource } from './source';
 import { waitForPackIndex } from './indexed';
-import { withDeadline } from './deadline';
+import { PackTimeout, withDeadline } from './deadline';
 import { reportFailure, RepositoryRejection, type Stage } from './failure';
 
 function service(bot: NonNullable<Awaited<ReturnType<typeof getBotHandle>>>, db: D1Database) {
@@ -26,6 +26,8 @@ export async function getEventStarterPack(env: Cloudflare.Env, uri: string): Pro
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const MAX_PACKS_PER_RUN = 5;
+const WORK_MS = 30_000 - 3_000; // leave room for KV and credential flush
+const MIN_START_MS = 5_000;
 type Schedule = Record<string, { attempted: number; synced: number }>;
 const time = (iso?: string) => Date.parse(iso ?? '') || 0;
 
@@ -34,6 +36,7 @@ const time = (iso?: string) => Date.parse(iso ?? '') || 0;
  * Keep the circuit separate so a successful overlapping run cannot clear a rejection. */
 export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database): Promise<void> {
 	if (!env.BOT_IDENTIFIER || !env.BOT_APP_PASSWORD) return;
+	const stopAt = Date.now() + WORK_MS;
 	const kv = env.BOT_SESSIONS;
 	const key = `packs:v1:${env.BOT_IDENTIFIER}`;
 	const circuit = `${key}:until`;
@@ -63,7 +66,8 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 		const next: Schedule = {};
 		stage = 'mappings';
 		try {
-			await withDeadline(30_000, undefined, async (signal) => {
+			if (Date.now() >= stopAt) throw new PackTimeout('run');
+			await withDeadline('run', stopAt - Date.now(), undefined, async (signal) => {
 				const mappings = await packs.mappings(signal);
 				const now = Date.now();
 				for (const mapping of mappings) {
@@ -84,7 +88,12 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 					.sort((a, b) => next[a.key].attempted - next[b.key].attempted);
 				stats.due = due.length;
 				for (const mapping of due.slice(0, MAX_PACKS_PER_RUN)) {
-					if (signal.aborted) break;
+					signal.throwIfAborted();
+					if (stopAt - Date.now() < MIN_START_MS) {
+						stats.stop = 'budget';
+						if (!stats.attempted) failed = true;
+						break;
+					}
 					stats.attempted++;
 					const hint = next[mapping.key];
 					try {
@@ -95,16 +104,17 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 						stats.failed++;
 						stage = packs.stage;
 						if (error instanceof RepositoryRejection && error.shared) throw error;
-						reportFailure(stage, error, signal.aborted);
+						signal.throwIfAborted();
+						reportFailure(stage, error);
 					} finally {
 						hint.attempted = Date.now();
 					}
 				}
-				if (stats.due > MAX_PACKS_PER_RUN) stats.stop = 'limit';
+				if (stats.stop === 'complete' && stats.due > MAX_PACKS_PER_RUN) stats.stop = 'limit';
 			});
 		} catch (error) {
 			failed = true;
-			reportFailure(stage, error, error instanceof DOMException && error.name === 'TimeoutError');
+			reportFailure(stage, error);
 			stats.stop = 'failed';
 			if (error instanceof RepositoryRejection && error.shared) {
 				stats.stop = 'rejected';

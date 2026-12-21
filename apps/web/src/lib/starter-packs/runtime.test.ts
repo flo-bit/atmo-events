@@ -132,6 +132,29 @@ describe('starter-pack background work', () => {
 		]);
 		expect(mocks.flush).toHaveBeenCalledTimes(1);
 	});
+	it('leaves near-deadline work due and reserves three seconds for cleanup', async () => {
+		vi.useFakeTimers();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		try {
+			mocks.mappings.mockImplementationOnce(async () => {
+				await new Promise((resolve) => setTimeout(resolve, 9_000));
+				return [{ event: 'slow' }, { event: 'later' }];
+			});
+			mocks.reconcile.mockImplementationOnce(
+				() => new Promise((resolve) => setTimeout(resolve, 14_000))
+			);
+			const run = syncEventStarterPacks(env, DB);
+			await vi.advanceTimersByTimeAsync(23_000);
+			await run;
+			expect(mocks.reconcile).toHaveBeenCalledOnce();
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({ stop: 'budget', synced: 1, unstarted: 1 })
+			);
+		} finally {
+			info.mockRestore();
+			vi.useRealTimers();
+		}
+	});
 	it('shares one run budget across packs, saves backoff and stops before starting later packs', async () => {
 		vi.useFakeTimers();
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -146,7 +169,8 @@ describe('starter-pack background work', () => {
 						})
 				);
 			const failed = expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
-			await vi.advanceTimersByTimeAsync(30_000);
+			await vi.advanceTimersByTimeAsync(27_000);
+			expect(mocks.flush).toHaveBeenCalledOnce();
 			await failed;
 			expect(mocks.reconcile.mock.calls.map(([uri]) => uri)).toEqual(['first', 'slow']);
 			expect(mocks.reconcile.mock.calls[0][1]).toBe(mocks.reconcile.mock.calls[1][1]);

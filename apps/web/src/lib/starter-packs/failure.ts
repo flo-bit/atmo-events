@@ -1,3 +1,5 @@
+import { PackTimeout } from './deadline';
+
 export type Stage =
 	| 'scheduler'
 	| 'login'
@@ -47,17 +49,16 @@ export class RepositoryRejection extends Error {
 	}
 }
 
-export function reportFailure(stage: Stage, error: unknown, runExpired = false) {
+export function reportFailure(stage: Stage, error: unknown) {
 	console.error({
 		message: 'packs.failed',
 		stage: error instanceof RepositoryRejection ? error.stage : stage,
 		category: error instanceof RepositoryRejection ? error.category : 'other',
-		timeout: runExpired
-			? 'run'
-			: error instanceof DOMException && error.name === 'TimeoutError'
-				? stage === 'source'
-					? 'source'
-					: 'request'
-				: 'none'
+		timeout:
+			error instanceof PackTimeout
+				? error.scope
+				: error instanceof DOMException && error.name === 'TimeoutError'
+					? 'request'
+					: 'none'
 	});
 }

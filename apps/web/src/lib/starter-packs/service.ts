@@ -221,7 +221,7 @@ export class StarterPackService {
 	}
 
 	async getOrCreate(uri: string): Promise<string> {
-		return withDeadline(PACK_BUDGET_MS, undefined, (signal) =>
+		return withDeadline('pack', PACK_BUDGET_MS, undefined, (signal) =>
 			this.createWithinBudget(uri, signal)
 		);
 	}
@@ -303,7 +303,7 @@ export class StarterPackService {
 	}
 
 	async reconcile(uri: string, parent?: AbortSignal): Promise<void> {
-		return withDeadline(PACK_BUDGET_MS, parent, (signal) =>
+		return withDeadline('pack', PACK_BUDGET_MS, parent, (signal) =>
 			this.reconcileWithinBudget(uri, signal)
 		);
 	}
