@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PosterArt from './PosterArt.svelte';
 	import { Icon } from '@atmo-dev/kit';
 	import { LockKeyhole } from '@sketchyicons/svelte';
 	import {
@@ -48,23 +49,6 @@
 						: '')
 		);
 	});
-	// A small print-like composition from the URI, stable across renders and SSR.
-	const seed = $derived(
-		Array.from(event.uri).reduce(
-			(n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0,
-			2166136261
-		)
-	);
-	const palettes = [
-		['#ff6735', '#431c34', '#ffe59a'],
-		['#211cb0', '#b6ddff', '#ffd9ec'],
-		['#ffd6dd', '#ba164c', '#fe6646'],
-		['#25232c', '#e5fd64', '#f4eaff'],
-		['#ffdc62', '#50213e', '#ff6640'],
-		['#c5b7f9', '#381484', '#f95930']
-	];
-	const palette = $derived(palettes[(seed >>> 16) % palettes.length]);
-	const pattern = $derived((seed >>> 14) % 4);
 	const note = $derived(link ? privateNoteId(event.uri) : undefined);
 </script>
 
@@ -95,47 +79,7 @@
 				/>
 			{/if}
 			{#if !image || broken === image.url}
-				<svg viewBox="0 0 240 240" class="size-full" aria-hidden="true" fill={palette[1]}>
-					<rect width="240" height="240" fill={palette[0]} />
-					{#if pattern === 0}
-						<circle cx="120" cy="105" r="87" fill={palette[2]} />
-						{#each Array(12).keys() as i (i)}<path
-								d={`M-5 ${99 + i * 12} Q65 ${63 + i * 12} 123 ${102 + i * 11} T250 ${98 + i * 11} V251H-5Z`}
-								fill={i % 2 ? palette[0] : palette[1]}
-							/>{/each}
-					{:else if pattern === 1}
-						{#each Array(15).keys() as i (i)}<ellipse
-								cx="120"
-								cy="120"
-								rx="103"
-								ry={30 + (seed % 24)}
-								stroke={palette[1]}
-								stroke-width="2"
-								fill="none"
-								transform={`rotate(${i * 12} 120 120)`}
-							/>{/each}
-						<circle cx="120" cy="120" r="36" fill={palette[2]} /><circle cx="120" cy="120" r="12" />
-					{:else if pattern === 2}
-						{#each Array(12).keys() as i (i)}<ellipse
-								cx="120"
-								cy="68"
-								rx="23"
-								ry="54"
-								transform={`rotate(${i * 30} 120 120)`}
-							/>{/each}
-						<circle cx="120" cy="120" r={31 + (seed % 24)} fill={palette[2]} />
-					{:else}
-						{#each Array(9).keys() as i (i)}<g
-								transform={`translate(${(i % 3) * 80} ${Math.floor(i / 3) * 80})`}
-								><circle cx="40" cy="40" r="40" fill={i % 2 ? palette[1] : palette[2]} /><circle
-									cx="40"
-									cy="40"
-									r="13"
-									fill={palette[0]}
-								/></g
-							>{/each}
-					{/if}
-				</svg>
+				<PosterArt {event} />
 			{/if}
 		</div>
 		<time
