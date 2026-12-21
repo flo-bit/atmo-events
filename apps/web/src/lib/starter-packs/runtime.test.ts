@@ -91,6 +91,26 @@ describe('starter-pack background work', () => {
 			vi.useRealTimers();
 		}
 	});
+	it('does not present a missing worklist as zero backlog or leak the provider error', async () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			mocks.mappings.mockRejectedValue(new Error('private'));
+			await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({ due: null, unstarted: null, oldestAgeMs: null })
+			);
+			expect(error).toHaveBeenCalledWith({
+				message: 'packs.failed',
+				stage: 'mappings',
+				category: 'other',
+				timeout: 'none'
+			});
+		} finally {
+			info.mockRestore();
+			error.mockRestore();
+		}
+	});
 	it('reports failed independent backoff persistence', async () => {
 		mocks.mappings.mockResolvedValue([{ event: 'broken' }]);
 		mocks.reconcile.mockRejectedValue(new Error('secret'));

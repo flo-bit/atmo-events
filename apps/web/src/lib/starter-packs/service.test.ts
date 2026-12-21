@@ -39,6 +39,7 @@ class MemoryPds {
 	itemPages = 0;
 	onCommit?: () => void;
 	denied = false;
+	xrpcFailure = '';
 	retrySwap = false;
 	missingCommit = false;
 	stallSecondPage = false;
@@ -80,6 +81,7 @@ class MemoryPds {
 			}
 			const input = JSON.parse(init?.body as string);
 			if (method === 'com.atproto.repo.applyWrites') {
+				if (this.xrpcFailure) return json({ error: this.xrpcFailure }, 400);
 				if (this.retrySwap)
 					return Response.json(
 						{ error: 'InvalidSwap' },
@@ -404,6 +406,21 @@ describe('bot-owned starter packs', () => {
 		});
 		expect(service.pressure.writeRequests).toBe(1);
 	});
+	it.each([
+		['RateLimitExceeded', 'rate-limit', true],
+		['ExpiredToken', 'denied', true],
+		['private message', 'client', false]
+	] as const)(
+		'maps only known XRPC rejections for HTTP 400 (%s)',
+		async (code, category, shared) => {
+			pds.xrpcFailure = code;
+			await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+				category,
+				shared,
+				message: 'Starter-pack write rejected'
+			});
+		}
+	);
 	it('classifies denied writes without retaining provider text', async () => {
 		pds.denied = true;
 		await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({

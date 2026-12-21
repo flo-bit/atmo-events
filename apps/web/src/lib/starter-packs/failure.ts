@@ -12,14 +12,28 @@ export type Stage =
 	| 'write'
 	| 'flush';
 
-// Only classify transport facts. XRPC messages and even error names can be arbitrary text.
+// Closed set only. Never retain provider text, including arbitrary XRPC error names.
+function category(status: number, code?: string) {
+	if (status === 429 || code === 'RateLimitExceeded') return 'rate-limit';
+	if (
+		status === 401 ||
+		status === 403 ||
+		code === 'ExpiredToken' ||
+		code === 'InvalidToken' ||
+		code === 'AuthRequired'
+	)
+		return 'denied';
+	if (status >= 500) return 'server';
+	return status >= 400 ? 'client' : 'other';
+}
+
 export class RepositoryRejection extends Error {
 	readonly category;
 	readonly retryMs: number;
 	readonly shared: boolean;
 	constructor(
 		readonly stage: Stage,
-		{ status, headers }: { status: number; headers: Headers }
+		{ status, headers, data }: { status: number; headers: Headers; data?: { error: string } }
 	) {
 		super(
 			stage === 'write'
@@ -28,16 +42,7 @@ export class RepositoryRejection extends Error {
 					? 'Could not list records'
 					: 'Could not read repository'
 		);
-		this.category =
-			status === 429
-				? 'rate-limit'
-				: status === 401 || status === 403
-					? 'denied'
-					: status >= 500
-						? 'server'
-						: status >= 400
-							? 'client'
-							: 'other';
+		this.category = category(status, data?.error);
 		const retry = headers.get('retry-after')?.trim() ?? '';
 		const delay = /^\d+$/.test(retry)
 			? Number(retry) * 1000

@@ -41,7 +41,7 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 	const key = `packs:v1:${env.BOT_IDENTIFIER}`;
 	const circuit = `${key}:until`;
 	const stats = {
-		due: 0,
+		due: null as number | null,
 		attempted: 0,
 		synced: 0,
 		failed: 0,
@@ -148,7 +148,9 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 			message: 'packs.run',
 			...stats,
 			...pressure,
-			unstarted: stats.due - stats.attempted
+			unstarted: stats.due === null ? null : stats.due - stats.attempted,
+			oldestAgeMs: stats.due === null ? null : stats.oldestAgeMs,
+			neverSynced: stats.due === null ? null : stats.neverSynced
 		});
 	}
 	if (failed || stats.failed) throw new Error('Starter-pack refresh failed');
