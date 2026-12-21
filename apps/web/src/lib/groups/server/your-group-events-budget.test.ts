@@ -6,9 +6,8 @@ import { calendarSpaceUri } from '../calendar';
 const mocks = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./projection', async (importActual) => ({
 	...(await importActual<typeof import('./projection')>()),
-	groupIndex: () => ({}),
-	readIndexedCalendar: mocks.read,
-	unchangedSince: async () => true
+	groupIndex: () => ({ recheck: async () => 'same' }),
+	readIndexedCalendar: mocks.read
 }));
 vi.mock('./group', () => ({
 	lookUpGroup: async (did: string) => ({

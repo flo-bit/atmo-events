@@ -2,7 +2,11 @@ import { env } from 'cloudflare:workers';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { inRequest } from '../../../test/request';
-import { ensureLeaveGuard, guardLeave, leavePending } from './leave-guard';
+import * as guard from './leave-guard';
+const storage = { ready: vi.fn(async () => {}) };
+const guardLeave = guard.guardLeave.bind(null, storage);
+const leavePending = guard.leavePending.bind(null, storage);
+const ensureLeaveGuard = () => guard.ensureLeaveGuard(storage);
 
 vi.mock('$app/server', () => import('../../../test/request'));
 
@@ -10,6 +14,7 @@ const table = (db: D1Database) =>
 	db.prepare("SELECT name FROM sqlite_master WHERE name='rsvp_group_leaves'").first();
 
 beforeEach(() => {
+	storage.ready.mockReset();
 	Object.assign(env, { GROUPS_DB: createSqliteDatabase(':memory:') });
 });
 
@@ -18,18 +23,10 @@ it('makes its table in an empty database', async () => {
 	expect(await table(env.GROUPS_DB!)).not.toBeNull();
 });
 
-it('makes its table beside a v4 Spaces layout', async () => {
-	const db = env.GROUPS_DB!;
-	await db.prepare('CREATE TABLE spaces_watches (x INTEGER)').run();
-	await db.prepare('CREATE INDEX idx_isolated_writer_v4_abc ON spaces_watches(x)').run();
-	await ensureLeaveGuard();
-	expect(await table(db)).not.toBeNull();
-});
-
 it('adds nothing to a database written by an older Spaces layout, which the index refuses', async () => {
 	const db = env.GROUPS_DB!;
-	await db.prepare('CREATE TABLE spaces_repo_state (visible_writer_generation INTEGER)').run();
-	await expect(ensureLeaveGuard()).rejects.toMatchObject({ kind: 'unavailable' });
+	storage.ready.mockRejectedValueOnce(new Error('older layout'));
+	await expect(ensureLeaveGuard()).rejects.toThrow('older layout');
 	expect(await table(db)).toBeNull();
 });
 
@@ -42,37 +39,24 @@ it('checks and creates once for reads that start together, and again after a fai
 		prepare(sql)
 	)) as never;
 	await inRequest(() => Promise.all(Array.from({ length: 25 }, () => ensureLeaveGuard())));
-	expect(seen).toEqual(['SELECT 1', 'CREATE TABLE']);
+	expect(seen).toEqual(['CREATE TABLE']);
 	await ensureLeaveGuard();
-	expect(seen).toHaveLength(2);
+	expect(storage.ready).toHaveBeenCalledTimes(1);
 	// A database an older layout holds fails every waiting caller, and the next call looks again.
 	Object.assign(env, { GROUPS_DB: createSqliteDatabase(':memory:') });
-	const old = env.GROUPS_DB!;
-	await old.prepare('CREATE TABLE spaces_repo_state (visible_writer_generation INTEGER)').run();
+	storage.ready.mockRejectedValueOnce(new Error('older layout'));
 	const failed = await inRequest(() =>
 		Promise.allSettled([ensureLeaveGuard(), ensureLeaveGuard()])
 	);
 	expect(failed.map((r) => r.status)).toEqual(['rejected', 'rejected']);
-	await old
-		.prepare(
-			'CREATE INDEX idx_isolated_writer_v4_abc ON spaces_repo_state(visible_writer_generation)'
-		)
-		.run();
 	await expect(ensureLeaveGuard()).resolves.toBeDefined();
 });
 
 it('does not make one request wait on a check another request began, which may end first', async () => {
-	const db = env.GROUPS_DB!;
-	const seen: string[] = [];
-	const prepare = db.prepare.bind(db);
-	db.prepare = ((sql: string) => (
-		seen.push(sql.trim().split(/\s+/).slice(0, 2).join(' ')),
-		prepare(sql)
-	)) as never;
 	const together = () => inRequest(() => Promise.all([ensureLeaveGuard(), ensureLeaveGuard()]));
 	await Promise.all([together(), together()]);
 	// Each request checked for itself, once, however many of its reads asked.
-	expect(seen.filter((sql) => sql === 'SELECT 1')).toHaveLength(2);
+	expect(storage.ready).toHaveBeenCalledTimes(2);
 });
 
 const operations = async () =>

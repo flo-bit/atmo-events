@@ -495,7 +495,9 @@ export async function groupView(
 		if (!declared && !hasLink) {
 			error(personal.unsure ? 503 : 404, personal.unsure ? GROUP_UNCHECKED : GROUP_NOT_FOUND);
 		}
-		bare = !declared;
+		// A failed personal check (including PDS concealment) is not an
+		// invitation to fetch anonymously or substitute an old public profile.
+		bare = !declared || personal.unsure;
 	}
 
 	const requested =

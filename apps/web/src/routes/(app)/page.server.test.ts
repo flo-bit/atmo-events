@@ -28,7 +28,7 @@ vi.mock('#lib/groups/server/enabled.js', async (importActual) => ({
 const readSnapshot = vi.hoisted(() => vi.fn());
 vi.mock('#lib/groups/server/projection.js', async (actual) => ({
 	...(await actual<typeof import('#lib/groups/server/projection.js')>()),
-	groupIndex: () => ({ read: readSnapshot })
+	groupIndex: () => ({ ready: async () => {}, read: readSnapshot })
 }));
 const network = vi.hoisted(() => ({
 	fetch: (async () => new Response(null, { status: 599 })) as typeof fetch

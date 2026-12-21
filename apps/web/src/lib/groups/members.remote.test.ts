@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { GroupsError } from '@atmo-dev/groups';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
-import { ensureLeaveGuard, leaveGate, leavePending } from './server/leave-guard';
+import {
+	ensureLeaveGuard as ensure,
+	leaveGate,
+	leavePending as pending
+} from './server/leave-guard';
+const storage = { ready: async () => {} };
+const ensureLeaveGuard = () => ensure(storage);
+const leavePending = pending.bind(null, storage);
 
 const mocks = vi.hoisted(() => ({
 	getRequestEvent: vi.fn(),
@@ -439,5 +446,5 @@ describe("a person's own membership", () => {
 vi.mock('./server/group-reader', () => ({ isMember: mocks.isMember }));
 vi.mock('./server/projection', async (importActual) => ({
 	...(await importActual<typeof import('./server/projection')>()),
-	groupIndex: () => ({ changed: mocks.indexChanged, removed: mocks.indexRemoved })
+	groupIndex: () => ({ ...storage, changed: mocks.indexChanged, removed: mocks.indexRemoved })
 }));

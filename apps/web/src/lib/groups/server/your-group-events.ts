@@ -5,7 +5,8 @@
 import { parseSpaceUri } from '@atmo-dev/groups/ids';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { groupIndex, OpenDeferred, readIndexedCalendar, readSince } from './projection';
+import type { GroupsRuntime } from '@atmo-dev/contrail-groups';
+import { groupIndex, OpenDeferred, readIndexedCalendar } from './projection';
 import { RSVP_COLLECTION, type RsvpStatus } from '#lib/private-events/ids.js';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
@@ -58,7 +59,7 @@ const NONE: MyGroupEvents = { events: [], cutOff: false, unread: false };
 const UNREAD: MyGroupEvents = { events: [], cutOff: false, unread: true };
 
 type PendingGroup = MyGroupEvents & {
-	still?: () => Promise<'same' | 'changed' | 'gone' | 'unknown'>;
+	still?: () => ReturnType<GroupsRuntime['recheck']>;
 };
 
 async function inGroup(
@@ -117,7 +118,7 @@ async function inGroup(
 		events: result,
 		cutOff: !!(events.after || answers.after),
 		unread: false,
-		still: () => readSince(index, snapshot)
+		still: () => index.recheck(snapshot)
 	};
 }
 
@@ -171,7 +172,7 @@ export async function myGroupEvents(
 				// Closed to them now: nothing of it. Moved on while they waited (an answer, a new event),
 				// or the index could not say: what was read is not to be relied on, which the page says
 				// rather than dropping it.
-				return since === 'gone' ? NONE : UNREAD;
+				return since === 'closed' ? NONE : UNREAD;
 			} catch {
 				// Whether they may still read it could not be told, so nothing of it is shown.
 				return UNREAD;

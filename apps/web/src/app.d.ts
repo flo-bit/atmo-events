@@ -91,6 +91,7 @@ declare global {
 			GEOCODER_USER_AGENT?: string;
 			/** 'true' turns groups on, at any group host, with no group host preferred. */
 			GROUPS?: string;
+			GROUP_DIRECTORY?: string;
 			/** The group host people are pointed at to make a group; setting it turns groups on too. */
 			GROUP_HOST_URL?: string;
 			/** A separate private database for the Groups projection. */

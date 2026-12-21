@@ -96,6 +96,10 @@ export const POST: RequestHandler = async ({ request }) => {
 	// before groups were on, which Jetstream never carried to the index.
 	if (contrail && groupsEnabled())
 		await run('declarations', () => catchUpDeclarations(contrail, db));
+	if (contrail && groupsEnabled() && env.GROUP_DIRECTORY === 'true')
+		await run('directory', async () =>
+			(await import('#lib/groups/server/directory.js')).refreshDirectory(db)
+		);
 	console.info({
 		message: 'cron.tick',
 		startedAtMs,

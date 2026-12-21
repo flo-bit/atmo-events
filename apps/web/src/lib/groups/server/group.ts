@@ -12,7 +12,7 @@ import {
 import { ABOUT_COLLECTION, CONFIG_COLLECTION, SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
 import { createSpaceRepo } from '@atmo-dev/groups/space';
 import { groupReader } from './group-reader';
-import { groupIndex, indexedMeta } from './projection';
+import { directoryIndex, groupIndex, indexedMeta } from './projection';
 import { env } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
@@ -28,7 +28,7 @@ import {
 	SELF_KEY,
 	type GroupJoinPolicy
 } from '../ids';
-import { groupHostUrl } from './enabled';
+import { directoryEnabled, groupHostUrl } from './enabled';
 import { groups, publicNamesNetwork } from './groups';
 import {
 	cachedProfiles,
@@ -223,7 +223,7 @@ async function listHeld(origin: string): Promise<string[]> {
 }
 
 /** This site's group host and the accounts it holds, for the list: none held when it did not say. */
-async function home(): Promise<GroupHome | null> {
+export async function home(): Promise<GroupHome | null> {
 	const origin = groupHostOrigin();
 	return origin ? { origin, held: (await heldAtGroupHost()) ?? [] } : null;
 }
@@ -249,10 +249,20 @@ async function listedFor<T>(key: string, read: () => Promise<T>): Promise<T> {
 /** A page of the groups with an event coming, soonest first: see upcomingGroups. Read from the
  *  index's tables directly, in one query, at most once a minute per page. */
 export async function listUpcomingGroups(cursor: string | null = null): Promise<UpcomingPage> {
-	return listedFor(`upcoming:${cursor ?? ''}`, async () => {
+	const page = await listedFor(`upcoming:${cursor ?? ''}`, async () => {
 		const [db, at] = await Promise.all([groupsDatabase(), home()]);
 		return upcomingGroups(db, new Date().toISOString(), cursor, at);
 	});
+	if (!directoryEnabled()) return page;
+	// Cache placement, never directory visibility or a stale public name.
+	const labels = await readGroupLabels(page.groups.map(({ did }) => did));
+	return {
+		...page,
+		groups: page.groups.map((row) => {
+			const label = labels.get(row.did);
+			return { ...row, name: label?.name ?? null, avatar: label?.avatar };
+		})
+	};
 }
 
 /** The servers with declared groups, with how many each has and how many of those have an event
@@ -305,9 +315,23 @@ export async function listDeclaredGroups({
 	};
 }
 
-/** The groups' handles and cached names, read from the database with no network call. */
+/** Current public names only when the directory is on. Keep handle-only
+ * labels if the directory is unavailable, never legacy profile data. */
 export async function readGroupLabels(dids: string[]): Promise<Map<string, GroupLabel>> {
-	return groupLabels(await groupsDatabase(), dids);
+	const db = await groupsDatabase();
+	const labels = await groupLabels(db, dids);
+	if (directoryEnabled()) {
+		const { directoryProfiles } = await import('./directory');
+		const profiles = await directoryProfiles(db, dids);
+		for (const [did, label] of labels) {
+			const profile = profiles.get(did);
+			label.name = profile?.name ?? null;
+			label.description = profile?.description ?? null;
+			// The picture route still requires an independent public citation.
+			if (label.avatar !== profile?.avatar?.cid) delete label.avatar;
+		}
+	}
+	return labels;
 }
 
 export interface GroupPicture {
@@ -480,6 +504,9 @@ export async function syncDeclarationIndex(groupDid: string, inRepo: boolean): P
 	try {
 		if ((await isDeclared(groupDid)) === inRepo) return;
 		await notifyIndex(declarationUri(groupDid));
+		if (!inRepo && directoryEnabled()) {
+			await directoryIndex([]).unlistPublic({ group: groupDid });
+		}
 	} catch (e) {
 		console.warn(`[groups] the index could not be asked for the declaration: ${errorKind(e)}`);
 	}

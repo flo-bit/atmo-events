@@ -14,15 +14,18 @@ for indexed reads. Membership alone cannot grant access to a calendar.
    a shared ID, preview IDs included, but checks the Wrangler configuration
    only. Configure `SPACES_CREDENTIAL_ENCRYPTION_KEY`
    without logging the key. If private events read live, keep that mode.
-2. [Spaces 0.8](https://github.com/flo-bit/contrail/tree/84658c4/packages/contrail-spaces#upgrade-to-08)
-   requires an empty v4 database for each upgraded projection. This includes
+2. Spaces 0.9.1 requires a **new empty v5 database for each projection**.
+   The projection key separator changed from NUL to `#`. Even 0.8 (v4)
+   storage is incompatible. Do not rename the writer index or copy rows. This includes
    `SPACES_DB` if private events already use a projection. Pause writes and
    resolve pending changes, denials, quarantines and interrupted leaves before
    switching. Preserve app data, keys and sessions. Reauthorize at the host.
-   Never copy credentials or checkpoints. Keep the previous Worker and its
+   Never copy grants, credentials or checkpoints. Keep the previous Worker and its
    databases together for rollback.
 3. On an isolated candidate, cold-read both configured projections. Check for
-   the collection-specific `idx_isolated_writer_v4_*` index in each database.
+   the collection-specific `idx_isolated_writer_v5_*` index in each database
+   and the RSVP `subject.uri` index in `GROUPS_DB`. Groups validates storage
+   with `ready()` before creating the app's leave table.
    Stop on layout errors. The index raises `SpacesStorageLayoutError`, but
    the app logs only `SpacesRuntimeError` (`Unavailable`), so read its
    `cause`. PDS writes still succeed while a projection is refused, which
@@ -84,8 +87,8 @@ to the admin role in the calendar's policy, at the group host or in Garden.
 
 Cloudflare's Free plan allows 50 D1 queries per request, across all
 databases, and a batch counts as one. RSVP sends the index reads a request
-starts together as one batch. A group page, across both databases, measured
-locally:
+starts together as one batch. Historical group-page measurements across both
+databases, **not** release numbers for this version:
 
 | Group page                            | Queries | With contrail#188 |
 | ------------------------------------- | ------- | ----------------- |
@@ -93,12 +96,38 @@ locally:
 | First visit after the 60-second check | 82      | 45                |
 | First request after the Worker starts | 107     | 59                |
 
+Local Miniflare D1 with Spaces 0.9.1 and Groups index 0.3.0, one calendar
+list plus takedowns and leave fence, measured 7 D1 calls (86 statements)
+on a fresh database and 3 (18) on a later request. Six and 25 simultaneous
+calendars took 4 calls each (73 and 282 statements); without request batching
+they took 14 and 50 calls. These measure **local admission only** with no
+stored grants and a zero host-open budget. A warm database is not a warm grant.
+Measure authorized reads, host repair and the complete route separately.
+
 Over the limit, the page says its members-only events could not be loaded,
 and a reload works. Your events opens at most 6 calendars per visit that
 need a fresh check, and leaves the rest out of that visit. Each members-only
 picture costs a calendar read. A members-only event's not-found page reads
 the visitor's own RSVPs from their own PDS, waiting up to 4 seconds, to
 offer taking one back.
+
+## Optional public names and search
+
+Set `GROUP_DIRECTORY=true` only with Groups enabled and enough D1 budget for
+one additional anonymous profile refresh per cron tick. Leave it unset to keep
+the existing profile cache for lists and search. Enabling starts with handles
+until names are verified. Test preferred-host holdings, blocked hosts, hidden
+profiles and deleted declarations. Search keeps literal name and handle matches
+in declaration order; upcoming groups keep their event order and server quotas.
+
+Only currently visible `self` declarations at permitted hosts are candidates.
+The public DB remembers nominated DIDs in `group_nominations`, never directory
+profiles. Cron reconciles up to ten withdrawals and nominates up to 500 DIDs
+per tick. Reads independently restrict names to eligible declarations, in
+batches of 100. A directory name is not a picture grant or proof of membership.
+Host-side changes not yet observed can leave a profile visible for the SDK's
+24-hour directory window plus the one-minute grant window. Confirm that window
+and query costs are acceptable before opting in.
 
 ## Groups made before Groups was on
 
@@ -124,9 +153,8 @@ Stop on unexpected disclosure, a failed access check, or lost private data.
    leaves before switching, including those started after the cutover.
 2. Disable both Groups entry points. Restore the previous Worker, its
    original databases, key versions and private-event mode together.
-   Do not attach the previous Worker to v4 storage: it does not refuse it,
-   fails reads with `no such column: public_until` and adds its own tables
-   to the v4 database. Reconcile changes accepted by hosts and PDSes since
+   Do not attach the previous Worker to v5 storage or the new Worker to
+   the old databases. Reconcile changes accepted by hosts and PDSes since
    the switch before resuming writes. A guest removed while the candidate
    ran can still read through the previous projection until their old
    access lease ends, 15 minutes by default in contrail-spaces 0.5.1. Wait

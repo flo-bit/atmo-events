@@ -186,7 +186,7 @@ export const cancelJoin = command(v.object({ groupDid: didSchema }), async ({ gr
 export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDid }) => {
 	const { caller, group } = await personIn(groupDid);
 	const index = groupIndex(group.origin);
-	const release = await guardLeave(group.did, caller.did).catch(() => {
+	const release = await guardLeave(index, group.did, caller.did).catch(() => {
 		console.error('[groups] could not guard a leave');
 		error(503, 'Cannot leave the group right now. Try again shortly.');
 	});
