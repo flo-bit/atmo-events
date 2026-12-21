@@ -4,7 +4,6 @@ import { env } from 'cloudflare:workers';
 const mocks = vi.hoisted(() => ({
 	browseServers: vi.fn(),
 	listGroups: vi.fn(),
-	browseDeclared: vi.fn(),
 	browseLinked: vi.fn(),
 	yourGroups: vi.fn(),
 	available: vi.fn(),
@@ -13,7 +12,6 @@ const mocks = vi.hoisted(() => ({
 const setHeaders = vi.fn();
 vi.mock('#lib/groups/server/browse.js', () => ({
 	browseServers: mocks.browseServers,
-	browseDeclared: mocks.browseDeclared,
 	browseLinked: mocks.browseLinked,
 	yourGroups: mocks.yourGroups
 }));
@@ -40,18 +38,12 @@ beforeEach(() => {
 		unavailable: false
 	});
 	mocks.browseLinked.mockResolvedValue([]);
-	mocks.browseDeclared.mockResolvedValue({
-		groups: [{ did: 'did:plc:found' }],
-		cursor: 'found2',
-		unavailable: false
-	});
 });
 
 describe('the groups list', () => {
-	it('lists the directory of groups by default, a page at a time', async () => {
+	it('lists the groups of every host by default, a page at a time', async () => {
 		const page = await load(request('?cursor=24'));
-		expect(mocks.listGroups).toHaveBeenCalledWith({ query: null, cursor: '24' });
-		expect(mocks.browseDeclared).not.toHaveBeenCalled();
+		expect(mocks.listGroups).toHaveBeenCalledWith({ query: null, cursor: '24', host: null });
 		expect(mocks.browseServers).not.toHaveBeenCalled();
 		expect(page).toMatchObject({
 			pageTitle: 'Groups',
@@ -66,7 +58,7 @@ describe('the groups list', () => {
 		});
 	});
 
-	it('says the directory could not be read, rather than that there are no groups', async () => {
+	it('says the groups list could not be read, rather than that there are no groups', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.listGroups.mockRejectedValue(new Error('D1 down at://did:plc:secret'));
 		const page = await load(request());
@@ -98,22 +90,24 @@ describe('the groups list', () => {
 		expect(setHeaders).toHaveBeenLastCalledWith({ 'cache-control': 'no-store' });
 	});
 
-	it("shows one server's groups for an origin, and is a 404 for anything else", async () => {
-		const page = await load(request('?server=https%3A%2F%2Fpds.example&cursor=c'));
-		expect(mocks.browseDeclared).toHaveBeenCalledWith({
-			cursor: 'c',
-			server: 'https://pds.example',
-			q: null
+	it("shows one server's groups from the same list, for an origin, and is a 404 for anything else", async () => {
+		const page = await load(request('?server=https%3A%2F%2Fpds.example&cursor=24'));
+		expect(mocks.listGroups).toHaveBeenCalledWith({
+			query: null,
+			cursor: '24',
+			host: 'https://pds.example'
 		});
-		expect(mocks.listGroups).not.toHaveBeenCalled();
+		expect(mocks.browseServers).not.toHaveBeenCalled();
 		expect(page).toMatchObject({
 			pageTitle: 'Groups at pds.example',
 			view: 'server',
 			server: { origin: 'https://pds.example', host: 'pds.example' },
 			directory: [],
+			directoryUnavailable: false,
 			servers: [],
-			groups: [{ did: 'did:plc:found' }],
-			cursor: 'found2'
+			groups: [{ did: 'did:plc:soon' }],
+			cursor: '24',
+			unavailable: false
 		});
 
 		for (const server of ['', 'pds.example', 'https://pds.example/', 'ftp://pds.example']) {
@@ -123,22 +117,34 @@ describe('the groups list', () => {
 		}
 	});
 
-	it("searches the directory for what was typed, or one server's groups, and reads a blank search as none", async () => {
+	it("searches every host's groups or one server's with the same search, and reads a blank search as none", async () => {
 		const page = await load(request(`?${new URLSearchParams({ q: '  @Knit ' })}`));
-		expect(mocks.listGroups).toHaveBeenLastCalledWith({ query: 'Knit', cursor: null });
-		expect(mocks.browseDeclared).not.toHaveBeenCalled();
+		expect(mocks.listGroups).toHaveBeenLastCalledWith({ query: 'Knit', cursor: null, host: null });
 		expect(page).toMatchObject({ q: 'Knit', server: null, directory: [{ did: 'did:plc:soon' }] });
 
-		await load(request(`?${new URLSearchParams({ q: 'knit', server: 'https://pds.example' })}`));
-		expect(mocks.browseDeclared).toHaveBeenLastCalledWith({
+		await load(request(`?${new URLSearchParams({ q: ' @Knit ', server: 'https://pds.example' })}`));
+		expect(mocks.listGroups).toHaveBeenLastCalledWith({
+			query: 'Knit',
 			cursor: null,
-			server: 'https://pds.example',
-			q: 'knit'
+			host: 'https://pds.example'
 		});
 
 		mocks.listGroups.mockClear();
 		expect(await load(request('?q=%20%20'))).toMatchObject({ q: null });
-		expect(mocks.listGroups).toHaveBeenCalledWith({ query: null, cursor: null });
+		expect(mocks.listGroups).toHaveBeenCalledWith({ query: null, cursor: null, host: null });
+	});
+
+	it("says one server's groups could not be read, rather than that it has none", async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.listGroups.mockRejectedValue(new Error('D1 down at://did:plc:secret'));
+		const page = await load(request('?server=https%3A%2F%2Fpds.example'));
+		expect(page).toMatchObject({
+			groups: [],
+			unavailable: true,
+			cursor: null,
+			directoryUnavailable: false
+		});
+		expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret');
 	});
 
 	it('says they left a group, back from leaving one they no longer see', async () => {

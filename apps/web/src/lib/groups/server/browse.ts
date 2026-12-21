@@ -10,7 +10,6 @@ import { groupPicturePath } from '../ids';
 import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
 import { serverOrigin, type GroupLabel } from './declared';
 import {
-	listDeclaredGroups,
 	listGroupServers,
 	groupHostOrigin,
 	heldAtGroupHost,
@@ -113,54 +112,6 @@ export interface BrowseEntry {
 	description: string | null;
 	/** Where its picture is served, as cached with its name; left out when it has none. */
 	avatar?: string;
-}
-
-export interface DeclaredPage {
-	groups: BrowseEntry[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-	/** The index did not answer. */
-	unavailable: boolean;
-}
-
-/** One page of declared groups, newest first: one server's with `server`, those a search finds
- *  with `q`, or both. */
-export async function browseDeclared({
-	cursor = null,
-	server = null,
-	q = null
-}: {
-	cursor?: string | null;
-	server?: string | null;
-	q?: string | null;
-}): Promise<DeclaredPage> {
-	let page: Awaited<ReturnType<typeof listDeclaredGroups>>;
-	try {
-		// This site's group host's own list holds only the accounts it holds, of those that name it.
-		page = await listDeclaredGroups({ cursor, server, q });
-	} catch (e) {
-		console.error(`[groups] the declaration index did not answer: ${errorKind(e)}`);
-		return { groups: [], cursor: null, unavailable: true };
-	}
-	const labels = await readGroupLabels(page.dids).catch((e) => {
-		console.error(`[groups] the groups could not be named from the database: ${errorKind(e)}`);
-		return new Map<string, never>();
-	});
-	return {
-		groups: page.dids.map((did) => {
-			const label = labels.get(did);
-			const handle = label?.handle ?? null;
-			return {
-				did,
-				name: label?.name ?? handle ?? did,
-				handle,
-				description: label?.description ?? null,
-				...pictureOf(did, label?.avatar)
-			};
-		}),
-		cursor: page.cursor,
-		unavailable: false
-	};
 }
 
 /** The groups the person has linked, from this site's own record of their links, private and

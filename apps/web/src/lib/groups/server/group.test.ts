@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => ({
 	networkFetch: vi.fn<typeof fetch>()
 }));
 vi.mock('./declared', () => ({
-	DECLARED_PAGE: 50,
 	SERVERS_SHOWN: 50,
 	upcomingGroups: mocks.upcomingGroups,
 	groupLabels: mocks.groupLabels,
@@ -54,7 +53,6 @@ import {
 	heldAtGroupHost,
 	homeFor,
 	isDeclared,
-	listDeclaredGroups,
 	listGroupServers,
 	linkHost,
 	linkStillAtHost,
@@ -175,36 +173,6 @@ describe('the declaration index', () => {
 	it('throws when the index cannot say', async () => {
 		mocks.get.mockResolvedValueOnce({ ok: false, status: 500, data: { error: 'Internal' } });
 		await expect(isDeclared(GROUP)).rejects.toThrow();
-	});
-
-	it('lists a page of declared groups in the order the index gives, asking for no profiles', async () => {
-		mocks.get.mockResolvedValue({
-			ok: true,
-			data: {
-				records: [
-					{ did: 'did:plc:newer', time_us: 3_000_000 },
-					{ did: GROUP, time_us: 2_000_000 }
-				],
-				cursor: 'next'
-			}
-		});
-		expect(await listDeclaredGroups()).toEqual({ dids: ['did:plc:newer', GROUP], cursor: 'next' });
-		const [nsid, { params }] = mocks.get.mock.calls[0];
-		expect(nsid).toBe('rsvp.atmo.declaration.listDeclared');
-		expect(params).toEqual({ limit: 50 });
-	});
-
-	it("asks for one server's groups, a search's, and the page after a cursor", async () => {
-		mocks.get.mockResolvedValue({ ok: true, data: { records: [] } });
-		expect(
-			await listDeclaredGroups({ cursor: 'page2', server: 'https://pds.example', q: 'knit' })
-		).toEqual({ dids: [], cursor: null });
-		expect(mocks.get.mock.calls[0][1].params).toEqual({
-			limit: 50,
-			cursor: 'page2',
-			server: 'https://pds.example',
-			q: 'knit'
-		});
 	});
 
 	it('reads the tables only once contrail and groups have made them, as on a fresh database', async () => {

@@ -63,12 +63,16 @@ interface Row {
 }
 
 /** The named groups among the visible declarations at the hosts this site asks (of `dids` alone,
- *  when given), as rows for a query to read from JSON (`FROM`). */
-async function named(db: Database, dids?: string[]): Promise<Row[]> {
+ *  when given; at the group host `host` alone, when given), as rows for a query to read from JSON
+ *  (`FROM`). */
+async function named(db: Database, dids?: string[], host?: string | null): Promise<Row[]> {
 	const client = groups();
 	const candidates = (await directoryCandidates(db, await home(), dids)).filter(
 		({ did, origin }) =>
-			isDid(did) && serverOrigin(origin) !== null && client.allowedOrigin(origin) === origin
+			isDid(did) &&
+			serverOrigin(origin) !== null &&
+			client.allowedOrigin(origin) === origin &&
+			(!host || origin === host)
 	);
 	if (candidates.length === 0) return [];
 	const labels = await readGroupLabels(candidates.map(({ did }) => did));
@@ -121,7 +125,7 @@ function wordsOf(query: string | null): string[] {
 	return words.slice(0, QUERY_WORDS).map(folded);
 }
 
-// A page is kept a minute per isolate (per search and place), as the other lists are.
+// A page is kept a minute per isolate (per search, host and place), as the other lists are.
 const KEPT_MS = 60_000;
 const pages = ttlCache<Promise<ListedPage>>(KEPT_MS, 64);
 
@@ -189,10 +193,10 @@ function pageQuery(words: number): string {
 	LIMIT ? OFFSET ?`;
 }
 
-async function readPage(words: string[], from: number): Promise<ListedPage> {
+async function readPage(words: string[], from: number, host: string | null): Promise<ListedPage> {
 	const db = env.DB;
 	await ensureInit(db);
-	const listed = await named(db);
+	const listed = await named(db, undefined, host);
 	const { results } = await db
 		.prepare(pageQuery(words.length))
 		.bind(
@@ -215,23 +219,29 @@ async function readPage(words: string[], from: number): Promise<ListedPage> {
 }
 
 /** One page of the groups anyone can read, in the order set out at `pageQuery`: those whose name,
- *  description or handle holds every word of `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
- *  answer. */
+ *  description or handle holds every word of `query`, or all of them; with `host`, only those at
+ *  that group host (an origin, as `serverOrigin` gives it), with the same search, order and pages.
+ *  The cursor is a place in the list. Throws when the database cannot answer. */
 export async function listGroups({
 	query = null,
-	cursor = null
+	cursor = null,
+	host = null
 }: {
 	query?: string | null;
 	cursor?: string | null;
+	host?: string | null;
 } = {}): Promise<ListedPage> {
 	const words = wordsOf(query);
 	const at = cursor && /^\d{1,4}$/.test(cursor) ? Number(cursor) : 0;
 	// Only a place this list hands out: a multiple of a page, and no deeper than it goes.
 	const from = at % GROUPS_PAGE === 0 && at <= PAGES_MAX * GROUPS_PAGE ? at : 0;
-	const key = JSON.stringify([words, from]);
+	const only = host ? serverOrigin(host) : null;
+	// A host that is no origin holds no group, rather than standing for every host.
+	if (host && !only) return { groups: [], cursor: null };
+	const key = JSON.stringify([words, from, only]);
 	let reading = pages.get(key);
 	if (!reading) {
-		const read = readPage(words, from);
+		const read = readPage(words, from, only);
 		read.catch(() => pages.get(key) === read && pages.delete(key));
 		pages.set(key, read);
 		reading = read;

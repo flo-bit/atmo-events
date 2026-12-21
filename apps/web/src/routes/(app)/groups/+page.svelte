@@ -153,9 +153,7 @@
 						type="search"
 						value={data.q ?? ''}
 						maxlength={64}
-						placeholder={data.server
-							? 'Search by address or name'
-							: 'Search by name, description or address'}
+						placeholder="Search by name, description or address"
 					/>
 				</div>
 				<Button type="submit" variant="secondary">Search</Button>
@@ -254,7 +252,7 @@
 			{/if}
 		</section>
 	{:else if data.view === 'server'}
-		<!-- One server's groups, as before. -->
+		<!-- One server's groups: the same list and search, of that server alone. -->
 		{#if data.q}
 			<h2 class="text-base-900 dark:text-base-50 mt-8 text-lg font-semibold">
 				Groups matching “{data.q}”

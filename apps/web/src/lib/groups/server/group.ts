@@ -33,7 +33,6 @@ import { groups, publicNamesNetwork } from './groups';
 import {
 	cachedProfiles,
 	cacheProfile,
-	DECLARED_PAGE,
 	ensureGroupSchema,
 	groupLabels,
 	groupServers,
@@ -279,40 +278,6 @@ export async function listGroupServers(): Promise<GroupServer[]> {
  *  other server, whose list is as its accounts name it. */
 export async function homeFor(server: string | null): Promise<GroupHome | null> {
 	return server !== null && server === groupHostOrigin() ? home() : null;
-}
-
-export interface DeclaredGroupsPage {
-	dids: string[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-}
-
-/** One page of declared groups, newest first, the index's own order: one server's with `server`,
- *  those a search finds with `q`, or both. No `actor`, which would backfill that repo on demand,
- *  and no `profiles`, which contrail refetches on every call for an account without a Bluesky
- *  profile, as a group is. */
-export async function listDeclaredGroups({
-	cursor = null,
-	server = null,
-	q = null
-}: {
-	cursor?: string | null;
-	server?: string | null;
-	q?: string | null;
-} = {}): Promise<DeclaredGroupsPage> {
-	const res = await getServerClient(env.DB).get('rsvp.atmo.declaration.listDeclared', {
-		params: {
-			limit: DECLARED_PAGE,
-			...(cursor ? { cursor } : {}),
-			...(server ? { server } : {}),
-			...(q ? { q } : {})
-		}
-	});
-	if (!res.ok) throw new Error(`the declaration index answered ${res.status}`);
-	return {
-		dids: res.data.records.map((record) => record.did),
-		cursor: res.data.cursor || null
-	};
 }
 
 /** Current public names only when the directory is on. Keep handle-only

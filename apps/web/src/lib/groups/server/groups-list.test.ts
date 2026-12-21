@@ -9,11 +9,13 @@ import { servedConfig } from '../../contrail.config';
 
 vi.mock('#lib/contrail/index.js', () => ({ ensureInit: vi.fn(async () => {}) }));
 const joins = vi.hoisted(() => new Map<string, string | null>());
+/** This site's own group host and the accounts it holds; none unless a test sets one. */
+const site = vi.hoisted(() => ({ home: null as { origin: string; held: string[] } | null }));
 vi.mock('./group', async () => {
 	const { groupLabels } = await import('./declared');
 	const { env } = await import('cloudflare:workers');
 	return {
-		home: async () => null,
+		home: async () => site.home,
 		readGroupLabels: async (dids: string[]) => {
 			const labels = await groupLabels(env.DB, dids);
 			for (const [did, label] of labels)
@@ -44,6 +46,7 @@ beforeEach(async () => {
 	await new Contrail(servedConfig(true)).init(db);
 	await ensureGroupSchema(db);
 	joins.clear();
+	site.home = null;
 	Object.assign(env, { DB: db });
 });
 afterEach(() => {
@@ -359,6 +362,50 @@ describe('listGroups', () => {
 		const found = (await listGroups({ query: 'knit' })).groups;
 		expect(found.map((entry) => entry.name)).toEqual(['Knitters']);
 		expect(found[0].next?.title).toBe('Purl');
+	});
+
+	it("lists one group host's groups alone, with the same search, order and pages", async () => {
+		const OTHER = 'https://other.example';
+		await group('quiet', { name: 'Quiet knitters' });
+		await group('active', { name: 'Chess', description: 'we knit too' });
+		await group('nameless', { name: null });
+		await group('elsewhere', { name: 'Elsewhere knitters', host: OTHER });
+		await event('active', 2);
+		await event('elsewhere', 1);
+		const at = (host: string, query: string | null = null) => names({ host, query });
+		// By activity, as the whole list is, and no unnamed group by its handle.
+		expect(await at('https://host.example')).toEqual(['Chess', 'Quiet knitters']);
+		expect(await at('https://host.example', 'KNIT')).toEqual(['Chess', 'Quiet knitters']);
+		expect(await at('https://host.example', 'quiet knit')).toEqual(['Quiet knitters']);
+		expect(await at(OTHER)).toEqual(['Elsewhere knitters']);
+		expect(await at(OTHER, 'chess')).toEqual([]);
+		expect(await names()).toEqual(['Elsewhere knitters', 'Chess', 'Quiet knitters']);
+
+		for (let n = 0; n < GROUPS_PAGE + 1; n++) await group(`o${n}`, { host: OTHER });
+		vi.setSystemTime(Date.now() + 61_000);
+		const first = await listGroups({ host: OTHER });
+		expect(first.groups).toHaveLength(GROUPS_PAGE);
+		expect(first.cursor).toBe(String(GROUPS_PAGE));
+		const second = await listGroups({ host: OTHER, cursor: first.cursor });
+		expect(second.groups).toHaveLength(2);
+		expect(second.cursor).toBeNull();
+	});
+
+	it('lists nothing for a group host this site does not ask, one with no groups, or one that is no origin', async () => {
+		await group('a', { name: 'Archers' });
+		await group('blocked', { name: 'Blocked', host: BLOCKED });
+		expect(await names({ host: BLOCKED })).toEqual([]);
+		expect(await names({ host: 'https://empty.example' })).toEqual([]);
+		for (const host of ['host.example', 'https://host.example/', 'ftp://host.example']) {
+			expect(await listGroups({ host })).toEqual({ groups: [], cursor: null });
+		}
+	});
+
+	it("lists only the accounts this site's own group host says it holds, on that host's list too", async () => {
+		await group('held', { name: 'Held' });
+		await group('claims', { name: 'Claims the host' });
+		site.home = { origin: 'https://host.example', held: [did('held')] };
+		expect(await names({ host: 'https://host.example' })).toEqual(['Held']);
 	});
 
 	it('fits a page exactly without offering another', async () => {

@@ -20,7 +20,8 @@ import { hasParentEventSql } from '../../legacy-conference';
 
 export const UPCOMING_PAGE = 30;
 export const UPCOMING_PER_SERVER = 15;
-/** A server's own list, and a search's. */
+/** A page of rsvp.atmo.declaration.listDeclared, as its tests ask for one; the groups page no
+ *  longer reads that endpoint (groups-list.ts). */
 export const DECLARED_PAGE = 50;
 /** The servers the list names, those with the most groups with an event coming first. */
 export const SERVERS_SHOWN = 50;
