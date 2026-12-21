@@ -20,10 +20,13 @@ import {
 } from '../groups/server/declared';
 
 /** What this site's group host answers to listRepos: the accounts it holds. */
-const host = vi.hoisted(() => ({ holds: [] as string[] }));
+const host = vi.hoisted(() => ({ holds: [] as string[], down: false }));
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
-		fetch: async () => Response.json({ repos: host.holds.map((did) => ({ did })) }),
+		fetch: async () =>
+			host.down
+				? new Response(null, { status: 502 })
+				: Response.json({ repos: host.holds.map((did) => ({ did })) }),
 		isolated: false,
 		assertUrl: () => {}
 	})
@@ -725,6 +728,54 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		} finally {
 			runtime.mockRestore();
 			init.mockRestore();
+			Object.assign(env, settings);
+		}
+	});
+	it('withdraws nothing while the preferred host does not say what it holds', async () => {
+		const db = await setup();
+		const held = 'did:plc:eeeeeeeeeeeeeeeeeeeeeeee';
+		await declare(db, held, { pds: 'https://preferred.example' });
+		const settings = {
+			GROUPS: env.GROUPS,
+			GROUP_DIRECTORY: env.GROUP_DIRECTORY,
+			GROUP_HOST_URL: env.GROUP_HOST_URL
+		};
+		const projection = await import('../groups/server/projection');
+		const { refreshDirectory } = await import('../groups/server/directory');
+		const { forgetHeldAtGroupHost } = await import('../groups/server/group');
+		const refreshPublic = vi.fn();
+		const unlistPublic = vi.fn();
+		const runtime = vi
+			.spyOn(projection, 'directoryIndex')
+			.mockReturnValue({ refreshPublic, unlistPublic } as never);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			Object.assign(env, {
+				GROUPS: 'true',
+				GROUP_DIRECTORY: 'true',
+				GROUP_HOST_URL: 'https://preferred.example'
+			});
+			host.holds = [held];
+			forgetHeldAtGroupHost();
+			await refreshDirectory(db);
+			expect(refreshPublic.mock.calls[0][0].groups).toEqual([held]);
+			host.down = true;
+			forgetHeldAtGroupHost();
+			await refreshDirectory(db);
+			expect(unlistPublic).not.toHaveBeenCalled();
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining('no directory withdrawals'));
+			// Once the host answers again and no longer holds it, it is withdrawn.
+			host.down = false;
+			host.holds = [];
+			forgetHeldAtGroupHost();
+			await refreshDirectory(db);
+			expect(unlistPublic).toHaveBeenCalledWith({ group: held });
+		} finally {
+			host.down = false;
+			host.holds = [];
+			forgetHeldAtGroupHost();
+			runtime.mockRestore();
+			warn.mockRestore();
 			Object.assign(env, settings);
 		}
 	});

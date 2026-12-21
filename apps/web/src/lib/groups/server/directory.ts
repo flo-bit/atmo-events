@@ -3,21 +3,32 @@ import type { PublicGroup } from '@atmo-dev/contrail-groups';
 import { isDid } from '@atcute/lexicons/syntax';
 import { directoryCandidates, serverOrigin } from './declared';
 import { directoryEnabled } from './enabled';
-import { home } from './group';
+import { groupHostOrigin, heldAtGroupHost } from './group';
 import { groups } from './groups';
 import { directoryIndex } from './projection';
 
 // A declaration is only a nomination. Public visibility and moderation of the
 // profile are decided independently in GROUPS_DB. Never nominate from a visit.
 async function candidates(db: Database, dids?: string[]) {
-	const rows = await directoryCandidates(db, await home(), dids);
+	const preferred = groupHostOrigin();
+	const held = preferred ? await heldAtGroupHost() : null;
+	const rows = await directoryCandidates(
+		db,
+		preferred ? { origin: preferred, held: held ?? [] } : null,
+		dids
+	);
 	const client = groups();
 	const eligible = rows.filter(
 		({ did, origin }) =>
 			isDid(did) && serverOrigin(origin) && client.allowedOrigin(origin) === origin
 	);
 	const hosts = [...new Set(eligible.map(({ origin }) => origin))].sort();
-	return { index: directoryIndex(hosts), ids: eligible.map(({ did }) => did) };
+	return {
+		index: directoryIndex(hosts),
+		ids: eligible.map(({ did }) => did),
+		// Without the preferred host's list, its groups are missing here, not withdrawn.
+		whole: !preferred || held !== null
+	};
 }
 
 /** Name only current declarations. Search keeps RSVP's literal substring and
@@ -51,18 +62,24 @@ async function readProfiles(db: Database, dids?: string[], term?: string) {
 export async function refreshDirectory(db: Database) {
 	if (!directoryEnabled()) return;
 	const now = Date.now();
-	const { index, ids } = await candidates(db);
+	const { index, ids, whole } = await candidates(db);
 	await db.prepare('CREATE TABLE IF NOT EXISTS group_nominations (did TEXT PRIMARY KEY)').run();
-	const withdrawn = await db
-		.prepare(
-			`SELECT did FROM group_nominations
-		WHERE did NOT IN (SELECT value FROM json_each(?)) LIMIT 10`
-		)
-		.bind(JSON.stringify(ids))
-		.all<{ did: string }>();
-	for (const { did } of withdrawn.results ?? []) {
-		await index.unlistPublic({ group: did });
-		await db.prepare('DELETE FROM group_nominations WHERE did = ?').bind(did).run();
+	if (whole) {
+		const withdrawn = await db
+			.prepare(
+				`SELECT did FROM group_nominations
+			WHERE did NOT IN (SELECT value FROM json_each(?)) LIMIT 10`
+			)
+			.bind(JSON.stringify(ids))
+			.all<{ did: string }>();
+		for (const { did } of withdrawn.results ?? []) {
+			await index.unlistPublic({ group: did });
+			await db.prepare('DELETE FROM group_nominations WHERE did = ?').bind(did).run();
+		}
+	} else {
+		console.warn(
+			'[groups] no directory withdrawals this tick: the group host did not say what it holds'
+		);
 	}
 	if (!ids.length) return;
 	// Rotate the SDK's bounded input when more than 500 accounts declare.
