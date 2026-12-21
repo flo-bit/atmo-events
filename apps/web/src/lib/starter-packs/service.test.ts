@@ -39,6 +39,9 @@ class MemoryPds {
 	itemPages = 0;
 	onCommit?: () => void;
 	denied = false;
+	retrySwap = false;
+	missingCommit = false;
+	stallSecondPage = false;
 	client = new Client({
 		handler: async (path, init) => {
 			const url = new URL(path, 'https://pds.test');
@@ -49,6 +52,7 @@ class MemoryPds {
 				return json({ error: 'InternalServerError' }, 503);
 			if (method === 'com.atproto.sync.getLatestCommit') {
 				this.onCommit?.();
+				if (this.missingCommit) return json({ rev: 'rev' });
 				return json({ cid: `commit${this.revision}`, rev: 'rev' });
 			}
 			if (method === 'com.atproto.repo.getRecord') {
@@ -59,6 +63,12 @@ class MemoryPds {
 			if (method === 'com.atproto.repo.listRecords') {
 				if (collection === ITEM_COLLECTION) this.itemPages++;
 				const offset = Number(url.searchParams.get('cursor') ?? 0);
+				if (offset && this.stallSecondPage) {
+					const signal = init!.signal!;
+					return new Promise<Response>((_, reject) =>
+						signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+					);
+				}
 				const all = [...this.records]
 					.filter(([key]) => key.startsWith(collection + '/'))
 					.map(([, value]) => value);
@@ -70,6 +80,14 @@ class MemoryPds {
 			}
 			const input = JSON.parse(init?.body as string);
 			if (method === 'com.atproto.repo.applyWrites') {
+				if (this.retrySwap)
+					return Response.json(
+						{ error: 'InvalidSwap' },
+						{
+							status: 400,
+							headers: { 'Retry-After': new Date(Date.now() + 600_000).toUTCString() }
+						}
+					);
 				if (this.denied)
 					return Response.json(
 						{ error: 'private' },
@@ -349,10 +367,42 @@ describe('bot-owned starter packs', () => {
 		expect(pds.members()).toEqual(before);
 		expect(pds.batches).toHaveLength(writes);
 	});
+	it('cannot certify an unchanged pack without a repository commit', async () => {
+		await service.getOrCreate(eventUri);
+		pds.missingCommit = true;
+		await expect(service.reconcile(eventUri)).rejects.toThrow();
+		expect(service.pressure.unchanged).toBe(0);
+	});
+	it('abandons a stalled second page without writing or reusing the prefix', async () => {
+		await service.getOrCreate(eventUri);
+		const writes = pds.batches.length;
+		pds.pageSize = 2;
+		pds.itemPages = 0;
+		pds.stallSecondPage = true;
+		const controller = new AbortController();
+		const run = expect(service.reconcile(eventUri, controller.signal)).rejects.toThrow('expired');
+		await vi.waitUntil(() => pds.itemPages === 2);
+		controller.abort(new Error('expired'));
+		await run;
+		pds.stallSecondPage = false;
+		await service.reconcile(eventUri);
+		expect(pds.itemPages).toBe(4);
+		expect(pds.batches).toHaveLength(writes);
+	});
 	it('never treats a failed mapping read as absence', async () => {
 		pds.failCollection = MAPPING_COLLECTION;
 		await expect(service.getOrCreate(eventUri)).rejects.toThrow('Could not read');
 		expect(pds.collection(PACK_COLLECTION)).toHaveLength(0);
+	});
+	it('respects a dated Retry-After even on a normally retryable swap conflict', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		pds.retrySwap = true;
+		await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+			shared: true,
+			retryMs: 600_000
+		});
+		expect(service.pressure.writeRequests).toBe(1);
 	});
 	it('classifies denied writes without retaining provider text', async () => {
 		pds.denied = true;

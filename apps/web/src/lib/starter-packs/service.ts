@@ -150,6 +150,9 @@ export class StarterPackService {
 			signal: requestSignal(signal)
 		});
 		if (!response.ok) throw new RepositoryRejection('commit', response);
+		if (typeof response.data.cid !== 'string' || !response.data.cid) {
+			throw new Error('Missing repository commit');
+		}
 		return response.data.cid;
 	}
 	private async get(
@@ -162,11 +165,12 @@ export class StarterPackService {
 			signal: requestSignal(signal)
 		});
 		if (!response.ok) {
-			if (response.data.error === 'RecordNotFound') return null;
-			throw new RepositoryRejection(
+			const rejection = new RepositoryRejection(
 				collection === MAPPING_COLLECTION ? 'mapping' : 'metadata',
 				response
 			);
+			if (!rejection.shared && response.data.error === 'RecordNotFound') return null;
+			throw rejection;
 		}
 		return response.data as RepoRecord;
 	}
@@ -230,11 +234,12 @@ export class StarterPackService {
 			signal: requestSignal(signal)
 		});
 		if (!response.ok) {
-			if (response.data.error === 'InvalidSwap') {
+			const rejection = new RepositoryRejection('write', response);
+			if (!rejection.shared && response.data.error === 'InvalidSwap') {
 				this.pressure.conflicts++;
 				return false;
 			}
-			throw new RepositoryRejection('write', response);
+			throw rejection;
 		}
 		return true;
 	}
