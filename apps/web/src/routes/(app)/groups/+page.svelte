@@ -153,7 +153,7 @@
 						type="search"
 						value={data.q ?? ''}
 						maxlength={64}
-						placeholder="Search by name, description or address"
+						placeholder="Search by name or description"
 					/>
 				</div>
 				<Button type="submit" variant="secondary">Search</Button>
