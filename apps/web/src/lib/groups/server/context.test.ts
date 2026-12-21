@@ -1159,6 +1159,25 @@ describe('groupView for a person with their own group permissions', () => {
 		expect(mocks.readMetaAsPerson).not.toHaveBeenCalled();
 	});
 
+	it('shows no public or cached profile when their own server hid the group, which says nothing of them', async () => {
+		// What a read gives when their server answers SpaceNotFound while signing for the group.
+		mocks.isDeclared.mockResolvedValue(true);
+		mocks.readMetaAsPerson.mockRejectedValue(
+			new GroupsError('unavailable', 'Delegation unavailable')
+		);
+		mocks.readCachedProfiles.mockResolvedValue(
+			new Map([[GROUP, { name: 'Old', description: 'Was', handle: 'knit.example' }]])
+		);
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const view = await groupView(GROUP, ALICE, person());
+		expect(view).toMatchObject({ personal: null, member: null, unchecked: true });
+		expect([view.name, view.description]).not.toContain('Old');
+		expect([view.name, view.description]).not.toContain('Knitters');
+		expect(mocks.readCachedProfiles).not.toHaveBeenCalled();
+		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
+	});
+
 	it("is a 503, not a 404, when the host's answer is unclear for a group they are in", async () => {
 		mocks.isDeclared.mockResolvedValue(false);
 		mocks.readMetaAsPerson.mockRejectedValue(denied('400 SpaceNotFound'));
