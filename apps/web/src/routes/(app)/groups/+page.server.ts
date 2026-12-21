@@ -70,7 +70,7 @@ export async function load({ locals, url, setHeaders }) {
 		q,
 		/** Which list: the groups list, one server's part of it, or the servers. */
 		view,
-		/** The groups list's page, groups with events first; searched, if `q`. */
+		/** The groups list's page, by name; searched, if `q`. */
 		directory:
 			view === 'directory' ? (listed?.groups ?? []).filter((group) => !ownDids.has(group.did)) : [],
 		/** The groups list could not be read. */

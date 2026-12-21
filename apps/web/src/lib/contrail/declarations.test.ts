@@ -549,36 +549,43 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		// `db` is set up already, so the app's own start of contrail has nothing to do.
 		const contrail = await import('#lib/contrail/index.js');
 		const init = vi.spyOn(contrail, 'ensureInit').mockResolvedValue(undefined as never);
-		const listPublic = vi.fn(({ groups }: { groups: string[] }) => ({
-			groups: groups
-				.filter((did) => did !== unlisted)
-				.map((did) =>
-					did === a
-						? {
-								did,
-								name: 'Knitters',
-								description: 'Wool',
-								avatar: { cid: 'bafkreia', mimeType: 'image/png', size: 1 },
-								joinPolicy: 'approval'
-							}
-						: { did, name: 'Bakers', joinPolicy: null }
-				)
+		// By name, as the directory orders them; it does not list `unlisted`.
+		const profiles = [
+			{ did: b, name: 'Bakers', joinPolicy: null },
+			{
+				did: a,
+				name: 'Knitters',
+				description: 'Wool',
+				avatar: { cid: 'bafkreia', mimeType: 'image/png', size: 1 },
+				joinPolicy: 'approval'
+			}
+		];
+		const listPublic = vi.fn(({ groups, query = '' }: { groups?: string[]; query?: string }) => ({
+			groups: profiles.filter(
+				(profile) =>
+					(!groups || groups.includes(profile.did)) &&
+					query
+						.split(' ')
+						.every((word) =>
+							`${profile.name}\n${profile.description ?? ''}`.toLowerCase().includes(word)
+						)
+			)
 		}));
 		const runtime = vi.spyOn(projection, 'directoryIndex').mockReturnValue({ listPublic } as never);
 		try {
 			Object.assign(env, { DB: db, GROUPS: 'true', GROUP_HOST_URL: undefined });
 			env.GROUP_DIRECTORY = 'true';
 			expect((await listGroups({ query: 'knitters bakers wool' })).groups).toEqual([]);
-			// With a picture and a description first, among groups with no event.
+			// By name, as the directory gives them.
 			expect((await listGroups()).groups).toEqual([
+				{ did: b, name: 'Bakers', description: null, avatar: null, join: null },
 				{
 					did: a,
 					name: 'Knitters',
 					description: 'Wool',
 					avatar: `/groups/${a}/picture/bafkreia`,
 					join: 'approval'
-				},
-				{ did: b, name: 'Bakers', description: null, avatar: null, join: null }
+				}
 			]);
 			expect((await listGroups({ query: 'wool' })).groups.map(({ did }) => did)).toEqual([a]);
 			expect([...(await listedGroupNames([a, unlisted]))]).toEqual([[a, 'Knitters']]);
