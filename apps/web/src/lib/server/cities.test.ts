@@ -32,7 +32,7 @@ async function nearbyTo(db: Database, latitude: string, longitude: string) {
 	return page.nearby.map(({ city }) => city.city);
 }
 beforeEach(() => {
-	vi.useFakeTimers();
+	vi.useFakeTimers({ toFake: ['Date'] });
 	vi.setSystemTime(new Date(NOW));
 });
 afterEach(() => {
@@ -172,6 +172,37 @@ describe('existing-field city discovery', () => {
 		]);
 	});
 
+	it('paces only page boundaries, preserving all matching ties', async () => {
+		vi.useRealTimers();
+		vi.useFakeTimers();
+		const { db, add } = setup();
+		for (let i = 0; i < 9; i++) add({ locations: [address('Berlin')] });
+		const starts: number[] = [];
+		const prepare = db.prepare.bind(db);
+		vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+			if (sql.includes('AS locations')) starts.push(Date.now());
+			return prepare(sql);
+		});
+		const run = buildCatalog(db, NOW, 2);
+		await vi.runAllTimersAsync();
+		expect((await run)[0].count).toBe(9);
+		expect(starts.slice(1).map((t, i) => t - starts[i])).toEqual([75, 75, 75, 75]);
+	});
+	it('does not prune the previous version after losing the publication fence', async () => {
+		const { db, add, sqlite } = setup();
+		add({ locations: [address('Berlin')] });
+		await refreshCitySnapshot(db);
+		sqlite.exec(
+			`CREATE TRIGGER steal AFTER INSERT ON city_snapshot_data BEGIN UPDATE city_snapshot_state SET lease_token = 'successor'; END`
+		);
+		await expect(
+			refreshCitySnapshot(db, Date.now() + CITY_SNAPSHOT_RETENTION_MS + 1)
+		).rejects.toThrow('lease');
+		expect((await readCityCatalog(db))?.[0].city).toBe('Berlin');
+		expect(sqlite.prepare('SELECT lease_token FROM city_snapshot_state').get()?.lease_token).toBe(
+			'successor'
+		);
+	});
 	it('reads the events a page at a time, with the same catalog whatever the page size', async () => {
 		const { db, add } = setup();
 		for (let i = 0; i < 7; i++) {
