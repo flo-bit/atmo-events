@@ -2,13 +2,12 @@
 // query plans checked here are the ones the Worker's database would use.
 import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { Contrail, queryRecords, resolveConfig, type Database } from '@atmo-dev/contrail';
+import { Contrail, type Database } from '@atmo-dev/contrail';
 import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import { servedConfig } from '../contrail.config';
 import {
 	cachedProfiles,
 	cacheProfile,
-	DECLARED_PAGE,
 	ensureGroupSchema,
 	groupLabels,
 	groupServers,
@@ -424,34 +423,14 @@ describe('the servers with declared groups', () => {
 	});
 });
 
-/** One page of rsvp.atmo.declaration.listDeclared, as contrail serves it. */
-async function listDeclared(db: Database, query: Record<string, string> = {}, cursor?: string) {
-	const served = servedConfig(true);
-	const resolved = resolveConfig(served);
-	const source = await served.collections.declaration.pipelineQueries!.listDeclared(
-		db,
-		new URLSearchParams(query),
-		resolved
-	);
-	return queryRecords(db, resolved, {
-		collection: 'declaration',
-		source,
-		limit: DECLARED_PAGE,
-		cursor
-	});
-}
-
-const dids = (page: { records: { did: string }[] }) => page.records.map((record) => record.did);
-
-describe('rsvp.atmo.declaration.listDeclared', () => {
+describe("Contrail's public directory", () => {
 	it('limits public names to visible declarations across approved hosts and withdraws hidden ones', async () => {
 		const db = await setup();
 		const a = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
 		const b = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
 		const blocked = 'did:plc:cccccccccccccccccccccccc';
 		const other = 'did:plc:dddddddddddddddddddddddd';
-		await declare(db, a, { time: 5, handle: 'knitter.test' });
-		await cacheProfile(db, a, { name: 'Stale label', description: null, handle: null });
+		await declare(db, a, { time: 5 });
 		await declare(db, 'did:plc:eeeeeeeeeeeeeeeeeeeeeeee', { pds: 'https://preferred.example' });
 		await declare(db, b, { pds: 'https://b.example', time: 10 });
 		await declare(db, blocked, { pds: 'https://blocked.example' });
@@ -466,20 +445,9 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		const { refreshDirectory } = await import('../groups/server/directory');
 		const refreshPublic = vi.fn();
 		const unlistPublic = vi.fn();
-		// The directory's own search, by name; it lists `other` too, which declared no `self`.
-		const listed = [
-			{ did: b, name: 'A Knit Club' },
-			{ did: other, name: 'Knit elsewhere' },
-			{ did: a, name: 'Z Knit Club' }
-		];
-		const listPublic = vi.fn(({ query = '' }: { query?: string }) => ({
-			groups: listed.filter(({ name }) =>
-				query.split(' ').every((word) => name.toLowerCase().includes(word))
-			)
-		}));
 		const runtime = vi
 			.spyOn(projection, 'directoryIndex')
-			.mockReturnValue({ refreshPublic, unlistPublic, listPublic } as never);
+			.mockReturnValue({ refreshPublic, unlistPublic } as never);
 		try {
 			Object.assign(env, {
 				GROUPS: 'false',
@@ -496,22 +464,7 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			expect(runtime).toHaveBeenCalledWith(['https://a.example', 'https://b.example']);
 			expect(refreshPublic.mock.calls[0][0].groups.sort()).toEqual([a, b]);
 			expect(refreshPublic.mock.calls[0][0].now).toBeGreaterThanOrEqual(before);
-			expect(dids(await listDeclared(db, { q: 'KNIT CLUB' }))).toEqual([b, a]);
-			// The groups page's search: every word, a page of a hundred, of every host asked.
-			expect(listPublic).toHaveBeenLastCalledWith({ query: 'knit club', limit: 100 });
-			expect(runtime).toHaveBeenLastCalledWith([
-				'https://a.example',
-				'https://b.example',
-				'https://preferred.example'
-			]);
-			expect(dids(await listDeclared(db, { q: 'club knit' }))).toEqual([b, a]);
-			expect(dids(await listDeclared(db, { q: 'Stale label' }))).toEqual([]);
-			listPublic.mockImplementationOnce(() => {
-				throw new Error('D1 unavailable');
-			});
-			expect(dids(await listDeclared(db, { q: 'knit' }))).toEqual([a]);
 			await hide(db, b);
-			expect(dids(await listDeclared(db, { q: 'knit' }))).toEqual([a]);
 			await refreshDirectory(db);
 			expect(unlistPublic).toHaveBeenCalledWith({ group: b });
 			await run(db, 'DELETE FROM records_declaration WHERE did=?', a);
@@ -727,153 +680,6 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			warn.mockRestore();
 			Object.assign(env, settings);
 		}
-	});
-	it('lists only the declaration at rkey self, so an account counts once, newest first', async () => {
-		const db = await setup();
-		await declare(db, 'did:plc:old', { time: 100 });
-		await declare(db, 'did:plc:flood', { time: 200 });
-		await declare(db, 'did:plc:flood', { time: 300, rkey: 'extra' });
-		await declare(db, 'did:plc:other', { time: 500, rkey: 'not-self' });
-		expect(dids(await listDeclared(db))).toEqual(['did:plc:flood', 'did:plc:old']);
-	});
-
-	it(`lists every group at one server, ${DECLARED_PAGE} a page, with or without an event coming`, async () => {
-		const db = await setup();
-		for (let i = 0; i < 60; i++) {
-			await declare(db, `did:plc:f${String(i).padStart(3, '0')}`, {
-				pds: 'https://flood.example',
-				time: 1000 - i
-			});
-		}
-		await declare(db, 'did:plc:elsewhere', { pds: 'https://small.example', time: 5000 });
-		const first = await listDeclared(db, { server: 'https://flood.example' });
-		expect(first.records).toHaveLength(DECLARED_PAGE);
-		const second = await listDeclared(db, { server: 'https://flood.example' }, first.cursor);
-		expect(dids(second)).toHaveLength(10);
-		expect(second.cursor).toBeUndefined();
-		expect(new Set([...dids(first), ...dids(second)]).has('did:plc:elsewhere')).toBe(false);
-		// Only an exact origin names a server.
-		const loose = await listDeclared(db, { server: 'https://flood.example/' });
-		expect(dids(loose)).toContain('did:plc:elsewhere');
-	});
-
-	it("lists one server's groups without reading every account contrail knows", async () => {
-		const db = await setup();
-		await declare(db, 'did:plc:a', { pds: 'https://a.example' });
-		const { spy, plans } = planned(db);
-		expect(dids(await listDeclared(spy, { server: 'https://a.example' }))).toEqual(['did:plc:a']);
-		const steps = plans.flat();
-		expect(steps.filter((step) => /^SCAN i\b/.test(step))).toEqual([]);
-		expect(steps.some((step) => /^SEARCH i (EXISTS )?USING .*\(did=\?\)/.test(step))).toBe(true);
-	});
-
-	it("lists this site's group host's own groups in full pages, only those it holds", async () => {
-		const HOME = 'https://groups.example';
-		const db = await setup();
-		const held: string[] = [];
-		for (let i = 0; i < 60; i++) {
-			const did = `did:plc:h${String(i).padStart(3, '0')}`;
-			await declare(db, did, { pds: HOME, time: 1000 - 2 * i });
-			held.push(did);
-			// An account whose DID document names the host, which the host does not hold.
-			await declare(db, `did:plc:x${String(i).padStart(3, '0')}`, { pds: HOME, time: 999 - 2 * i });
-		}
-		host.holds = held;
-		Object.assign(env, { GROUP_HOST_URL: `${HOME}/` });
-		try {
-			const first = await listDeclared(db, { server: HOME });
-			expect(dids(first)).toEqual(held.slice(0, DECLARED_PAGE));
-			const second = await listDeclared(db, { server: HOME }, first.cursor);
-			expect(dids(second)).toEqual(held.slice(DECLARED_PAGE));
-			expect(second.cursor).toBeUndefined();
-		} finally {
-			Reflect.deleteProperty(env, 'GROUP_HOST_URL');
-		}
-	});
-
-	it('finds groups by handle or by cached name, in any case, at one server or all', async () => {
-		const db = await setup();
-		await declare(db, 'did:plc:knit', { handle: 'knitters.groups.example', time: 3 });
-		await declare(db, 'did:plc:named', { handle: 'g1.groups.example', time: 2 });
-		await cacheProfile(db, 'did:plc:named', {
-			name: 'Night Knit',
-			description: null,
-			handle: null
-		});
-		await declare(db, 'did:plc:far', {
-			pds: 'https://far.example',
-			handle: 'knit.far.example',
-			time: 1
-		});
-		await declare(db, 'did:plc:other', { handle: 'riders.groups.example' });
-		await declare(db, 'did:plc:invalid', { handle: 'handle.invalid' });
-
-		expect(dids(await listDeclared(db, { q: 'KNIT' }))).toEqual([
-			'did:plc:knit',
-			'did:plc:named',
-			'did:plc:far'
-		]);
-		expect(dids(await listDeclared(db, { q: '@night' }))).toEqual(['did:plc:named']);
-		expect(dids(await listDeclared(db, { q: 'knit', server: 'https://a.example' }))).toEqual([
-			'did:plc:knit',
-			'did:plc:named'
-		]);
-		expect(dids(await listDeclared(db, { q: 'invalid' }))).toEqual([]);
-		// LIKE's wildcards are only themselves.
-		expect(dids(await listDeclared(db, { q: '%' }))).toEqual([]);
-		expect(dids(await listDeclared(db, { q: 'g_.groups' }))).toEqual([]);
-	});
-
-	it('finds a group by a handle as long as a full address, which a LIKE pattern cannot hold on D1', async () => {
-		const db = await setup();
-		const handle = 'a-group-with-a-rather-long-name.groups.example.com';
-		expect(handle.length).toBeGreaterThan(48);
-		await declare(db, 'did:plc:long', { handle });
-		await declare(db, 'did:plc:short', { handle: 'a-group.groups.example.com' });
-		// D1 refuses a LIKE pattern over 50 bytes; the local database has no such limit, so the same
-		// refusal is made here for any statement with a LIKE that binds a value that long.
-		const limited = {
-			prepare: (sql: string) => {
-				const statement = db.prepare(sql);
-				return new Proxy(statement, {
-					get: (target, key, receiver) =>
-						key === 'bind'
-							? (...values: unknown[]) => {
-									const long = values.some((v) => typeof v === 'string' && v.length > 50);
-									if (long && /\bLIKE\b/.test(sql))
-										throw new Error('LIKE or GLOB pattern too complex');
-									return target.bind(...values);
-								}
-							: Reflect.get(target, key, receiver)
-				});
-			}
-		} as unknown as Database;
-		expect(dids(await listDeclared(limited, { q: handle }))).toEqual(['did:plc:long']);
-		expect(dids(await listDeclared(limited, { q: `@${handle.toUpperCase()}` }))).toEqual([
-			'did:plc:long'
-		]);
-		expect(dids(await listDeclared(limited, { q: `${handle}-more` }))).toEqual([]);
-		expect(dids(await listDeclared(limited, { q: 'a-group' }))).toEqual([
-			'did:plc:long',
-			'did:plc:short'
-		]);
-	});
-
-	it('finds no group that is hidden or not declared, whatever its cached name', async () => {
-		const db = await setup();
-		await declare(db, 'did:plc:hidden', { handle: 'knit-hidden.example' });
-		await hide(db, 'did:plc:hidden');
-		// A cached profile of a group whose declaration is gone: unlisted, or private now.
-		await cacheProfile(db, 'did:plc:unlisted', {
-			name: 'Knitters',
-			description: null,
-			handle: null
-		});
-		await run(
-			db,
-			"INSERT INTO identities (did, handle, pds, resolved_at) VALUES ('did:plc:unlisted', 'knit.example', 'https://a.example', 1)"
-		);
-		expect(dids(await listDeclared(db, { q: 'knit' }))).toEqual([]);
 	});
 });
 

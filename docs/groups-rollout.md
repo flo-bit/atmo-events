@@ -115,12 +115,9 @@ offer taking one back.
 
 Set `GROUP_DIRECTORY=true` only with Groups enabled and enough D1 budget for
 one additional anonymous profile refresh per cron tick. Unset, group pages
-keep their profile cache (the `listDeclared` search reads it too) and the
-groups list is empty. Enabling starts with handles until names are verified.
-Test preferred-host holdings, blocked hosts, hidden profiles and deleted
-declarations. The `rsvp.atmo.declaration.listDeclared` search keeps handle
-matches and, for names, uses the groups page's search (below): the first 100
-groups the directory finds, in declaration order.
+keep their profile cache and the groups list is empty. Enabling starts with
+handles until names are verified. Test preferred-host holdings, blocked hosts,
+hidden profiles and deleted declarations.
 
 Only currently visible `self` declarations at permitted hosts are candidates.
 The public DB remembers nominated DIDs in `group_nominations`, never directory

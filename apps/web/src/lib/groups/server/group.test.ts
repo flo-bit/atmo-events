@@ -49,7 +49,6 @@ vi.mock('@svelte-atproto/oauth/network', () => ({
 import {
 	forgetHeldAtGroupHost,
 	heldAtGroupHost,
-	homeFor,
 	isDeclared,
 	listGroupServers,
 	linkHost,
@@ -655,16 +654,12 @@ describe("the accounts this site's group host holds", () => {
 		expect(listRepos()).toHaveLength(1);
 	});
 
-	it("decide the host's own list and its places, and with the host unreachable none count", async () => {
+	it("decide the host's places, and with the host unreachable none count", async () => {
 		mocks.ensureInit.mockResolvedValue(undefined);
 		mocks.groupServers.mockResolvedValue([]);
 		await listGroupServers();
 		const home = { origin: HOST, held: [GROUP] };
 		expect(mocks.groupServers).toHaveBeenCalledWith(env.DB, expect.any(String), 50, home);
-		expect(await homeFor(HOST)).toEqual(home);
-		// Any other server's list is as its accounts name it: nothing there can be asked cheaply.
-		expect(await homeFor('https://elsewhere.example')).toBeNull();
-		expect(await homeFor(null)).toBeNull();
 
 		forgetHeldAtGroupHost();
 		mocks.networkFetch.mockRejectedValue(new Error('offline'));
@@ -673,7 +668,6 @@ describe("the accounts this site's group host holds", () => {
 			origin: HOST,
 			held: []
 		});
-		expect(await homeFor(HOST)).toEqual({ origin: HOST, held: [] });
 	});
 });
 

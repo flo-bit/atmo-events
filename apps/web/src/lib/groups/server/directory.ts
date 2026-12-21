@@ -53,9 +53,9 @@ async function readProfiles(db: Database, dids: string[]) {
 	return profiles;
 }
 
-// The one search of the public directory, for the groups page (groups-list.ts) and
-// rsvp.atmo.declaration.listDeclared alike: Contrail's listPublic, which finds the groups with each
-// word in their name or description, in any case, by name.
+// The one search of the public directory, for the groups page (groups-list.ts): Contrail's
+// listPublic, which finds the groups with each word in their name or description, in any case, by
+// name.
 
 /** D1 refuses a LIKE pattern over 50 bytes, and listPublic makes `%word%` of each word, with `\`
  *  before each `\`, `%` and `_`. */
@@ -102,19 +102,6 @@ export async function publicGroups(
 		limit: page.limit,
 		...(page.cursor ? { cursor: page.cursor } : {})
 	});
-}
-
-/** The groups the directory finds for `term`, for listDeclared to keep those it declares: the
- *  first hundred by name. Empty, and logged, when it cannot be read, so the endpoint's handle
- *  matches still answer. */
-export async function directoryMatches(db: Database, term: string): Promise<string[]> {
-	try {
-		const page = await publicGroups(db, { query: term, limit: 100 });
-		return page.groups.map(({ did }) => did);
-	} catch {
-		console.warn('[groups] public directory unavailable');
-		return [];
-	}
 }
 
 /** Remember just nominated public DIDs, not profiles, so a deleted or moderated

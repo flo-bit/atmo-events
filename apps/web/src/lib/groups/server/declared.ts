@@ -6,20 +6,11 @@
 //
 // The groups page lists and searches Contrail's public directory (directory.ts, groups-list.ts),
 // and keeps only the groups among its page that are candidates here (directoryCandidates); the
-// page by host counts them per server here (groupServers). The published
-// rsvp.atmo.declaration.listDeclared endpoint is served from declaredSource.
-import {
-	recordsTableName,
-	visibleRecordSql,
-	type Database,
-	type RecordSource
-} from '@atmo-dev/contrail';
+// page by host counts them per server here (groupServers).
+import { recordsTableName, visibleRecordSql, type Database } from '@atmo-dev/contrail';
 import { discoverableSql } from '../../contrail/discoverability';
 import { hasParentEventSql } from '../../legacy-conference';
 
-/** A page of rsvp.atmo.declaration.listDeclared, as its tests ask for one; the groups page no
- *  longer reads that endpoint (groups-list.ts). */
-export const DECLARED_PAGE = 50;
 /** The servers the list names, those with the most groups with an event coming first. */
 export const SERVERS_SHOWN = 50;
 /** A search's longest term. */
@@ -233,52 +224,6 @@ export function serverOrigin(value: string | null | undefined): string | null {
 export function searchTerm(value: string | null | undefined): string | null {
 	const term = (value ?? '').trim().replace(/^@/, '').slice(0, SEARCH_MAX).trim();
 	return term || null;
-}
-
-/** The term as the text it is looked for in is cased: ASCII only, as SQLite's lower() does. LIKE
- *  would take 50 bytes of pattern at most on D1, so the text is searched with instr() instead,
- *  which holds the term as it is: no wildcards, and no limit on its length. */
-export const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerCase());
-
-/** rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only the declaration at
- *  rkey `self`, so an account is listed once however many records it writes. `server` lists that
- *  server's groups; `q` the groups whose handle holds it, or, with `found`, those among `found`
- *  (the groups Contrail's public directory finds for it, directory.ts), else those whose name as
- *  this site cached it holds it. `home` is given for this site's own group host's list, which holds
- *  only the accounts it holds, so each page is a full one. */
-export async function declaredSource(
-	db: Database,
-	params: URLSearchParams,
-	home: GroupHome | null = null,
-	found?: readonly string[]
-): Promise<RecordSource> {
-	const conditions = [`r.rkey = 'self'`];
-	const values: string[] = [];
-	const only = serverOrigin(params.get('server'));
-	if (only) {
-		// One key lookup per declaration: the server is an expression no index covers.
-		conditions.push(
-			`EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did AND ${serverOf('i')} = ?)`
-		);
-		values.push(only);
-		if (home?.origin === only) {
-			conditions.push(`r.did IN (${heldIn(home)})`);
-			values.push(...heldParts(home.held));
-		}
-	}
-	const term = searchTerm(params.get('q'));
-	if (term) {
-		await ensureGroupSchema(db);
-		const byName = found
-			? 'r.did IN (SELECT value FROM json_each(?))'
-			: `EXISTS (SELECT 1 FROM ${PROFILES} p WHERE p.did = r.did AND instr(lower(p.name), ?) > 0)`;
-		conditions.push(`(EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did
-				AND i.handle <> 'handle.invalid' AND instr(lower(i.handle), ?) > 0)
-			OR ${byName})`);
-		const needle = folded(term);
-		values.push(needle, found ? JSON.stringify(found) : needle);
-	}
-	return { conditions, params: values };
 }
 
 export interface GroupServer {

@@ -11,8 +11,6 @@ import { handleContrailRequest } from './index';
 const GROUP = 'did:plc:group';
 const DECLARATION = `at://${GROUP}/org.atgrp.declaration/self`;
 const DECLARED = [
-	'rsvp.atmo.declaration.listDeclared',
-	'rsvp.atmo.declaration.listDeclared?q=knit',
 	`rsvp.atmo.declaration.getRecord?${new URLSearchParams({ uri: DECLARATION })}`,
 	'rsvp.atmo.declaration.listRecords'
 ];
@@ -48,14 +46,14 @@ describe('groups declarations as the Worker serves them', () => {
 		expect(off.tables).not.toContain('group_profiles');
 	});
 
-	it('serves them with groups on, asking no other server, and adds the table search needs', async () => {
+	it('serves them with groups on, asking no other server', async () => {
 		Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 		const elsewhere = vi.fn<typeof fetch>();
 		vi.stubGlobal('fetch', elsewhere);
 		try {
-			const on = await serve(DECLARED.slice(0, 2));
-			expect(on.answers).toEqual([expect.stringMatching(/^200 /), expect.stringMatching(/^200 /)]);
-			expect(on.tables).toEqual(expect.arrayContaining(['records_declaration', 'group_profiles']));
+			const on = await serve(['rsvp.atmo.declaration.listRecords']);
+			expect(on.answers).toEqual([expect.stringMatching(/^200 /)]);
+			expect(on.tables).toContain('records_declaration');
 			expect(elsewhere).not.toHaveBeenCalled();
 		} finally {
 			vi.unstubAllGlobals();

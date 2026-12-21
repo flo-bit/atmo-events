@@ -253,12 +253,6 @@ export async function listGroupServers(): Promise<GroupServer[]> {
 	});
 }
 
-/** For `server`'s own list: this site's group host and the accounts it holds, or null for any
- *  other server, whose list is as its accounts name it. */
-export async function homeFor(server: string | null): Promise<GroupHome | null> {
-	return server !== null && server === groupHostOrigin() ? home() : null;
-}
-
 /** Current public names only when the directory is on. Keep handle-only
  * labels if the directory is unavailable, never legacy profile data. */
 export async function readGroupLabels(dids: string[]): Promise<Map<string, GroupLabel>> {
