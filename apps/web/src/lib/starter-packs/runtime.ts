@@ -52,6 +52,7 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 	};
 	let stage: Stage = 'scheduler';
 	let bot: Awaited<ReturnType<typeof getBotHandle>> = null;
+	let pressure: StarterPackService['pressure'] | undefined;
 	let failed = false;
 	try {
 		if (((await kv.get<number>(circuit, 'json')) ?? 0) > Date.now()) {
@@ -63,6 +64,7 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 		bot = await getBotHandle(env);
 		if (!bot) return;
 		const packs = service(bot, db);
+		pressure = packs.pressure;
 		const next: Schedule = {};
 		stage = 'mappings';
 		try {
@@ -142,7 +144,12 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 			failed = true;
 			reportFailure('flush', error);
 		}
-		console.info({ message: 'packs.run', ...stats, unstarted: stats.due - stats.attempted });
+		console.info({
+			message: 'packs.run',
+			...stats,
+			...pressure,
+			unstarted: stats.due - stats.attempted
+		});
 	}
 	if (failed || stats.failed) throw new Error('Starter-pack refresh failed');
 }
