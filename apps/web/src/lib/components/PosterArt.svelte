@@ -18,8 +18,10 @@
 	let {
 		event,
 		variant
-	}: { event: { uri: string; name: string; startsAt: string }; variant?: (typeof styles)[number] } =
-		$props();
+	}: {
+		event: { uri: string; name?: unknown; startsAt: string };
+		variant?: (typeof styles)[number];
+	} = $props();
 	const seed = $derived(
 		Array.from(event.uri).reduce(
 			(n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619) >>> 0,
@@ -37,14 +39,16 @@
 			year: 'numeric'
 		})
 	);
+	// Public index records can be missing a valid name.
+	const name = $derived(typeof event.name === 'string' ? event.name : '');
 	const type = $derived(
 		style === 'Gig'
-			? posterType(event.name.toUpperCase(), 205, 158, true)
+			? posterType(name.toUpperCase(), 205, 158, true)
 			: style === 'Ticket'
-				? posterType(event.name, 162, 108)
+				? posterType(name, 162, 108)
 				: style === 'Editorial'
-					? posterType(event.name, 192, 132)
-					: posterType(event.name, 214, 154)
+					? posterType(name, 192, 132)
+					: posterType(name, 214, 140)
 	);
 </script>
 
