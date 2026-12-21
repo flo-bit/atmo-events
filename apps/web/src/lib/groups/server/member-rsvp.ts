@@ -10,16 +10,10 @@ import type { SpaceReader, SpaceWriter } from '#lib/spaces/server/space-read.js'
 import { groupReader } from './group-reader';
 import type { GroupsRuntime } from '@atmo-dev/contrail-groups';
 import { GROUP_EVENT_COLLECTION } from '../ids';
-import {
-	afterAccepted,
-	groupIndex,
-	ownDelegation,
-	readIndexedCalendar,
-	unchangedSince
-} from './projection';
+import { afterAccepted, groupIndex, ownDelegation, readIndexedCalendar } from './projection';
 import * as TID from '@atcute/tid';
 import { type GroupAt } from '@atmo-dev/groups';
-import { createSpaceRepo, recordCid, type SpaceRepo } from '@atmo-dev/groups/space';
+import { createSpaceRepo, type SpaceRepo } from '@atmo-dev/groups/space';
 import { buildAttendee, type AttendeeInfo, type FlatEventRecord } from '#lib/contrail.js';
 import { namePeople, type Person } from '#lib/private-events/server/events.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
@@ -99,12 +93,8 @@ async function standing(
 	eventUri: string,
 	seen: OwnRecord
 ): Promise<'same' | 'gone' | 'elsewhere' | 'changed'> {
-	const now = await repo.get(space, RSVP_COLLECTION, seen.key);
+	const now = await repo.get(space, RSVP_COLLECTION, seen.key, { strict: true });
 	if (!now) return 'gone';
-	// The package reads a missing value as an empty one, which would name no event.
-	if ((await recordCid(now.value).catch(() => null)) !== now.cid) {
-		throw new Error('their record was read back unlike its CID');
-	}
 	if (answeredEventUri(space, now.value.subject) !== eventUri) return 'elsewhere';
 	return now.cid === seen.cid ? 'same' : 'changed';
 }
@@ -438,22 +428,17 @@ async function indexedPage(
 ): Promise<MembersOnlyEventPage | null> {
 	const space = calendarSpaceUri(group);
 	const userDid = caller.did;
+	const values = [membersOnlyEventUri(group, rkey, space, author)];
+	const filterIn = { field: 'subject.uri', values };
 	const snapshot = await readIndexedCalendar(index, caller, group, space, [
-		{
-			collection: GROUP_EVENT_COLLECTION,
-			did: author,
-			pages: 10,
-			more: (records) => !records.some((row) => row.rkey === rkey)
-		},
-		{ collection: RSVP_COLLECTION, pages: 10 },
-		// Their own answer is read on its own, since the list of everyone's may stop short of it
-		// on a busy calendar. The list cannot be narrowed to one event, only to one writer.
-		{ collection: RSVP_COLLECTION, did: userDid, pages: OWN_ANSWER_PAGES }
+		{ collection: GROUP_EVENT_COLLECTION, filterIn: { values }, limit: 1 },
+		{ collection: RSVP_COLLECTION, filterIn, pages: 10 },
+		// A busy event may exhaust the attendee cap before reaching this viewer.
+		{ collection: RSVP_COLLECTION, filterIn, did: userDid, pages: OWN_ANSWER_PAGES }
 	]);
 	if (!snapshot) return null;
 	const [events, answers, theirs] = snapshot.lists;
 	const record = events.records.find((row) => row.did === author && row.rkey === rkey);
-	if (!record && events.after) throw new Error('Group calendar exceeds the event read limit');
 	const event = record && indexedEvent(group, record, true);
 	if (!event) return null;
 	const latest =
@@ -463,7 +448,9 @@ async function indexedPage(
 		new Map([...latest].map(([did, answer]) => [did, answer.status])),
 		author === group ? null : author
 	);
-	if (!(await unchangedSince(index, snapshot))) return null;
+	const result = await index.recheck(snapshot);
+	if (result === 'closed') return null;
+	if (result !== 'same') throw new Error(`Group event recheck: ${result}`);
 
 	return {
 		event,
@@ -471,6 +458,6 @@ async function indexedPage(
 		viewerStatus: own?.status ?? null,
 		viewerKey: own?.key ?? null,
 		privacy: calendarPrivacy(snapshot.view.target.published),
-		answersPartial: !!answers.after
+		answersPartial: !!answers.after || !!theirs.after
 	};
 }

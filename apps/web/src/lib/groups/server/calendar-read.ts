@@ -11,23 +11,11 @@
 // group or an event.
 import type { SpaceReader, SpaceWriter } from '#lib/spaces/server/space-read.js';
 import type { GroupRecord } from '@atmo-dev/contrail-groups';
-import { groupIndex, readIndexedCalendar, unchangedSince } from './projection';
+import { groupIndex, readIndexedCalendar } from './projection';
 import * as v from '@atcute/lexicons/validations';
-import {
-	isCid,
-	type GroupAt,
-	parsePublishedPolicy,
-	type RefusalReason,
-	DEFAULT_ANSWER_LIMIT_BYTES,
-	DEFAULT_TIMEOUT_MS
-} from '@atmo-dev/groups';
-import {
-	isRecordKey,
-	parseSpaceRecordUri,
-	SPACE_POLICY_COLLECTION,
-	spaceRecordUri
-} from '@atmo-dev/groups/ids';
-import { type SpaceRecord, createSpaceRepo, recordCid } from '@atmo-dev/groups/space';
+import { isCid, type GroupAt, parsePublishedPolicy, type RefusalReason } from '@atmo-dev/groups';
+import { parseSpaceRecordUri, SPACE_POLICY_COLLECTION, spaceRecordUri } from '@atmo-dev/groups/ids';
+import { type SpaceRecord, createSpaceRepo } from '@atmo-dev/groups/space';
 import type { FlatEventRecord } from '#lib/contrail.js';
 import { RSVP_COLLECTION, RSVP_STATUSES, type RsvpStatus } from '#lib/private-events/ids.js';
 import { isPicture } from '#lib/private-events/pictures.js';
@@ -37,7 +25,7 @@ import { calendarSkeyOf, calendarSpaceUri, membersOnlyEventUri } from '../calend
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
 import type { GroupWriter } from './context';
 import { isPermissionRefusal } from './person';
-import { errorKind, isGroupsError, xrpc, XrpcError, type XrpcHandle } from './xrpc';
+import { errorKind, isGroupsError } from './xrpc';
 
 /** A refusal by the reader's own server of what their sign-in grants this site, or by the group
  *  host of what a link's approval grants: theirs to allow, never a sign they are not a member.
@@ -223,7 +211,7 @@ export async function listMembersOnlyEvents(
 			cutOff: !!list.after,
 			membersPartial: false,
 			privacy: calendarPrivacy(snapshot.view.target.published),
-			still: () => unchangedSince(index, snapshot)
+			still: async () => (await index.recheck(snapshot)) === 'same'
 		};
 	}
 
@@ -344,28 +332,6 @@ export interface OwnAnswers {
 	cutOff: boolean;
 }
 
-const LIST_RECORDS = 'com.atproto.space.listRecords';
-const OWN_PAGE = 100;
-/** Room for `OWN_ANSWERS_LIMIT` and one more page, doubled for a server that sends short pages. */
-export const OWN_PAGES_MAX = 2 * (Math.ceil(OWN_ANSWERS_LIMIT / OWN_PAGE) + 1);
-
-/** A listing of their own records that cannot be taken as complete. */
-export class OwnRecordsUnclear extends Error {
-	constructor(what: string) {
-		super(`their own records were not listed whole: ${what}`);
-		this.name = 'OwnRecordsUnclear';
-	}
-}
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/** A repo with nothing in the space yet: believed only on the first page. */
-const isNothingThere = (e: unknown) =>
-	e instanceof XrpcError &&
-	e.status === 400 &&
-	(e.error === 'RecordNotFound' || e.error === 'RepoNotFound');
-
 /** Their own answers, read from their own server with their own session, which works after the
  *  host keeps them out. Only for choosing what to change or delete, so it is complete, cut off
  *  past `OWN_ANSWERS_LIMIT` (`cutOff`), or it throws. */
@@ -373,64 +339,10 @@ export async function readOwnAnswersAtTheirServer(
 	caller: CallerSession,
 	space: string
 ): Promise<OwnAnswers> {
-	const timed: XrpcHandle = (pathname, init) =>
-		caller.handle(pathname, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) });
-	const records: { rkey: string; cid: string; value: Record<string, unknown> }[] = [];
-	const keys = new Set<string>();
-	const cursors = new Set<string>();
-	let cursor: string | undefined;
-	for (let page = 0; ; page++) {
-		if (page === OWN_PAGES_MAX) throw new OwnRecordsUnclear('too many pages');
-		let found: Record<string, unknown>;
-		try {
-			found = await xrpc(
-				timed,
-				LIST_RECORDS,
-				{
-					query: {
-						space,
-						repo: caller.did,
-						collection: RSVP_COLLECTION,
-						limit: String(OWN_PAGE),
-						...(cursor ? { cursor } : {})
-					}
-				},
-				{ maxBytes: DEFAULT_ANSWER_LIMIT_BYTES }
-			);
-		} catch (e) {
-			if (!isNothingThere(e)) throw e;
-			if (page === 0) return answersOf(space, [], false);
-			throw new OwnRecordsUnclear('a page past the first that says there is nothing there');
-		}
-		if (!Array.isArray(found.records)) throw new OwnRecordsUnclear('no records');
-		for (const entry of found.records as unknown[]) {
-			const { collection, rkey, cid, value } = isObject(entry) ? entry : {};
-			if (collection !== RSVP_COLLECTION || !isRecordKey(rkey) || !isCid(cid) || !isObject(value))
-				throw new OwnRecordsUnclear('a record without its collection, key, CID or value');
-			if (keys.has(rkey)) throw new OwnRecordsUnclear('a key listed twice');
-			if ((await recordCid(value).catch(() => null)) !== cid)
-				throw new OwnRecordsUnclear("a value that is not its CID's");
-			if (records.length === OWN_ANSWERS_LIMIT) return answersOf(space, records, true);
-			keys.add(rkey);
-			records.push({ rkey, cid, value });
-		}
-		const next = found.cursor;
-		if (next === undefined || next === null || next === '') return answersOf(space, records, false);
-		if (typeof next !== 'string') throw new OwnRecordsUnclear('a cursor that is no string');
-		if (found.records.length === 0)
-			throw new OwnRecordsUnclear('an empty page that names a further one');
-		if (cursors.has(next) || next === cursor) throw new OwnRecordsUnclear('a cursor that repeats');
-		cursors.add(next);
-		cursor = next;
-	}
-}
-
-/** Their records, by the event each names. */
-function answersOf(
-	space: string,
-	records: { rkey: string; cid: string; value: Record<string, unknown> }[],
-	cutOff: boolean
-): OwnAnswers {
+	const { records, cutOff } = await createSpaceRepo(caller).list(space, RSVP_COLLECTION, {
+		max: OWN_ANSWERS_LIMIT,
+		strict: true
+	});
 	const byEventUri = new Map<string, OwnAnswer[]>();
 	const recordsByEventUri = new Map<string, OwnRecord[]>();
 	for (const { rkey, cid, value } of records) {

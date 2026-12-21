@@ -5,13 +5,14 @@ import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
 import {
 	groupIndex,
 	readIndexedCalendar,
-	unchangedSince,
 	indexedRoles,
 	indexedMeta,
 	OpenDeferred,
 	ROSTER_MAX_AGE_MS
 } from './projection';
-import { guardLeave } from './leave-guard';
+import { guardLeave as guard } from './leave-guard';
+const storage = { ready: async () => {} };
+const guardLeave = guard.bind(null, storage);
 import { calendarSpaceUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION } from '../ids';
 
@@ -29,7 +30,14 @@ function fixture() {
 	const open = vi.fn().mockResolvedValue({ read: false, reason: 'refused' });
 	const standing = vi.fn();
 	const info = vi.fn();
-	const index = { read, open, standing, info } as unknown as GroupsRuntime;
+	const index = {
+		...storage,
+		read,
+		open,
+		standing,
+		info,
+		recheck: vi.fn()
+	} as unknown as GroupsRuntime;
 	const calendar = () =>
 		readIndexedCalendar(index, caller, group.did, space, [{ collection: GROUP_EVENT_COLLECTION }]);
 	return { read, open, index, standing, info, calendar };
@@ -137,21 +145,30 @@ describe('the group projection', () => {
 		await expect(calendar()).rejects.toMatchObject({ kind: 'unavailable' });
 		expect(open).not.toHaveBeenCalled();
 	});
-	it('confirms a read with a second that lists nothing, only on the same revision', async () => {
-		const { read, index } = fixture();
-		const view = { userDid: caller.did, group: group.did, space };
-		const first = { read: true, revision: 'one', view } as never;
-		read.mockResolvedValueOnce({ read: true, revision: 'one' });
-		expect(await unchangedSince(index, first)).toBe(true);
-		expect(read).toHaveBeenLastCalledWith({
-			...view,
-			gate: expect.any(Function),
-			also: expect.any(Function)
+	it('never repairs an atomic veto, even if a separate leave check is clear', async () => {
+		const { read, index, open, calendar } = fixture();
+		read.mockResolvedValue({ read: false, reason: 'closed', gateRejected: true });
+		expect(await calendar()).toBeNull();
+		await expect(indexedMeta(index, group.did, caller)).rejects.toMatchObject({
+			kind: 'unavailable'
 		});
-		read.mockResolvedValueOnce({ read: true, revision: 'two' });
-		expect(await unchangedSince(index, first)).toBe(false);
-		read.mockResolvedValueOnce({ read: false, reason: 'closed' });
-		expect(await unchangedSince(index, first)).toBe(false);
+		await expect(indexedRoles(index, group, caller)).rejects.toMatchObject({ kind: 'unavailable' });
+		expect(open).not.toHaveBeenCalled();
+	});
+	it('does not fall through to info or standing when the recovery read is vetoed', async () => {
+		const { read, open, index, info, standing } = fixture();
+		open.mockResolvedValue({ read: true, as: caller.did });
+		for (const recover of [
+			() => indexedMeta(index, group.did, caller),
+			() => indexedRoles(index, group, caller)
+		]) {
+			read
+				.mockResolvedValueOnce({ read: false, reason: 'closed' })
+				.mockResolvedValueOnce({ read: false, reason: 'closed', gateRejected: true });
+			await expect(recover()).rejects.toMatchObject({ kind: 'unavailable' });
+		}
+		expect(standing).not.toHaveBeenCalled();
+		expect(info).not.toHaveBeenCalled();
 	});
 	it('does not release stale roles', async () => {
 		const { open, index, standing } = fixture();
@@ -207,10 +224,13 @@ describe('the group projection', () => {
 		expect(read).toHaveBeenLastCalledWith(
 			expect.objectContaining({
 				space: `at:space/${group.did}/org.atgrp.meta/self`,
-				lists: [
-					{ collection: 'org.atgrp.about', did: group.did, limit: 5 },
-					{ collection: 'org.atgrp.config', did: group.did, limit: 5 }
-				],
+				lists: ['org.atgrp.about', 'org.atgrp.config'].map((collection) => ({
+					collection,
+					filterIn: {
+						values: [`at:space/${group.did}/org.atgrp.meta/self/${group.did}/${collection}/self`]
+					},
+					limit: 1
+				})),
 				gate: expect.any(Function)
 			})
 		);
@@ -237,15 +257,15 @@ describe('the group projection', () => {
 		expect(read).toHaveBeenCalledTimes(4);
 		expect([standing, info].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
 	});
-	it('falls back to asking the host when the read cannot admit, fails, or the person is the group', async () => {
+	it('asks the host on missing evidence or for the group itself, not on database failure', async () => {
 		const { read, open, index, standing } = fixture();
 		open.mockResolvedValue({ read: true, as: caller.did });
 		standing.mockResolvedValue({ member: true, fresh: true, roles: ['member'] });
 		expect(await indexedRoles(index, group, caller)).toEqual(['member']);
 		expect(open).toHaveBeenCalledTimes(1);
 		read.mockRejectedValueOnce(new Error('database busy'));
-		expect(await indexedRoles(index, group, caller)).toEqual(['member']);
-		expect(open).toHaveBeenCalledTimes(2);
+		await expect(indexedRoles(index, group, caller)).rejects.toThrow('database busy');
+		expect(open).toHaveBeenCalledTimes(1);
 		read.mockClear();
 		expect(await indexedRoles(index, group, { ...caller, did: group.did })).toEqual(['member']);
 		expect(read).not.toHaveBeenCalled();
@@ -354,11 +374,15 @@ describe("a person's own server refusing to sign for a group's space", () => {
 		handle: vi.fn(async () => Response.json({ error }, { status }))
 	});
 
-	it('reads one it conceals as the space not being there, which is no reason to allow atmo again', async () => {
+	it('treats concealment as unknown, without retrying anonymously', async () => {
 		const index = realIndex();
-		expect(await indexedMeta(index, group.did, answering(400, 'SpaceNotFound'))).toBeNull();
+		const open = vi.spyOn(index, 'open');
+		await expect(
+			indexedMeta(index, group.did, answering(400, 'SpaceNotFound'))
+		).rejects.toMatchObject({ kind: 'unavailable' });
+		expect(open).toHaveBeenCalledTimes(1);
 		await expect(indexedRoles(index, group, answering(400, 'SpaceNotFound'))).rejects.toMatchObject(
-			{ kind: 'refused', reason: 'space-not-found' }
+			{ kind: 'unavailable' }
 		);
 	});
 

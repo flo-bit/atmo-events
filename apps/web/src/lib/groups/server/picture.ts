@@ -5,12 +5,12 @@
 import { isGroupsError } from '@atmo-dev/groups';
 import { citedPicture, MAX_PICTURE_BYTES } from '#lib/private-events/pictures.js';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
-import { calendarSpaceUri } from '../calendar';
+import { calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION } from '../ids';
 import { indexedEvent } from './calendar-read';
 import { groupReader } from './group-reader';
 import { pinnedGroup } from './member-rsvp';
-import { groupIndex, readIndexedCalendar, unchangedSince } from './projection';
+import { groupIndex, readIndexedCalendar } from './projection';
 
 /** The picture `cid` of the event `rkey` by `author` in `groupDid`'s calendar, read as the caller;
  *  null for an event that isn't there for them, a CID it doesn't cite and a blob that isn't there
@@ -31,9 +31,8 @@ export async function readMembersOnlyEventPicture(
 	const snapshot = await readIndexedCalendar(index, caller, groupDid, space, [
 		{
 			collection: GROUP_EVENT_COLLECTION,
-			did: author,
-			pages: 10,
-			more: (records) => !records.some((row) => row.rkey === rkey)
+			filterIn: { values: [membersOnlyEventUri(groupDid, rkey, space, author)] },
+			limit: 1
 		}
 	]);
 	if (!snapshot) return null;
@@ -50,6 +49,6 @@ export async function readMembersOnlyEventPicture(
 			throw e;
 		});
 	// A leave or removal that landed while the bytes came releases nothing.
-	if (!bytes || !(await unchangedSince(index, snapshot))) return null;
+	if (!bytes || (await index.recheck(snapshot)) !== 'same') return null;
 	return { bytes, type: picture.content.mimeType };
 }

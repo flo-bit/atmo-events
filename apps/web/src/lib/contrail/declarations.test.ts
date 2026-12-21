@@ -600,6 +600,68 @@ async function listDeclared(db: Database, query: Record<string, string> = {}, cu
 const dids = (page: { records: { did: string }[] }) => page.records.map((record) => record.did);
 
 describe('rsvp.atmo.declaration.listDeclared', () => {
+	it('limits public names to visible declarations across approved hosts and withdraws hidden ones', async () => {
+		const db = await setup();
+		const a = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const b = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
+		const blocked = 'did:plc:cccccccccccccccccccccccc';
+		const other = 'did:plc:dddddddddddddddddddddddd';
+		await declare(db, a, { time: 5, handle: 'knitter.test' });
+		await cacheProfile(db, a, { name: 'Stale label', description: null, handle: null });
+		await declare(db, 'did:plc:eeeeeeeeeeeeeeeeeeeeeeee', { pds: 'https://preferred.example' });
+		await declare(db, b, { pds: 'https://b.example', time: 10 });
+		await declare(db, blocked, { pds: 'https://blocked.example' });
+		await declare(db, other, { rkey: 'extra' });
+		const settings = {
+			GROUPS: env.GROUPS,
+			GROUP_DIRECTORY: env.GROUP_DIRECTORY,
+			GROUP_HOSTS_BLOCKED: env.GROUP_HOSTS_BLOCKED,
+			GROUP_HOST_URL: env.GROUP_HOST_URL
+		};
+		const projection = await import('../groups/server/projection');
+		const { refreshDirectory } = await import('../groups/server/directory');
+		const refreshPublic = vi.fn();
+		const unlistPublic = vi.fn();
+		const listPublic = vi.fn(({ groups }: { groups: string[] }) => ({
+			groups: groups.map((did) => ({ did, name: did === a ? 'Z Knit Club' : 'A Knit Club' }))
+		}));
+		const runtime = vi
+			.spyOn(projection, 'directoryIndex')
+			.mockReturnValue({ refreshPublic, unlistPublic, listPublic } as never);
+		try {
+			Object.assign(env, {
+				GROUPS: 'false',
+				GROUP_HOST_URL: undefined,
+				GROUP_DIRECTORY: 'true',
+				GROUP_HOSTS_BLOCKED: 'https://blocked.example'
+			});
+			await refreshDirectory(db);
+			expect(runtime).not.toHaveBeenCalled();
+			env.GROUPS = 'true';
+			env.GROUP_HOST_URL = 'https://preferred.example';
+			const before = Date.now();
+			await refreshDirectory(db);
+			expect(runtime).toHaveBeenCalledWith(['https://a.example', 'https://b.example']);
+			expect(refreshPublic.mock.calls[0][0].groups.sort()).toEqual([a, b]);
+			expect(refreshPublic.mock.calls[0][0].now).toBeGreaterThanOrEqual(before);
+			expect(dids(await listDeclared(db, { q: 'KNIT CLUB' }))).toEqual([b, a]);
+			expect(dids(await listDeclared(db, { q: 'Stale label' }))).toEqual([]);
+			listPublic.mockImplementationOnce(() => {
+				throw new Error('D1 unavailable');
+			});
+			expect(dids(await listDeclared(db, { q: 'knit' }))).toEqual([a]);
+			await hide(db, b);
+			expect(dids(await listDeclared(db, { q: 'knit' }))).toEqual([a]);
+			await refreshDirectory(db);
+			expect(unlistPublic).toHaveBeenCalledWith({ group: b });
+			await run(db, 'DELETE FROM records_declaration WHERE did=?', a);
+			await refreshDirectory(db);
+			expect(unlistPublic).toHaveBeenCalledWith({ group: a });
+		} finally {
+			runtime.mockRestore();
+			Object.assign(env, settings);
+		}
+	});
 	it('lists only the declaration at rkey self, so an account counts once, newest first', async () => {
 		const db = await setup();
 		await declare(db, 'did:plc:old', { time: 100 });

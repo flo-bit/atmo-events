@@ -49,7 +49,6 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 	};
 });
 
-import { OWN_PAGES_MAX } from './calendar-read';
 import {
 	deleteMembersOnlyRsvp,
 	holdsOwnAnswerTo,
@@ -420,6 +419,23 @@ describe('an answer atmo.garden wrote, under a key of its own', () => {
 		status: `community.lexicon.calendar.rsvp#${status}`,
 		subject: { uri: EVENT_URI, cid: ANSWER_CID },
 		createdAt
+	});
+
+	it('breaks Garden timestamp ties by key and ignores a newer public answer with the same event key', async () => {
+		const time = '2026-11-01T00:00:00Z';
+		calendar.state.rsvps.set(`${BOB}/3lgardenz`, gardenAnswer('going', time));
+		calendar.state.rsvps.set(`${BOB}/3lgardena`, gardenAnswer('interested', time));
+		calendar.state.rsvps.set(`${BOB}/3lpublic`, {
+			...gardenAnswer('notgoing', '2026-11-02T00:00:00Z'),
+			subject: { uri: `at://${GROUP}/community.lexicon.calendar.event/r1`, cid: ANSWER_CID }
+		});
+		expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toMatchObject({
+			viewerStatus: 'going',
+			viewerKey: '3lgardenz',
+			attendees: { goingCount: 1 }
+		});
+		await deleteMembersOnlyRsvp(bob(), GROUP, 'r1');
+		expect([...calendar.state.rsvps.keys()]).toEqual([`${BOB}/3lpublic`]);
 	});
 
 	it('is theirs here, is changed in place under its own key, found by what it answers, and makes no second answer', async () => {
@@ -890,7 +906,7 @@ describe('their own answers, read whole before any of them is changed or taken b
 		await expect(deleteMembersOnlyRsvp(bob(), GROUP, 'r1')).rejects.toMatchObject({
 			reason: 'unchecked'
 		});
-		expect(lists()).toHaveLength(OWN_PAGES_MAX);
+		expect(lists().length).toBeLessThanOrEqual(22);
 		expect(writes()).toEqual([]);
 	});
 
@@ -1129,8 +1145,8 @@ describe('an answer of theirs changed between its read and its change', () => {
 });
 
 describe("who is going, on a members-only event's page", () => {
-	const answer = (did: string, status: string, event = 'r1') =>
-		calendar.state.rsvps.set(`${did}/3l${did.slice(8)}${event}`, {
+	const answer = (did: string, status: string, event = 'r1', key = `3l${did.slice(8)}${event}`) =>
+		calendar.state.rsvps.set(`${did}/${key}`, {
 			$type: 'community.lexicon.calendar.rsvp',
 			status: `community.lexicon.calendar.rsvp#${status}`,
 			subject: {
@@ -1160,15 +1176,32 @@ describe("who is going, on a members-only event's page", () => {
 		expect(mocks.namePeople.mock.calls[0][0]).toHaveLength(2);
 	});
 
-	it('says there may be more when a member wrote more answers there than are read', async () => {
-		// Ten pages of 200 are read.
+	it('does not spend the answer budget on unrelated events', async () => {
 		for (let i = 0; i <= 2000; i++) answer(CAROL, 'going', `other${i}`);
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
-		expect(page?.answersPartial).toBe(true);
+		expect(page?.answersPartial).toBe(false);
 	}, 60_000);
 
+	it('returns no event if admission closes during enrichment', async () => {
+		answer(CAROL, 'going');
+		mocks.namePeople.mockImplementationOnce(async () => {
+			calendar.state.readers.delete(BOB);
+			return new Map();
+		});
+		expect(await readMembersOnlyEventPage(bob(), PINNED, 'r1')).toBeNull();
+	});
+
+	it('does not treat a changed event as missing after enrichment', async () => {
+		answer(CAROL, 'going');
+		mocks.namePeople.mockImplementationOnce(async () => {
+			calendar.state.revision = 'new grant';
+			return new Map();
+		});
+		await expect(readMembersOnlyEventPage(bob(), PINNED, 'r1')).rejects.toThrow('changed');
+	});
+
 	it('still shows the viewer their own answer when it lies past the answers that are read', async () => {
-		for (let i = 0; i <= 2000; i++) answer(CAROL, 'going', `other${i}`);
+		for (let i = 0; i <= 2000; i++) answer(CAROL, 'going', 'r1', `3l${i}`);
 		answer(BOB, 'interested');
 		const page = await readMembersOnlyEventPage(bob(), PINNED, 'r1');
 		expect(page?.answersPartial).toBe(true);

@@ -5,7 +5,7 @@ import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
 import { hasParentEventSql, parentEventSql } from './legacy-conference';
 import { DECLARATION_COLLECTION } from './groups/ids';
-import { declaredSource } from './groups/server/declared';
+import { declaredSource, searchTerm } from './groups/server/declared';
 
 const MAX_CITY_HYDRATION_URIS = 60;
 
@@ -167,7 +167,13 @@ export const config: ContrailConfig = {
 				listDeclared: async (db, params) => {
 					// Loaded when asked: the group code reads the index through this config.
 					const { homeFor } = await import('./groups/server/group');
-					return declaredSource(db, params, await homeFor(params.get('server')));
+					const { directoryEnabled } = await import('./groups/server/enabled');
+					const term = searchTerm(params.get('q'));
+					const home = await homeFor(params.get('server'));
+					if (!term || !directoryEnabled()) return declaredSource(db, params, home);
+					const { directoryProfiles } = await import('./groups/server/directory');
+					const names = await directoryProfiles(db, undefined, term);
+					return declaredSource(db, params, home, names);
 				}
 			}
 		}
