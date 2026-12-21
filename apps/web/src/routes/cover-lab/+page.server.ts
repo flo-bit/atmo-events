@@ -18,10 +18,6 @@ export const load: PageServerLoad = async () => {
 		events: flattenEventRecords(page?.records ?? [])
 			.filter(({ name }, i, all) => all.findIndex((e) => e.name === name) === i)
 			.slice(0, 36)
-			.map(({ uri, name, startsAt }) => ({
-				uri,
-				name,
-				startsAt
-			}))
+			.map(({ uri, name, startsAt, timezone }) => ({ uri, name, startsAt, timezone }))
 	};
 };

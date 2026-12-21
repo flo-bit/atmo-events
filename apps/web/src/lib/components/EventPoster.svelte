@@ -1,5 +1,6 @@
 <script lang="ts">
-	import PosterArt from './PosterArt.svelte';
+	import { EventCoverArt } from '@atmo-dev/kit/events';
+	import { coverDate } from './cover-date.js';
 	import { Icon } from '@atmo-dev/kit';
 	import { LockKeyhole } from '@sketchyicons/svelte';
 	import {
@@ -79,7 +80,7 @@
 				/>
 			{/if}
 			{#if !image || broken === image.url}
-				<PosterArt {event} />
+				<EventCoverArt seed={event.uri} name={event.name} date={coverDate(event)} />
 			{/if}
 		</div>
 		<time

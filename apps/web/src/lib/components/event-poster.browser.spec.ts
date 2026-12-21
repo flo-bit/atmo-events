@@ -1,9 +1,55 @@
 import { expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
-import { EventCard } from '@atmo-dev/kit/events';
+import { EventCard, EventCoverArt } from '@atmo-dev/kit/events';
+import EventPoster from './EventPoster.svelte';
+import { coverDate } from './cover-date.js';
 
 const url = 'https://laugh.town/cdn/p/posters/47fee09eaa4c3fab.webp';
+const event = {
+	did: 'did:plc:host',
+	rkey: 'picnic',
+	uri: 'at://did:plc:host/community.lexicon.calendar.event/picnic',
+	name: 'Picnic',
+	startsAt: '2026-07-01T01:00:00Z',
+	timezone: 'America/Los_Angeles',
+	createdAt: '2026-05-01T00:00:00Z'
+};
+
+it('uses the event day or the recorded offset, not the browser timezone', () => {
+	expect(coverDate(event)).toBe('Tue, Jun 30');
+	expect(coverDate({ startsAt: '2026-07-01T01:00:00+09:00', timezone: 'invalid' })).toBe(
+		'Wed, Jul 1'
+	);
+	expect(coverDate({ startsAt: 'invalid' })).toBe('');
+});
+
+it('keeps the existing image until it fails, then uses the automatic shared cover', async () => {
+	const { container } = await render(EventPoster, { event: { ...event, poster: { url } } });
+	const image = container.querySelector('img')!;
+	expect(image.src).toBe(url);
+	expect(container.querySelector('svg')).toBeNull();
+	image.dispatchEvent(new Event('error'));
+	await expect.poll(() => image.hidden).toBe(true);
+	const expected = await render(EventCoverArt, {
+		seed: event.uri,
+		name: event.name,
+		date: 'Tue, Jun 30'
+	});
+	expect(container.querySelector('svg')?.textContent).toBe(
+		expected.container.querySelector('svg')!.textContent
+	);
+});
+
+it('does not request external posters for private events', async () => {
+	const { container } = await render(EventPoster, {
+		event: { ...event, poster: { url } },
+		link: { href: '/private/picnic' }
+	});
+	expect(container.querySelector('img')).toBeNull();
+	expect(container.querySelector('svg[viewBox="0 0 240 240"]')).not.toBeNull();
+});
+
 it.each(['poster', 'uri'])(
 	'displays laugh.town %s images using the installed Kit package',
 	async (source) => {

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
-import { EventEditor, TimezonePicker } from '@atmo-dev/kit/events';
+import { EventEditor, eventCoverDesigns, TimezonePicker } from '@atmo-dev/kit/events';
 import type { EditorAdapter, EditorViewer, FlatEventRecord } from '@atmo-dev/kit/events-data';
 
 const viewer: EditorViewer = {
@@ -34,6 +34,18 @@ function renderEditor() {
 	render(EventEditor, { eventData: event, actorDid: event.did, rkey: event.rkey, adapter, viewer });
 	return adapter;
 }
+
+it('offers every shared cover design without changing an existing event on open', async () => {
+	const adapter = renderEditor();
+	await page.getByRole('button', { name: 'Change thumbnail' }).click();
+	for (const design of eventCoverDesigns) {
+		await expect
+			.element(page.getByRole('button', { name: `Use ${design} preset thumbnail` }))
+			.toHaveAttribute('aria-pressed', 'false');
+	}
+	expect(adapter.uploadBlob).not.toHaveBeenCalled();
+	expect(adapter.putRecord).not.toHaveBeenCalled();
+});
 
 it('opens the installed timezone picker when the browser already lists UTC (Safari)', async () => {
 	const supported = vi.spyOn(Intl, 'supportedValuesOf').mockReturnValue(['Asia/Tokyo', 'UTC']);
