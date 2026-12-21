@@ -662,6 +662,72 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			Object.assign(env, settings);
 		}
 	});
+	it('names the groups list and event cards from the public directory, with how each lets people join', async () => {
+		const db = await setup();
+		const a = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const b = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
+		const unlisted = 'did:plc:cccccccccccccccccccccccc';
+		await declare(db, a);
+		await declare(db, b, { pds: 'https://b.example' });
+		await declare(db, unlisted);
+		// A picture shows only while a group page's cached profile cites the same one.
+		await cacheProfile(db, a, {
+			name: 'Stale label',
+			description: null,
+			handle: null,
+			avatar: { cid: 'bafkreia', type: 'image/png' }
+		});
+		await cacheProfile(db, unlisted, { name: 'Cached only', description: null, handle: null });
+		const settings = {
+			DB: env.DB,
+			GROUPS: env.GROUPS,
+			GROUP_DIRECTORY: env.GROUP_DIRECTORY,
+			GROUP_HOST_URL: env.GROUP_HOST_URL
+		};
+		const projection = await import('../groups/server/projection');
+		const { directoryGroupNames, listDirectory } = await import('../groups/server/directory-list');
+		// `db` is set up already, so the app's own start of contrail has nothing to do.
+		const contrail = await import('#lib/contrail/index.js');
+		const init = vi.spyOn(contrail, 'ensureInit').mockResolvedValue(undefined as never);
+		const listPublic = vi.fn(({ groups }: { groups: string[] }) => ({
+			groups: groups
+				.filter((did) => did !== unlisted)
+				.map((did) =>
+					did === a
+						? {
+								did,
+								name: 'Knitters',
+								description: 'Wool',
+								avatar: { cid: 'bafkreia', mimeType: 'image/png', size: 1 },
+								joinPolicy: 'approval'
+							}
+						: { did, name: 'Bakers', joinPolicy: null }
+				)
+		}));
+		const runtime = vi.spyOn(projection, 'directoryIndex').mockReturnValue({ listPublic } as never);
+		try {
+			Object.assign(env, { DB: db, GROUPS: 'true', GROUP_HOST_URL: undefined });
+			env.GROUP_DIRECTORY = 'true';
+			expect((await listDirectory({ query: 'knitters bakers wool' })).groups).toEqual([]);
+			// With a picture and a description first, among groups with no event.
+			expect((await listDirectory()).groups).toEqual([
+				{
+					did: a,
+					name: 'Knitters',
+					description: 'Wool',
+					avatar: `/groups/${a}/picture/bafkreia`,
+					join: 'approval'
+				},
+				{ did: b, name: 'Bakers', description: null, avatar: null, join: null }
+			]);
+			expect((await listDirectory({ query: 'wool' })).groups.map(({ did }) => did)).toEqual([a]);
+			expect([...(await directoryGroupNames([a, unlisted]))]).toEqual([[a, 'Knitters']]);
+		} finally {
+			runtime.mockRestore();
+			init.mockRestore();
+			Object.assign(env, settings);
+		}
+	});
 	it('lists only the declaration at rkey self, so an account counts once, newest first', async () => {
 		const db = await setup();
 		await declare(db, 'did:plc:old', { time: 100 });
