@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { EventCoverArt } from '@atmo-dev/kit/events';
+	import { coverAccent } from './cover-accent.js';
 	import { coverDate } from './cover-date.js';
 	import { Icon } from '@atmo-dev/kit';
 	import { LockKeyhole } from '@sketchyicons/svelte';
@@ -80,7 +81,12 @@
 				/>
 			{/if}
 			{#if !image || broken === image.url}
-				<EventCoverArt seed={event.uri} name={event.name} date={coverDate(event)} />
+				<EventCoverArt
+					seed={event.uri}
+					name={event.name}
+					date={coverDate(event)}
+					accent={coverAccent(event)}
+				/>
 			{/if}
 		</div>
 		<time

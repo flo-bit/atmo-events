@@ -24,22 +24,36 @@ it('uses the event day or the recorded offset, not the browser timezone', () => 
 	expect(coverDate({ startsAt: 'invalid' })).toBe('');
 });
 
-it('keeps the existing image until it fails, then uses the automatic shared cover', async () => {
-	const { container } = await render(EventPoster, { event: { ...event, poster: { url } } });
-	const image = container.querySelector('img')!;
-	expect(image.src).toBe(url);
-	expect(container.querySelector('svg')).toBeNull();
-	image.dispatchEvent(new Event('error'));
-	await expect.poll(() => image.hidden).toBe(true);
-	const expected = await render(EventCoverArt, {
-		seed: event.uri,
-		name: event.name,
-		date: 'Tue, Jun 30'
-	});
-	expect(container.querySelector('svg')?.textContent).toBe(
-		expected.container.querySelector('svg')!.textContent
-	);
-});
+it.each([
+	['blue', 'blue'],
+	['not-a-color', undefined],
+	[undefined, undefined]
+])(
+	'keeps the image until it fails and respects the recorded accent %s',
+	async (accentColor, accent) => {
+		const theme = accentColor ? { name: 'default', baseColor: 'zinc', accentColor } : undefined;
+		const { container } = await render(EventPoster, {
+			event: { ...event, theme, poster: { url } }
+		});
+		const image = container.querySelector('img')!;
+		expect(image.src).toBe(url);
+		expect(container.querySelector('svg')).toBeNull();
+		image.dispatchEvent(new Event('error'));
+		await expect.poll(() => image.hidden).toBe(true);
+		const expected = await render(EventCoverArt, {
+			seed: event.uri,
+			name: event.name,
+			date: 'Tue, Jun 30',
+			accent
+		});
+		expect(container.querySelector('svg > rect')?.getAttribute('fill')).toBe(
+			expected.container.querySelector('svg > rect')!.getAttribute('fill')
+		);
+		expect(container.querySelector('svg')?.textContent).toBe(
+			expected.container.querySelector('svg')!.textContent
+		);
+	}
+);
 
 it('does not request external posters for private events', async () => {
 	const { container } = await render(EventPoster, {

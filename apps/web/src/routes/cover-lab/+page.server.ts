@@ -1,3 +1,4 @@
+import { coverAccent } from '#lib/components/cover-accent.js';
 import { dev } from '$app/env';
 import { error } from '@sveltejs/kit';
 import { env } from 'cloudflare:workers';
@@ -18,6 +19,12 @@ export const load: PageServerLoad = async () => {
 		events: flattenEventRecords(page?.records ?? [])
 			.filter(({ name }, i, all) => all.findIndex((e) => e.name === name) === i)
 			.slice(0, 36)
-			.map(({ uri, name, startsAt, timezone }) => ({ uri, name, startsAt, timezone }))
+			.map((event) => ({
+				uri: event.uri,
+				name: event.name,
+				startsAt: event.startsAt,
+				timezone: event.timezone,
+				accent: coverAccent(event)
+			}))
 	};
 };
