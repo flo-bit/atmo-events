@@ -49,7 +49,12 @@ export class RepositoryRejection extends Error {
 			: /GMT$/i.test(retry)
 				? Date.parse(retry) - Date.now()
 				: 0;
-		this.retryMs = Math.min(86_400_000, Math.max(0, delay || 0));
+		// atproto xrpc-server/rate-limiter-http.ts sends an absolute Unix second,
+		// not a delay. A positive remaining balance can describe another bucket.
+		const reset = headers.get('ratelimit-reset') ?? '';
+		const exhausted = this.category === 'rate-limit' && headers.get('ratelimit-remaining') === '0';
+		const resetDelay = exhausted && /^\d+$/.test(reset) ? Number(reset) * 1000 - Date.now() : 0;
+		this.retryMs = Math.min(86_400_000, Math.max(0, delay || 0, resetDelay));
 		this.shared = this.retryMs > 0 || ['denied', 'rate-limit', 'server'].includes(this.category);
 	}
 }
