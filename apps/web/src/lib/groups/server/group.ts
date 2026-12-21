@@ -225,12 +225,12 @@ export async function home(): Promise<GroupHome | null> {
 	return origin ? { origin, held: (await heldAtGroupHost()) ?? [] } : null;
 }
 
-// Each list's query looks at every declaration, and anyone can declare, so what it found is kept in
-// this isolate for a minute and every view in that minute is served from it, signed in or not. A
-// page after the first carries the first page's time in its cursor, so everyone paging on in that
-// minute asks for the same pages. Kept per isolate: KV would charge a write for each page.
+// The servers list's query looks at every declaration, and anyone can declare, so what it found is
+// kept in this isolate for a minute and every view in that minute is served from it, signed in or
+// not. Kept per isolate: KV would charge a write for each read. (The groups list keeps its pages
+// the same way, in groups-list.ts.)
 const LISTED_TTL_MS = 60_000;
-/** Pages and server lists kept at most; the oldest goes first. */
+/** Server lists kept at most; the oldest goes first. */
 const LISTED_MAX = 32;
 const listed = ttlCache<unknown>(LISTED_TTL_MS, LISTED_MAX);
 

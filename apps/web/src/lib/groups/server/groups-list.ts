@@ -2,7 +2,9 @@
 // group by. A group is on it when it has a visible `self` declaration at a group host this site
 // asks, and a name: readGroupLabels gives that, from Contrail's public directory with
 // GROUP_DIRECTORY on (directory.ts, kept by the cron), else from the profiles this site caches from
-// visits to group pages. This is the only file the page and the event cards read the list through.
+// visits to group pages. Every public view of the groups page reads it through this file, with the
+// same search, order and pages: all hosts by default, one host with `?server=`; and so do the event
+// cards. "Your groups" and linked groups keep their own sources (browse.ts).
 import { env } from 'cloudflare:workers';
 import { recordsTableName, visibleRecordSql, type Database } from '@atmo-dev/contrail';
 import { isDid } from '@atcute/lexicons/syntax';

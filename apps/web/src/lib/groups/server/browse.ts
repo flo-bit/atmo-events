@@ -1,10 +1,11 @@
-// The groups list. By default, the groups with an event coming, soonest first, a page at a time
-// and at most 15 of one server's on a page, then each server with its counts, leading to that
-// server's own list of every group it has. A search finds declared groups by handle, or by name
-// where this site has cached it, across all servers or within one. Names come from the cached
-// group profiles; a group without one shows the handle the index holds for it. All of it is read
-// from the database, with no call to another server but for a linked group the database knows
-// nothing of. A signed-in person's linked groups lead the list, for them alone.
+// The groups page's lists other than the groups list itself (groups-list.ts, which every public
+// view and its search read): the servers with their counts, for the page by host, and, for a
+// signed-in person alone, "Your groups" and the groups they have linked. Those two keep their own
+// sources, so they show private and unlisted groups too, and take from readGroupLabels only a
+// name, a picture, a description and a join rule, the last two only for a group it names
+// (`aboutOf`). The servers and the linked groups are read from the database, with no call to another
+// server but for a linked group the database knows nothing of; "Your groups" asks the group host
+// and the person's own PDS.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { groupPicturePath } from '../ids';
 import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
@@ -51,10 +52,11 @@ export async function browseServers(): Promise<{ servers: ServerEntry[]; unavail
 }
 
 /** What the groups list's own source says of a group, beyond its name: its description and how a
- *  person gets in, as readGroupLabels gives them, and only for a group it names. That is a group
- *  Contrail's public directory lists, with GROUP_DIRECTORY on, or one whose profile a group page
- *  cached while it was public, with it off; a private group, or one the directory does not list,
- *  gains nothing here. */
+ *  person gets in, as readGroupLabels gives them, and only for a group it names. With
+ *  GROUP_DIRECTORY on that is a group Contrail's public directory lists, so a private group, or one
+ *  the directory does not list, gains nothing here. With it off it is a group whose profile a group
+ *  page cached while it was public: the cache a private group's name and picture already came
+ *  from, which a group page drops once someone who can read the group sees it is private. */
 function aboutOf(label: GroupLabel | undefined): Pick<BrowseEntry, 'description' | 'join'> {
 	return label?.name
 		? { description: label.description ?? null, join: label.join ?? null }
