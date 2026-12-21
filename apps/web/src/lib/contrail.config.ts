@@ -171,9 +171,9 @@ export const config: ContrailConfig = {
 					const term = searchTerm(params.get('q'));
 					const home = await homeFor(params.get('server'));
 					if (!term || !directoryEnabled()) return declaredSource(db, params, home);
-					const { directoryProfiles } = await import('./groups/server/directory');
-					const names = await directoryProfiles(db, undefined, term);
-					return declaredSource(db, params, home, names);
+					// The groups page's own search of Contrail's public directory.
+					const { directoryMatches } = await import('./groups/server/directory');
+					return declaredSource(db, params, home, await directoryMatches(db, term));
 				}
 			}
 		}

@@ -466,8 +466,16 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		const { refreshDirectory } = await import('../groups/server/directory');
 		const refreshPublic = vi.fn();
 		const unlistPublic = vi.fn();
-		const listPublic = vi.fn(({ groups }: { groups: string[] }) => ({
-			groups: groups.map((did) => ({ did, name: did === a ? 'Z Knit Club' : 'A Knit Club' }))
+		// The directory's own search, by name; it lists `other` too, which declared no `self`.
+		const listed = [
+			{ did: b, name: 'A Knit Club' },
+			{ did: other, name: 'Knit elsewhere' },
+			{ did: a, name: 'Z Knit Club' }
+		];
+		const listPublic = vi.fn(({ query = '' }: { query?: string }) => ({
+			groups: listed.filter(({ name }) =>
+				query.split(' ').every((word) => name.toLowerCase().includes(word))
+			)
 		}));
 		const runtime = vi
 			.spyOn(projection, 'directoryIndex')
@@ -489,6 +497,14 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			expect(refreshPublic.mock.calls[0][0].groups.sort()).toEqual([a, b]);
 			expect(refreshPublic.mock.calls[0][0].now).toBeGreaterThanOrEqual(before);
 			expect(dids(await listDeclared(db, { q: 'KNIT CLUB' }))).toEqual([b, a]);
+			// The groups page's search: every word, a page of a hundred, of every host asked.
+			expect(listPublic).toHaveBeenLastCalledWith({ query: 'knit club', limit: 100 });
+			expect(runtime).toHaveBeenLastCalledWith([
+				'https://a.example',
+				'https://b.example',
+				'https://preferred.example'
+			]);
+			expect(dids(await listDeclared(db, { q: 'club knit' }))).toEqual([b, a]);
 			expect(dids(await listDeclared(db, { q: 'Stale label' }))).toEqual([]);
 			listPublic.mockImplementationOnce(() => {
 				throw new Error('D1 unavailable');

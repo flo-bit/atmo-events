@@ -4,9 +4,10 @@
 // the account's records. A DID document can name any server, so a server's groups are the groups
 // that name it.
 //
-// The groups page lists and searches them through groups-list.ts (directoryCandidates here, names
-// from readGroupLabels); the page by host counts them per server here (groupServers). The
-// published rsvp.atmo.declaration.listDeclared endpoint is served from declaredSource.
+// The groups page lists and searches Contrail's public directory (directory.ts, groups-list.ts),
+// and keeps only the groups among its page that are candidates here (directoryCandidates); the
+// page by host counts them per server here (groupServers). The published
+// rsvp.atmo.declaration.listDeclared endpoint is served from declaredSource.
 import {
 	recordsTableName,
 	visibleRecordSql,
@@ -117,6 +118,15 @@ export async function directoryCandidates(db: Database, home: GroupHome | null, 
 		.bind(...homeValues(home), ...(dids ? [JSON.stringify(dids)] : []))
 		.all<{ did: string; origin: string }>();
 	return results ?? [];
+}
+
+/** The servers the visible declarations name, each once: the group hosts the public directory is
+ *  asked about. One query, which returns no group. */
+export async function declaredHosts(db: Database): Promise<string[]> {
+	const { results } = await db
+		.prepare(declared(`DISTINCT ${serverOf('i')} AS origin`, null))
+		.all<{ origin: string }>();
+	return (results ?? []).map(({ origin }) => origin);
 }
 
 /** The accounts `home` holds, as a subquery that takes heldParts' values. */
@@ -232,14 +242,15 @@ export const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerC
 
 /** rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only the declaration at
  *  rkey `self`, so an account is listed once however many records it writes. `server` lists that
- *  server's groups; `q` the groups whose handle, or whose name as this site cached it, holds it.
- *  `home` is given for this site's own group host's list, which holds only the accounts it holds,
- *  so each page is a full one. */
+ *  server's groups; `q` the groups whose handle holds it, or, with `found`, those among `found`
+ *  (the groups Contrail's public directory finds for it, directory.ts), else those whose name as
+ *  this site cached it holds it. `home` is given for this site's own group host's list, which holds
+ *  only the accounts it holds, so each page is a full one. */
 export async function declaredSource(
 	db: Database,
 	params: URLSearchParams,
 	home: GroupHome | null = null,
-	directory?: ReadonlyMap<string, { name: string }>
+	found?: readonly string[]
 ): Promise<RecordSource> {
 	const conditions = [`r.rkey = 'self'`];
 	const values: string[] = [];
@@ -258,23 +269,14 @@ export async function declaredSource(
 	const term = searchTerm(params.get('q'));
 	if (term) {
 		await ensureGroupSchema(db);
-		const byName = directory
+		const byName = found
 			? 'r.did IN (SELECT value FROM json_each(?))'
 			: `EXISTS (SELECT 1 FROM ${PROFILES} p WHERE p.did = r.did AND instr(lower(p.name), ?) > 0)`;
 		conditions.push(`(EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did
 				AND i.handle <> 'handle.invalid' AND instr(lower(i.handle), ?) > 0)
 			OR ${byName})`);
 		const needle = folded(term);
-		values.push(
-			needle,
-			directory
-				? JSON.stringify(
-						[...directory]
-							.filter(([, profile]) => folded(profile.name).includes(needle))
-							.map(([did]) => did)
-					)
-				: needle
-		);
+		values.push(needle, found ? JSON.stringify(found) : needle);
 	}
 	return { conditions, params: values };
 }
