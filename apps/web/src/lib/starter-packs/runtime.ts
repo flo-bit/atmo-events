@@ -4,6 +4,7 @@ import { StarterPackService } from './service';
 import { loadPackSource } from './source';
 import { waitForPackIndex } from './indexed';
 import { withDeadline } from './deadline';
+import { reportFailure, RepositoryRejection, type Stage } from './failure';
 
 function service(bot: NonNullable<Awaited<ReturnType<typeof getBotHandle>>>, db: D1Database) {
 	return new StarterPackService(bot.client, bot.did, (uri, signal) =>
@@ -25,42 +26,113 @@ export async function getEventStarterPack(env: Cloudflare.Env, uri: string): Pro
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const MAX_PACKS_PER_RUN = 5;
+type Schedule = Record<string, { attempted: number; synced: number }>;
+const time = (iso?: string) => Date.parse(iso ?? '') || 0;
 
-/** The bot's mapping collection is the worklist. No D1 registry, cursor or sync table. */
+/** The PDS remains authoritative. KV holds only scheduling hints by deterministic mapping
+ * key, not membership. Stale reads can cause duplicate checks, never bypass commit CAS.
+ * Keep the circuit separate so a successful overlapping run cannot clear a rejection. */
 export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database): Promise<void> {
 	if (!env.BOT_IDENTIFIER || !env.BOT_APP_PASSWORD) return;
-	const bot = await getBotHandle(env);
-	if (!bot) return;
+	const kv = env.BOT_SESSIONS;
+	const key = `packs:v1:${env.BOT_IDENTIFIER}`;
+	const circuit = `${key}:until`;
+	const stats = {
+		due: 0,
+		attempted: 0,
+		synced: 0,
+		failed: 0,
+		deferred: 0,
+		oldestAgeMs: 0,
+		neverSynced: 0,
+		stop: 'complete'
+	};
+	let stage: Stage = 'scheduler';
+	let bot: Awaited<ReturnType<typeof getBotHandle>> = null;
+	let failed = false;
 	try {
+		if (((await kv.get<number>(circuit, 'json')) ?? 0) > Date.now()) {
+			stats.stop = 'cooldown';
+			return;
+		}
+		const previous = (await kv.get<Schedule>(key, 'json')) ?? {};
+		stage = 'login';
+		bot = await getBotHandle(env);
+		if (!bot) return;
 		const packs = service(bot, db);
-		// One shared budget includes mapping pagination and every pack/batch. A
-		// slow event must leave time for the cron's topic/city jobs to run too.
-		await withDeadline(30_000, undefined, async (signal) => {
-			const mappings = await packs.mappings(signal);
-			const attemptedAt = (value: string | undefined) => {
-				const time = Date.parse(value ?? '');
-				return Number.isFinite(time) ? time : 0;
-			};
-			const due = mappings
-				.filter((mapping) => attemptedAt(mapping.lastAttemptAt) <= Date.now() - REFRESH_INTERVAL_MS)
-				.sort((a, b) => attemptedAt(a.lastAttemptAt) - attemptedAt(b.lastAttemptAt))
-				.slice(0, MAX_PACKS_PER_RUN);
-			for (const mapping of due) {
-				if (signal.aborted) break;
-				try {
-					await packs.reconcile(mapping.event, signal);
-				} catch (error) {
-					console.error('[starter-packs] refresh failed', mapping.event, error);
+		const next: Schedule = {};
+		stage = 'mappings';
+		try {
+			await withDeadline(30_000, undefined, async (signal) => {
+				const mappings = await packs.mappings(signal);
+				const now = Date.now();
+				for (const mapping of mappings) {
+					const prior = previous[mapping.key];
+					const synced = Math.max(prior?.synced ?? 0, time(mapping.lastSyncedAt));
+					if (!synced) stats.neverSynced++;
+					stats.oldestAgeMs = Math.max(
+						stats.oldestAgeMs,
+						now - (synced || time(mapping.createdAt) || now)
+					);
+					next[mapping.key] = {
+						synced,
+						attempted: Math.max(prior?.attempted ?? 0, time(mapping.lastAttemptAt))
+					};
+				}
+				const due = mappings
+					.filter((m) => next[m.key].attempted <= now - REFRESH_INTERVAL_MS)
+					.sort((a, b) => next[a.key].attempted - next[b.key].attempted);
+				stats.due = due.length;
+				for (const mapping of due.slice(0, MAX_PACKS_PER_RUN)) {
+					if (signal.aborted) break;
+					stats.attempted++;
+					const hint = next[mapping.key];
 					try {
-						// Backoff is a separate, bounded write even if the run expired.
-						await packs.defer(mapping.event);
-					} catch (deferError) {
-						console.error('[starter-packs] could not save retry backoff', deferError);
+						await packs.reconcile(mapping.event, signal);
+						hint.synced = Date.now();
+						stats.synced++;
+					} catch (error) {
+						stats.failed++;
+						stage = packs.stage;
+						if (error instanceof RepositoryRejection && error.shared) throw error;
+						reportFailure(stage, error, signal.aborted);
+					} finally {
+						hint.attempted = Date.now();
 					}
 				}
+				if (stats.due > MAX_PACKS_PER_RUN) stats.stop = 'limit';
+			});
+		} catch (error) {
+			failed = true;
+			reportFailure(stage, error, error instanceof DOMException && error.name === 'TimeoutError');
+			stats.stop = 'failed';
+			if (error instanceof RepositoryRejection && error.shared) {
+				stats.stop = 'rejected';
+				stage = 'scheduler';
+				const delay = Math.max(REFRESH_INTERVAL_MS, error.retryMs);
+				await kv.put(circuit, JSON.stringify(Date.now() + delay), {
+					expirationTtl: Math.ceil(delay / 1000) + 60
+				});
 			}
-		});
+		} finally {
+			if (stats.attempted) {
+				stage = 'scheduler';
+				await kv.put(key, JSON.stringify(next));
+				stats.deferred = stats.failed;
+			}
+		}
+	} catch (error) {
+		failed = true;
+		stats.stop = 'failed';
+		reportFailure(stage, error);
 	} finally {
-		await bot.flush();
+		try {
+			await bot?.flush();
+		} catch (error) {
+			failed = true;
+			reportFailure('flush', error);
+		}
+		console.info({ message: 'packs.run', ...stats, unstarted: stats.due - stats.attempted });
 	}
+	if (failed || stats.failed) throw new Error('Starter-pack refresh failed');
 }

@@ -14,20 +14,90 @@ vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('./service', () => ({
 	StarterPackService: class {
 		getOrCreate = mocks.getOrCreate;
-		mappings = mocks.mappings;
+		stage = 'write';
+		mappings = async () =>
+			(await mocks.mappings()).map((m: { event: string }) => ({ ...m, key: m.event }));
 		reconcile = mocks.reconcile;
 		defer = mocks.defer;
 	}
 }));
+import { RepositoryRejection } from './failure';
 import { getEventStarterPack, syncEventStarterPacks } from './runtime';
 const DB = {} as D1Database;
-const env = { BOT_IDENTIFIER: 'bot.test', BOT_APP_PASSWORD: 'secret', DB } as Cloudflare.Env;
+const state = new Map<string, string>();
+const kv = {
+	get: vi.fn(async (key: string) => JSON.parse(state.get(key) ?? 'null')),
+	put: vi.fn(async (key: string, value: string) => {
+		state.set(key, value);
+	})
+};
+const env = {
+	BOT_IDENTIFIER: 'bot.test',
+	BOT_APP_PASSWORD: 'secret',
+	DB,
+	BOT_SESSIONS: kv
+} as unknown as Cloudflare.Env;
 beforeEach(() => {
 	vi.resetAllMocks();
+	state.clear();
 	mocks.getBotHandle.mockResolvedValue({ client: {}, did: 'did:plc:bot', flush: mocks.flush });
 	mocks.mappings.mockResolvedValue([]);
 });
 describe('starter-pack background work', () => {
+	it('rotates failed attempts independently of the repository and reports only aggregates', async () => {
+		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		try {
+			mocks.mappings.mockResolvedValue(
+				Array.from({ length: 7 }, (_, i) => ({ event: `private${i}` }))
+			);
+			mocks.reconcile.mockRejectedValue(new Error('private payload'));
+			await expect(syncEventStarterPacks(env, DB)).rejects.toThrow();
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({ due: 7, attempted: 5, failed: 5, deferred: 5, unstarted: 2 })
+			);
+			mocks.reconcile.mockResolvedValue(undefined);
+			await syncEventStarterPacks(env, DB);
+			expect(mocks.reconcile).toHaveBeenCalledTimes(7);
+			expect(JSON.stringify([info.mock.calls, log.mock.calls])).not.toContain('private');
+		} finally {
+			log.mockRestore();
+			info.mockRestore();
+		}
+	});
+	it('stops on shared rejection, honors Retry-After and retries a different pack first', async () => {
+		vi.useFakeTimers();
+		try {
+			mocks.mappings.mockResolvedValue([{ event: 'first' }, { event: 'second' }]);
+			mocks.reconcile.mockRejectedValueOnce(
+				new RepositoryRejection('write', {
+					status: 429,
+					headers: new Headers({ 'retry-after': '480' })
+				})
+			);
+			await expect(syncEventStarterPacks(env, DB)).rejects.toThrow();
+			await vi.advanceTimersByTimeAsync(479_999);
+			await syncEventStarterPacks(env, DB);
+			expect(mocks.getBotHandle).toHaveBeenCalledOnce();
+			expect(mocks.reconcile).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await syncEventStarterPacks(env, DB);
+			expect(mocks.reconcile.mock.calls.map(([event]) => event)).toEqual([
+				'first',
+				'second',
+				'first'
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('reports failed independent backoff persistence', async () => {
+		mocks.mappings.mockResolvedValue([{ event: 'broken' }]);
+		mocks.reconcile.mockRejectedValue(new Error('secret'));
+		kv.put.mockRejectedValueOnce(new Error('secret'));
+		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		expect(kv.put).toHaveBeenCalledOnce();
+	});
 	it('returns existing/created URLs and always flushes rotated credentials', async () => {
 		mocks.getOrCreate.mockResolvedValue('https://bsky.app/starter-pack/bot/pack');
 		expect(await getEventStarterPack(env, 'event')).toBe('https://bsky.app/starter-pack/bot/pack');
@@ -75,12 +145,12 @@ describe('starter-pack background work', () => {
 							signal.addEventListener('abort', () => reject(signal.reason), { once: true });
 						})
 				);
-			const failed = expect(syncEventStarterPacks(env, DB)).rejects.toThrow('time budget');
+			const failed = expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
 			await vi.advanceTimersByTimeAsync(30_000);
 			await failed;
 			expect(mocks.reconcile.mock.calls.map(([uri]) => uri)).toEqual(['first', 'slow']);
 			expect(mocks.reconcile.mock.calls[0][1]).toBe(mocks.reconcile.mock.calls[1][1]);
-			expect(mocks.defer).toHaveBeenCalledExactlyOnceWith('slow');
+			expect(mocks.defer).not.toHaveBeenCalled();
 			expect(mocks.flush).toHaveBeenCalledTimes(1);
 			expect(vi.getTimerCount()).toBe(0);
 		} finally {
@@ -92,10 +162,12 @@ describe('starter-pack background work', () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		mocks.mappings.mockResolvedValue([{ event: 'broken' }, { event: 'healthy' }]);
 		mocks.reconcile.mockRejectedValueOnce(new Error('RSVP fetch failed'));
+		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow();
+		expect(mocks.defer).not.toHaveBeenCalled();
 		await syncEventStarterPacks(env, DB);
-		expect(mocks.defer).toHaveBeenCalledExactlyOnceWith('broken');
+		expect(mocks.reconcile).toHaveBeenCalledTimes(2);
 		expect(mocks.reconcile).toHaveBeenCalledWith('healthy', expect.any(AbortSignal));
-		expect(mocks.flush).toHaveBeenCalledTimes(1);
+		expect(mocks.flush).toHaveBeenCalledTimes(2);
 		log.mockRestore();
 	});
 });

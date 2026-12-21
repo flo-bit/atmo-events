@@ -1,11 +1,12 @@
 import type { Client } from '@atcute/client';
-import type { Cid, Did, Nsid } from '@atcute/lexicons';
+import type { Did, Nsid } from '@atcute/lexicons';
 import type { $input as ApplyWritesInput } from '@atcute/atproto/types/repo/applyWrites';
 import { isDid } from '@atcute/lexicons/syntax';
 import { safeParse } from '@atcute/lexicons';
 import { mainSchema as mappingSchema } from '../../lexicon-types/types/rsvp/atmo/eventStarterPack';
 import * as TID from '@atcute/tid';
 import { withDeadline } from './deadline';
+import { RepositoryRejection, type Stage } from './failure';
 
 export const MAPPING_COLLECTION = 'rsvp.atmo.eventStarterPack';
 export const PACK_COLLECTION = 'app.bsky.graph.starterpack';
@@ -118,6 +119,8 @@ function metadata(source: PackSource) {
 
 /** All registry and membership state is read from the bot's PDS, never an AppView cache. */
 export class StarterPackService {
+	// A service is scoped to one sequential refresh run or one public command.
+	stage: Stage = 'mappings';
 	constructor(
 		private client: Client,
 		private did: Did,
@@ -132,7 +135,7 @@ export class StarterPackService {
 			params: { did: this.did },
 			signal: requestSignal(signal)
 		});
-		if (!response.ok) throw new Error('Could not read bot repository commit');
+		if (!response.ok) throw new RepositoryRejection('commit', response);
 		return response.data.cid;
 	}
 	private async get(
@@ -146,7 +149,10 @@ export class StarterPackService {
 		});
 		if (!response.ok) {
 			if (response.data.error === 'RecordNotFound') return null;
-			throw new Error(`Could not read ${collection}: ${response.data.error}`);
+			throw new RepositoryRejection(
+				collection === MAPPING_COLLECTION ? 'mapping' : 'metadata',
+				response
+			);
 		}
 		return response.data as RepoRecord;
 	}
@@ -174,7 +180,7 @@ export class StarterPackService {
 				params: { repo: this.did, collection: collection as Nsid, limit: 100, cursor },
 				signal: requestSignal(signal)
 			});
-			if (!response.ok) throw new Error(`Could not list ${collection}`);
+			if (!response.ok) throw new RepositoryRejection(this.stage, response);
 			records.push(...(response.data.records as RepoRecord[]));
 			cursor = response.data.cursor;
 			if (cursor && (seen.has(cursor) || seen.size >= 1000))
@@ -183,16 +189,17 @@ export class StarterPackService {
 		} while (cursor);
 		return records;
 	}
-	async mappings(signal?: AbortSignal): Promise<PackMapping[]> {
+	async mappings(signal?: AbortSignal) {
 		const records = await this.list(MAPPING_COLLECTION, signal);
-		const mappings: PackMapping[] = [];
+		const mappings: (PackMapping & { key: string })[] = [];
 		for (const record of records) {
 			signal?.throwIfAborted();
 			try {
 				const mapping = this.mapping(record);
-				if (recordKey(record.uri) === (await eventKey(mapping.event))) mappings.push(mapping);
+				const key = await eventKey(mapping.event);
+				if (recordKey(record.uri) === key) mappings.push({ ...mapping, key });
 			} catch {
-				console.warn('[starter-packs] ignoring invalid mapping', record.uri);
+				console.warn({ message: 'packs.invalid-mapping' });
 			}
 		}
 		return mappings;
@@ -208,7 +215,7 @@ export class StarterPackService {
 		});
 		if (!response.ok) {
 			if (response.data.error === 'InvalidSwap') return false;
-			throw new Error(`Starter-pack write failed: ${response.data.error}`);
+			throw new RepositoryRejection('write', response);
 		}
 		return true;
 	}
@@ -303,14 +310,18 @@ export class StarterPackService {
 	private async reconcileWithinBudget(uri: string, signal: AbortSignal): Promise<void> {
 		const key = await eventKey(uri);
 		for (let attempt = 0; attempt < 12; attempt++) {
+			this.stage = 'commit';
 			const commit = await this.commit(signal);
+			this.stage = 'source';
 			// No writes at all unless every source page loaded successfully.
 			const source = await this.loadSource(uri, signal);
+			this.stage = 'mapping';
 			const record = await this.get(MAPPING_COLLECTION, key, signal);
-			if (!record) return;
+			if (!record) throw new Error('Starter-pack mapping disappeared');
 			const mapping = this.mapping(record);
 			if (mapping.event !== uri)
 				throw new Error('Starter-pack mapping points to a different event');
+			this.stage = 'items';
 			const [allItems, list, pack] = await Promise.all([
 				this.list(ITEM_COLLECTION, signal),
 				this.get(LIST_COLLECTION, recordKey(mapping.list), signal),
@@ -368,30 +379,12 @@ export class StarterPackService {
 				rkey: key,
 				value: { ...mapping, lastAttemptAt: now, lastSyncedAt: now }
 			});
+			this.stage = 'write';
 			if (!(await this.write(commit, changes.slice(0, MAX_WRITES), signal))) continue;
 			if (changes.length <= MAX_WRITES) return;
 			// Large changes span bounded batches. Re-read under a fresh commit between
 			// them; crashes and racing workers are repaired without duplicate listitems.
 		}
 		throw new Error('Starter-pack reconciliation needs another attempt');
-	}
-
-	/** Persist failure backoff in atproto too, so a bad event cannot starve later packs. */
-	async defer(uri: string): Promise<void> {
-		const key = await eventKey(uri);
-		const record = await this.get(MAPPING_COLLECTION, key);
-		if (!record) return;
-		const response = await this.client.post('com.atproto.repo.putRecord', {
-			input: {
-				repo: this.did,
-				collection: MAPPING_COLLECTION,
-				rkey: key,
-				swapRecord: record.cid as Cid,
-				record: { ...this.mapping(record), lastAttemptAt: new Date().toISOString() }
-			},
-			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-		});
-		if (!response.ok && response.data.error !== 'InvalidSwap')
-			throw new Error('Could not defer pack refresh');
 	}
 }

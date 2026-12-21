@@ -36,6 +36,7 @@ class MemoryPds {
 	failCollection: string | null = null;
 	failAfterBatch = 0;
 	pageSize = 100;
+	denied = false;
 	client = new Client({
 		handler: async (path, init) => {
 			const url = new URL(path, 'https://pds.test');
@@ -64,6 +65,11 @@ class MemoryPds {
 			}
 			const input = JSON.parse(init?.body as string);
 			if (method === 'com.atproto.repo.applyWrites') {
+				if (this.denied)
+					return Response.json(
+						{ error: 'private' },
+						{ status: 429, headers: { 'Retry-After': '480' } }
+					);
 				if (this.conflicts > 0) {
 					this.conflicts--;
 					this.revision++;
@@ -303,13 +309,12 @@ describe('bot-owned starter packs', () => {
 		await expect(service.getOrCreate(eventUri)).rejects.toThrow('Could not read');
 		expect(pds.collection(PACK_COLLECTION)).toHaveLength(0);
 	});
-	it('saves failure backoff in atproto without advancing the successful-sync timestamp', async () => {
-		await service.getOrCreate(eventUri);
-		const previous = pds.collection(MAPPING_COLLECTION)[0].value.lastSyncedAt;
-		await service.defer(eventUri);
-		expect(pds.collection(MAPPING_COLLECTION)[0].value).toMatchObject({
-			lastSyncedAt: previous,
-			lastAttemptAt: expect.any(String)
+	it('classifies denied writes without retaining provider text', async () => {
+		pds.denied = true;
+		await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+			category: 'rate-limit',
+			retryMs: 480_000,
+			message: 'Starter-pack write rejected'
 		});
 	});
 	it('publishes records that validate against Bluesky schemas, with a real link facet', async () => {
