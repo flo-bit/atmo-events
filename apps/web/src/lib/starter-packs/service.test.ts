@@ -36,6 +36,13 @@ class MemoryPds {
 	failCollection: string | null = null;
 	failAfterBatch = 0;
 	pageSize = 100;
+	itemPages = 0;
+	onCommit?: () => void;
+	denied = false;
+	xrpcFailure = '';
+	retrySwap = false;
+	missingCommit = false;
+	stallSecondPage = false;
 	client = new Client({
 		handler: async (path, init) => {
 			const url = new URL(path, 'https://pds.test');
@@ -44,15 +51,25 @@ class MemoryPds {
 			const collection = url.searchParams.get('collection')!;
 			if (this.failCollection && this.failCollection === collection)
 				return json({ error: 'InternalServerError' }, 503);
-			if (method === 'com.atproto.sync.getLatestCommit')
+			if (method === 'com.atproto.sync.getLatestCommit') {
+				this.onCommit?.();
+				if (this.missingCommit) return json({ rev: 'rev' });
 				return json({ cid: `commit${this.revision}`, rev: 'rev' });
+			}
 			if (method === 'com.atproto.repo.getRecord') {
 				return this.records.has(`${collection}/${url.searchParams.get('rkey')}`)
 					? json(this.records.get(`${collection}/${url.searchParams.get('rkey')}`))
 					: json({ error: 'RecordNotFound' }, 400);
 			}
 			if (method === 'com.atproto.repo.listRecords') {
+				if (collection === ITEM_COLLECTION) this.itemPages++;
 				const offset = Number(url.searchParams.get('cursor') ?? 0);
+				if (offset && this.stallSecondPage) {
+					const signal = init!.signal!;
+					return new Promise<Response>((_, reject) =>
+						signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+					);
+				}
 				const all = [...this.records]
 					.filter(([key]) => key.startsWith(collection + '/'))
 					.map(([, value]) => value);
@@ -64,6 +81,20 @@ class MemoryPds {
 			}
 			const input = JSON.parse(init?.body as string);
 			if (method === 'com.atproto.repo.applyWrites') {
+				if (this.xrpcFailure) return json({ error: this.xrpcFailure }, 400);
+				if (this.retrySwap)
+					return Response.json(
+						{ error: 'InvalidSwap' },
+						{
+							status: 400,
+							headers: { 'Retry-After': new Date(Date.now() + 600_000).toUTCString() }
+						}
+					);
+				if (this.denied)
+					return Response.json(
+						{ error: 'private' },
+						{ status: 429, headers: { 'Retry-After': '480' } }
+					);
 				if (this.conflicts > 0) {
 					this.conflicts--;
 					this.revision++;
@@ -209,7 +240,47 @@ describe('bot-owned starter packs', () => {
 		const before = pds.collection(ITEM_COLLECTION);
 		await service.reconcile(eventUri);
 		expect(pds.collection(ITEM_COLLECTION)).toEqual(before);
-		expect(pds.batches.at(-1)).toHaveLength(1); // registry timestamp only
+		expect(service.pressure.unchanged).toBe(1);
+	});
+	it('uses one complete item scan and no writes for five unchanged packs at one commit', async () => {
+		const events = Array.from(
+			{ length: 5 },
+			() => `at://${host}/community.lexicon.calendar.event/${TID.now()}`
+		);
+		for (const uri of events) {
+			source.uri = uri;
+			await service.getOrCreate(uri);
+		}
+		for (const pack of pds.collection(PACK_COLLECTION)) {
+			const [facet] = pack.value.descriptionFacets as Record<string, unknown>[];
+			pack.value.descriptionFacets = [{ features: facet.features, index: facet.index }];
+		}
+		const fresh = new StarterPackService(pds.client, bot, load);
+		const before = pds.batches.length;
+		pds.itemPages = 0;
+		pds.pageSize = 2;
+		for (const uri of events) {
+			source.uri = uri;
+			await fresh.reconcile(uri);
+		}
+		expect({ pages: pds.itemPages, writes: pds.batches.length - before }).toEqual({
+			pages: 10,
+			writes: 0
+		});
+	});
+	it('rechecks a no-op and rereads membership if a concurrent edit changes the commit', async () => {
+		await service.getOrCreate(eventUri);
+		const member = pds.collection(ITEM_COLLECTION)[0];
+		let reads = 0;
+		pds.onCommit = () => {
+			if (++reads !== 2) return;
+			pds.records.delete(member.uri.slice(`at://${bot}/`.length));
+			pds.revision++;
+		};
+		await service.reconcile(eventUri);
+		expect(reads).toBeGreaterThan(2);
+		expect(pds.members()).toHaveLength(4);
+		expect(pds.members()).toContain(member.value.subject);
 	});
 	it('keeps other events’ membership untouched', async () => {
 		await service.getOrCreate(eventUri);
@@ -298,18 +369,64 @@ describe('bot-owned starter packs', () => {
 		expect(pds.members()).toEqual(before);
 		expect(pds.batches).toHaveLength(writes);
 	});
+	it('cannot certify an unchanged pack without a repository commit', async () => {
+		await service.getOrCreate(eventUri);
+		pds.missingCommit = true;
+		await expect(service.reconcile(eventUri)).rejects.toThrow();
+		expect(service.pressure.unchanged).toBe(0);
+	});
+	it('abandons a stalled second page without writing or reusing the prefix', async () => {
+		await service.getOrCreate(eventUri);
+		const writes = pds.batches.length;
+		pds.pageSize = 2;
+		pds.itemPages = 0;
+		pds.stallSecondPage = true;
+		const controller = new AbortController();
+		const run = expect(service.reconcile(eventUri, controller.signal)).rejects.toThrow('expired');
+		await vi.waitUntil(() => pds.itemPages === 2);
+		controller.abort(new Error('expired'));
+		await run;
+		pds.stallSecondPage = false;
+		await service.reconcile(eventUri);
+		expect(pds.itemPages).toBe(4);
+		expect(pds.batches).toHaveLength(writes);
+	});
 	it('never treats a failed mapping read as absence', async () => {
 		pds.failCollection = MAPPING_COLLECTION;
 		await expect(service.getOrCreate(eventUri)).rejects.toThrow('Could not read');
 		expect(pds.collection(PACK_COLLECTION)).toHaveLength(0);
 	});
-	it('saves failure backoff in atproto without advancing the successful-sync timestamp', async () => {
-		await service.getOrCreate(eventUri);
-		const previous = pds.collection(MAPPING_COLLECTION)[0].value.lastSyncedAt;
-		await service.defer(eventUri);
-		expect(pds.collection(MAPPING_COLLECTION)[0].value).toMatchObject({
-			lastSyncedAt: previous,
-			lastAttemptAt: expect.any(String)
+	it('respects a dated Retry-After even on a normally retryable swap conflict', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+		pds.retrySwap = true;
+		await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+			shared: true,
+			retryMs: 600_000
+		});
+		expect(service.pressure.writeRequests).toBe(1);
+	});
+	it.each([
+		['RateLimitExceeded', 'rate-limit', true],
+		['ExpiredToken', 'denied', true],
+		['private message', 'client', false]
+	] as const)(
+		'maps only known XRPC rejections for HTTP 400 (%s)',
+		async (code, category, shared) => {
+			pds.xrpcFailure = code;
+			await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+				category,
+				shared,
+				message: 'Starter-pack write rejected'
+			});
+		}
+	);
+	it('classifies denied writes without retaining provider text', async () => {
+		pds.denied = true;
+		await expect(service.getOrCreate(eventUri)).rejects.toMatchObject({
+			category: 'rate-limit',
+			retryMs: 480_000,
+			message: 'Starter-pack write rejected'
 		});
 	});
 	it('publishes records that validate against Bluesky schemas, with a real link facet', async () => {
