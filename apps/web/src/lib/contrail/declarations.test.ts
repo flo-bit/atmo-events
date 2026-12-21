@@ -731,6 +731,91 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			Object.assign(env, settings);
 		}
 	});
+	it("shows a person's linked groups with the directory's description and join rule, and a private one with neither, nor what was cached of it", async () => {
+		const db = await setup();
+		const listedGroup = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const unread = 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb';
+		// Private now: its host deleted its declaration, but a profile cached while it was public stays.
+		const secret = 'did:plc:cccccccccccccccccccccccc';
+		await declare(db, listedGroup, { handle: 'knit.example' });
+		await declare(db, unread, { handle: 'unread.example' });
+		await ensureGroupSchema(db);
+		await run(
+			db,
+			'INSERT INTO identities (did, handle, pds, resolved_at) VALUES (?, ?, ?, 1)',
+			secret,
+			'secret.example',
+			'https://a.example'
+		);
+		await cacheProfile(db, secret, {
+			name: 'Old name',
+			description: 'Old words',
+			handle: null,
+			avatar: { cid: 'bafkreis', type: 'image/png' }
+		});
+		const settings = {
+			DB: env.DB,
+			GROUPS: env.GROUPS,
+			GROUP_DIRECTORY: env.GROUP_DIRECTORY,
+			GROUP_HOST_URL: env.GROUP_HOST_URL
+		};
+		const projection = await import('../groups/server/projection');
+		const signIn = await import('../groups/server/sign-in');
+		const { browseLinked } = await import('../groups/server/browse');
+		const contrail = await import('#lib/contrail/index.js');
+		const init = vi.spyOn(contrail, 'ensureInit').mockResolvedValue(undefined as never);
+		const links = vi.spyOn(signIn, 'linkedGroups').mockResolvedValue([listedGroup, unread, secret]);
+		const listPublic = vi.fn(({ groups }: { groups: string[] }) => ({
+			groups: groups
+				.filter((did) => did === listedGroup)
+				.map((did) => ({ did, name: 'Knitters', description: 'Wool', joinPolicy: 'open' }))
+		}));
+		const runtime = vi.spyOn(projection, 'directoryIndex').mockReturnValue({ listPublic } as never);
+		try {
+			Object.assign(env, { DB: db, GROUPS: 'true', GROUP_HOST_URL: undefined });
+			env.GROUP_DIRECTORY = 'true';
+			expect(await browseLinked('did:plc:alice')).toEqual([
+				{
+					did: listedGroup,
+					name: 'Knitters',
+					handle: 'knit.example',
+					description: 'Wool',
+					join: 'open'
+				},
+				{
+					did: unread,
+					name: 'unread.example',
+					handle: 'unread.example',
+					description: null,
+					join: null
+				},
+				{
+					did: secret,
+					name: 'secret.example',
+					handle: 'secret.example',
+					description: null,
+					join: null
+				}
+			]);
+			// The directory was asked of the declared groups alone: never of the private one.
+			expect(listPublic.mock.calls.flatMap(([{ groups }]) => groups)).not.toContain(secret);
+			// With the directory off, the profiles group pages cached while public, as before.
+			env.GROUP_DIRECTORY = undefined;
+			expect((await browseLinked('did:plc:alice'))?.[2]).toEqual({
+				did: secret,
+				name: 'Old name',
+				handle: 'secret.example',
+				description: 'Old words',
+				join: null,
+				avatar: `/groups/${secret}/picture/bafkreis`
+			});
+		} finally {
+			links.mockRestore();
+			runtime.mockRestore();
+			init.mockRestore();
+			Object.assign(env, settings);
+		}
+	});
 	it('withdraws nothing while the preferred host does not say what it holds', async () => {
 		const db = await setup();
 		const held = 'did:plc:eeeeeeeeeeeeeeeeeeeeeeee';
