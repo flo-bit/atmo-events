@@ -1,4 +1,4 @@
-// The directory against contrail's own tables and the cached profiles, in a real database. The
+// The groups list against contrail's own tables and the cached profiles, in a real database. The
 // names come from readGroupLabels, here as with GROUP_DIRECTORY off (the profiles group pages
 // cache), with a join rule where a test gives one, as the public directory does with it on.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,7 @@ vi.mock('./groups', () => ({
 }));
 
 import { cacheProfile, ensureGroupSchema } from './declared';
-import { DIRECTORY_PAGE, directoryGroupNames, listDirectory } from './directory-list';
+import { GROUPS_PAGE, listedGroupNames, listGroups } from './groups-list';
 
 const START = Date.parse('2030-06-01T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -121,10 +121,10 @@ const hide = (subject: string, kind = 'takedown') =>
 		.bind(subject, kind)
 		.run();
 
-const names = async (options: Parameters<typeof listDirectory>[0] = {}) =>
-	(await listDirectory(options)).groups.map((entry) => entry.name);
+const names = async (options: Parameters<typeof listGroups>[0] = {}) =>
+	(await listGroups(options)).groups.map((entry) => entry.name);
 
-describe('listDirectory', () => {
+describe('listGroups', () => {
 	it('lists the groups with a cached profile and a visible declaration, by name', async () => {
 		await group('b', { name: 'banjo club' });
 		await group('a', { name: 'Archers' });
@@ -145,7 +145,7 @@ describe('listDirectory', () => {
 		await group('a', { name: 'A', join: 'approval', avatar: 'bafkreia', description: 'About A' });
 		await group('b', { name: 'B' });
 		await group('c', { name: 'C', join: 'something-new' });
-		expect((await listDirectory()).groups).toEqual([
+		expect((await listGroups()).groups).toEqual([
 			{
 				did: did('a'),
 				name: 'A',
@@ -177,7 +177,7 @@ describe('listDirectory', () => {
 		await event('a', -4, {}, 'Gone');
 		const last = await event('b', -2, {}, 'Latest');
 		await event('b', -20, {}, 'Earlier');
-		const [a, b] = (await listDirectory()).groups;
+		const [a, b] = (await listGroups()).groups;
 		expect(a.next).toEqual({ title: 'Soon', startsAt: next });
 		expect(a.last).toBeUndefined();
 		expect(b.last).toEqual({ title: 'Latest', startsAt: last });
@@ -192,7 +192,7 @@ describe('listDirectory', () => {
 		await event('b', 1, { additionalData: { parentEvent: { uri: 'at://x/y/z' } } });
 		await event('c', 3);
 		expect(await names()).toEqual(['c', 'a', 'b']);
-		expect((await listDirectory()).groups.slice(1).every((entry) => !entry.next)).toBe(true);
+		expect((await listGroups()).groups.slice(1).every((entry) => !entry.next)).toBe(true);
 	});
 
 	it('leaves out a group whose account or declaration moderation hides, and an event it hides', async () => {
@@ -208,7 +208,7 @@ describe('listDirectory', () => {
 			.prepare(`SELECT uri FROM records_event WHERE json_extract(record, '$.name') = 'Hidden talk'`)
 			.first<{ uri: string }>();
 		await hide(talk!.uri);
-		const { groups } = await listDirectory();
+		const { groups } = await listGroups();
 		expect(groups.map((entry) => entry.name)).toEqual(['Shown']);
 		expect(groups[0].next?.title).toBe('Open talk');
 		expect(await names({ query: 'hidden' })).toEqual([]);
@@ -276,28 +276,28 @@ describe('listDirectory', () => {
 	});
 
 	it('pages with a cursor that is a place in the list, to the end, and ignores a cursor that is not one', async () => {
-		const total = DIRECTORY_PAGE * 2 + 5;
+		const total = GROUPS_PAGE * 2 + 5;
 		for (let n = 0; n < total; n++) await group(`g${String(n).padStart(3, '0')}`);
-		const first = await listDirectory();
-		expect(first.groups).toHaveLength(DIRECTORY_PAGE);
-		expect(first.cursor).toBe(String(DIRECTORY_PAGE));
-		const second = await listDirectory({ cursor: first.cursor });
-		const third = await listDirectory({ cursor: second.cursor });
+		const first = await listGroups();
+		expect(first.groups).toHaveLength(GROUPS_PAGE);
+		expect(first.cursor).toBe(String(GROUPS_PAGE));
+		const second = await listGroups({ cursor: first.cursor });
+		const third = await listGroups({ cursor: second.cursor });
 		expect(third.groups).toHaveLength(5);
 		expect(third.cursor).toBeNull();
 		const seen = [...first.groups, ...second.groups, ...third.groups].map((entry) => entry.did);
 		expect(new Set(seen).size).toBe(total);
-		const same = await listDirectory({ cursor: 'drop table' });
+		const same = await listGroups({ cursor: 'drop table' });
 		expect(same.groups.map((entry) => entry.did)).toEqual(first.groups.map((entry) => entry.did));
 	});
 
 	it('takes a cursor only at the start of a page, and no deeper than the list goes', async () => {
-		for (let n = 0; n < DIRECTORY_PAGE + 2; n++) await group(`g${String(n).padStart(2, '0')}`);
-		const first = (await listDirectory()).groups.map((entry) => entry.did);
+		for (let n = 0; n < GROUPS_PAGE + 2; n++) await group(`g${String(n).padStart(2, '0')}`);
+		const first = (await listGroups()).groups.map((entry) => entry.did);
 		for (const cursor of ['5', '25', '999999', '0024000', '-1']) {
-			expect((await listDirectory({ cursor })).groups.map((entry) => entry.did)).toEqual(first);
+			expect((await listGroups({ cursor })).groups.map((entry) => entry.did)).toEqual(first);
 		}
-		expect((await listDirectory({ cursor: String(DIRECTORY_PAGE) })).groups).toHaveLength(2);
+		expect((await listGroups({ cursor: String(GROUPS_PAGE) })).groups).toHaveLength(2);
 	});
 
 	it('counts an event under way as the one that is on now, not as a past one', async () => {
@@ -313,7 +313,7 @@ describe('listDirectory', () => {
 		);
 		await event('soon', 3);
 		await event('past', -5, { endsAt: new Date(Date.now() - 4 * DAY).toISOString() });
-		const [first, second, third] = (await listDirectory()).groups;
+		const [first, second, third] = (await listGroups()).groups;
 		expect([first.name, second.name, third.name]).toEqual(['now', 'soon', 'past']);
 		expect(first.next).toMatchObject({ title: 'Under way', onNow: true });
 		expect(second.next?.onNow).toBeUndefined();
@@ -337,7 +337,7 @@ describe('listDirectory', () => {
 		await event('later', 30);
 		await event('past', -1);
 		expect(await names()).toEqual(['soon', 'later', 'festival', 'season', 'past']);
-		const season = (await listDirectory()).groups.find((entry) => entry.name === 'season');
+		const season = (await listGroups()).groups.find((entry) => entry.name === 'season');
 		expect(season?.next).toMatchObject({ title: 'Season', onNow: true });
 	});
 
@@ -345,7 +345,7 @@ describe('listDirectory', () => {
 		await group('a');
 		await event('a', -60, { endsAt: new Date(Date.now() + 60 * DAY).toISOString() }, 'Exhibition');
 		await event('a', 2, {}, 'Talk');
-		expect((await listDirectory()).groups[0].next).toEqual({
+		expect((await listGroups()).groups[0].next).toEqual({
 			title: 'Talk',
 			startsAt: expect.any(String)
 		});
@@ -356,14 +356,14 @@ describe('listDirectory', () => {
 		await group('b', { name: 'Chess' });
 		await event('a', 2, {}, 'Purl');
 		await event('b', 1, {}, 'Rook');
-		const found = (await listDirectory({ query: 'knit' })).groups;
+		const found = (await listGroups({ query: 'knit' })).groups;
 		expect(found.map((entry) => entry.name)).toEqual(['Knitters']);
 		expect(found[0].next?.title).toBe('Purl');
 	});
 
 	it('fits a page exactly without offering another', async () => {
-		for (let n = 0; n < DIRECTORY_PAGE; n++) await group(`g${n}`);
-		expect((await listDirectory()).cursor).toBeNull();
+		for (let n = 0; n < GROUPS_PAGE; n++) await group(`g${n}`);
+		expect((await listGroups()).cursor).toBeNull();
 	});
 
 	it('keeps a page a minute, and reads again after', async () => {
@@ -380,21 +380,21 @@ describe('listDirectory', () => {
 		const prepare = vi.spyOn(db, 'prepare').mockImplementationOnce(() => {
 			throw new Error('D1 down');
 		});
-		await expect(listDirectory()).rejects.toThrow('D1 down');
+		await expect(listGroups()).rejects.toThrow('D1 down');
 		prepare.mockRestore();
 		expect(await names()).toEqual(['a']);
 	});
 
 	it('is empty, not a failure, with no group at all', async () => {
-		expect(await listDirectory()).toEqual({ groups: [], cursor: null });
+		expect(await listGroups()).toEqual({ groups: [], cursor: null });
 	});
 });
 
-describe('directoryGroupNames', () => {
+describe('listedGroupNames', () => {
 	it('names the groups among the accounts, once each, and leaves out the rest', async () => {
 		await group('a', { name: 'Alpha', join: 'open' });
 		await group('hidden', { name: 'Hidden', declared: false });
-		const found = await directoryGroupNames([did('a'), did('a'), did('hidden'), did('person')]);
+		const found = await listedGroupNames([did('a'), did('a'), did('hidden'), did('person')]);
 		expect([...found]).toEqual([[did('a'), 'Alpha']]);
 	});
 
@@ -404,25 +404,25 @@ describe('directoryGroupNames', () => {
 		await group('declaration', { name: 'Declaration hidden' });
 		await hide(did('account'));
 		await hide(`at://${did('declaration')}/x/self`);
-		const found = await directoryGroupNames([did('shown'), did('account'), did('declaration')]);
+		const found = await listedGroupNames([did('shown'), did('account'), did('declaration')]);
 		expect([...found]).toEqual([[did('shown'), 'Shown']]);
 	});
 
 	it('looks at no more than a hundred accounts', async () => {
 		for (let n = 0; n < 101; n++) await group(`g${n}`);
-		const found = await directoryGroupNames(Array.from({ length: 101 }, (_, n) => did(`g${n}`)));
+		const found = await listedGroupNames(Array.from({ length: 101 }, (_, n) => did(`g${n}`)));
 		expect(found.size).toBe(100);
 	});
 
 	it('asks nothing for no accounts, and is empty, with a warning that says no more than the kind, when the database fails', async () => {
 		const prepare = vi.spyOn(db, 'prepare');
-		expect((await directoryGroupNames([])).size).toBe(0);
+		expect((await listedGroupNames([])).size).toBe(0);
 		expect(prepare).not.toHaveBeenCalled();
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		prepare.mockImplementation(() => {
 			throw new Error('D1 down at://did:plc:secret');
 		});
-		expect((await directoryGroupNames([did('a')])).size).toBe(0);
+		expect((await listedGroupNames([did('a')])).size).toBe(0);
 		expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
 	});
 });

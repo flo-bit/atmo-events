@@ -7,7 +7,7 @@ import {
 	browseServers,
 	yourGroups
 } from '#lib/groups/server/browse.js';
-import { listDirectory } from '#lib/groups/server/directory-list.js';
+import { listGroups } from '#lib/groups/server/groups-list.js';
 import { searchTerm, serverOrigin } from '#lib/groups/server/declared.js';
 import { errorKind } from '#lib/groups/server/xrpc.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
@@ -53,7 +53,7 @@ export async function load({ locals, url, setHeaders }) {
 	const [found, listed, hosts, own, linked] = await Promise.all([
 		view === 'server' ? browseDeclared({ cursor, server, q }) : null,
 		view === 'directory'
-			? listDirectory({ query: q, cursor }).catch((e) => {
+			? listGroups({ query: q, cursor }).catch((e) => {
 					console.error(`[groups] the directory could not be read: ${errorKind(e)}`);
 					return null;
 				})

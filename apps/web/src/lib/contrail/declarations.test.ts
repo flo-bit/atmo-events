@@ -688,7 +688,7 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 			GROUP_HOST_URL: env.GROUP_HOST_URL
 		};
 		const projection = await import('../groups/server/projection');
-		const { directoryGroupNames, listDirectory } = await import('../groups/server/directory-list');
+		const { listedGroupNames, listGroups } = await import('../groups/server/groups-list');
 		// `db` is set up already, so the app's own start of contrail has nothing to do.
 		const contrail = await import('#lib/contrail/index.js');
 		const init = vi.spyOn(contrail, 'ensureInit').mockResolvedValue(undefined as never);
@@ -711,9 +711,9 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 		try {
 			Object.assign(env, { DB: db, GROUPS: 'true', GROUP_HOST_URL: undefined });
 			env.GROUP_DIRECTORY = 'true';
-			expect((await listDirectory({ query: 'knitters bakers wool' })).groups).toEqual([]);
+			expect((await listGroups({ query: 'knitters bakers wool' })).groups).toEqual([]);
 			// With a picture and a description first, among groups with no event.
-			expect((await listDirectory()).groups).toEqual([
+			expect((await listGroups()).groups).toEqual([
 				{
 					did: a,
 					name: 'Knitters',
@@ -723,8 +723,8 @@ describe('rsvp.atmo.declaration.listDeclared', () => {
 				},
 				{ did: b, name: 'Bakers', description: null, avatar: null, join: null }
 			]);
-			expect((await listDirectory({ query: 'wool' })).groups.map(({ did }) => did)).toEqual([a]);
-			expect([...(await directoryGroupNames([a, unlisted]))]).toEqual([[a, 'Knitters']]);
+			expect((await listGroups({ query: 'wool' })).groups.map(({ did }) => did)).toEqual([a]);
+			expect([...(await listedGroupNames([a, unlisted]))]).toEqual([[a, 'Knitters']]);
 		} finally {
 			runtime.mockRestore();
 			init.mockRestore();

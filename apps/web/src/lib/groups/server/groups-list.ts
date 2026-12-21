@@ -1,5 +1,5 @@
-// The directory of groups: what the groups page lists and searches, and what an event card names its
-// group by. A group is in it when it has a visible `self` declaration at a group host this site
+// The groups list: what the groups page lists and searches, and what an event card names its
+// group by. A group is on it when it has a visible `self` declaration at a group host this site
 // asks, and a name: readGroupLabels gives that, from Contrail's public directory with
 // GROUP_DIRECTORY on (directory.ts, kept by the cron), else from the profiles this site caches from
 // visits to group pages. This is the only file the page and the event cards read the list through.
@@ -15,8 +15,8 @@ import { home, readGroupLabels } from './group';
 import { groups } from './groups';
 import { ttlCache } from './limits';
 
-/** Groups on a page of the directory. */
-export const DIRECTORY_PAGE = 24;
+/** Groups on a page of the list. */
+export const GROUPS_PAGE = 24;
 /** Pages deep a list goes. */
 const PAGES_MAX = 100;
 /** What a search takes: words, and characters. */
@@ -27,24 +27,24 @@ const BY_DID_MAX = 100;
 
 const EVENTS = recordsTableName('event');
 
-export type DirectoryJoin = 'open' | 'approval' | 'invite';
+export type ListedJoin = 'open' | 'approval' | 'invite';
 
-export interface DirectoryGroup {
+export interface ListedGroup {
 	did: string;
 	name: string;
 	description: string | null;
 	/** Where this site serves its picture; null when it has none. */
 	avatar: string | null;
 	/** How a person gets in; null for a group whose rule this site does not know. */
-	join: DirectoryJoin | null;
+	join: ListedJoin | null;
 	/** Its next public event, when it has one coming or going on; `onNow` for one under way. */
 	next?: { title: string; startsAt: string; onNow?: true };
 	/** Its latest public event, when it has none coming but has had one. */
 	last?: { title: string; startsAt: string };
 }
 
-export interface DirectoryPage {
-	groups: DirectoryGroup[];
+export interface ListedPage {
+	groups: ListedGroup[];
 	/** For the next page; null on the last. */
 	cursor: string | null;
 }
@@ -94,7 +94,7 @@ const FROM = `(SELECT json_extract(j.value, '$.did') AS did, json_extract(j.valu
 		json_extract(j.value, '$.join_policy') AS join_policy
 	FROM json_each(?) j) p`;
 
-function shown(row: Row): DirectoryGroup {
+function shown(row: Row): ListedGroup {
 	const join = row.join_policy;
 	const event =
 		typeof row.starts_at === 'string'
@@ -123,7 +123,7 @@ function wordsOf(query: string | null): string[] {
 
 // A page is kept a minute per isolate (per search and place), as the other lists are.
 const KEPT_MS = 60_000;
-const pages = ttlCache<Promise<DirectoryPage>>(KEPT_MS, 64);
+const pages = ttlCache<Promise<ListedPage>>(KEPT_MS, 64);
 
 /** How long an event under way counts as one that is on now, ranked with those coming soon. One
  *  that has gone on longer (a season, a festival of weeks) ranks after every group with an event
@@ -189,7 +189,7 @@ function pageQuery(words: number): string {
 	LIMIT ? OFFSET ?`;
 }
 
-async function readPage(words: string[], from: number): Promise<DirectoryPage> {
+async function readPage(words: string[], from: number): Promise<ListedPage> {
 	const db = env.DB;
 	await ensureInit(db);
 	const listed = await named(db);
@@ -200,16 +200,16 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 			new Date(Date.now() - ON_NOW_RANKED_MS).toISOString(),
 			JSON.stringify(listed),
 			...words.flatMap((word) => [word, word, word]),
-			DIRECTORY_PAGE + 1,
+			GROUPS_PAGE + 1,
 			from
 		)
 		.all<Row>();
 	const rows = results ?? [];
 	return {
-		groups: rows.slice(0, DIRECTORY_PAGE).map(shown),
+		groups: rows.slice(0, GROUPS_PAGE).map(shown),
 		cursor:
-			rows.length > DIRECTORY_PAGE && from + DIRECTORY_PAGE < PAGES_MAX * DIRECTORY_PAGE
-				? String(from + DIRECTORY_PAGE)
+			rows.length > GROUPS_PAGE && from + GROUPS_PAGE < PAGES_MAX * GROUPS_PAGE
+				? String(from + GROUPS_PAGE)
 				: null
 	};
 }
@@ -217,17 +217,17 @@ async function readPage(words: string[], from: number): Promise<DirectoryPage> {
 /** One page of the groups anyone can read, in the order set out at `pageQuery`: those whose name,
  *  description or handle holds every word of `query`, or all of them. The cursor is a place in the list. Throws when the database cannot
  *  answer. */
-export async function listDirectory({
+export async function listGroups({
 	query = null,
 	cursor = null
 }: {
 	query?: string | null;
 	cursor?: string | null;
-} = {}): Promise<DirectoryPage> {
+} = {}): Promise<ListedPage> {
 	const words = wordsOf(query);
 	const at = cursor && /^\d{1,4}$/.test(cursor) ? Number(cursor) : 0;
 	// Only a place this list hands out: a multiple of a page, and no deeper than it goes.
-	const from = at % DIRECTORY_PAGE === 0 && at <= PAGES_MAX * DIRECTORY_PAGE ? at : 0;
+	const from = at % GROUPS_PAGE === 0 && at <= PAGES_MAX * GROUPS_PAGE ? at : 0;
 	const key = JSON.stringify([words, from]);
 	let reading = pages.get(key);
 	if (!reading) {
@@ -239,10 +239,10 @@ export async function listDirectory({
 	return reading;
 }
 
-/** The names of these accounts as groups of the directory, by DID: the ones among them it lists.
+/** The names of these accounts as groups of the list, by DID: the ones among them it lists.
  *  For naming the group an event came from. At most 100 are looked at. Empty, rather than a
  *  failure, when the database cannot answer. */
-export async function directoryGroupNames(dids: string[]): Promise<Map<string, string>> {
+export async function listedGroupNames(dids: string[]): Promise<Map<string, string>> {
 	const found = new Map<string, string>();
 	const asked = [...new Set(dids)].slice(0, BY_DID_MAX);
 	if (asked.length === 0) return found;
@@ -252,7 +252,7 @@ export async function directoryGroupNames(dids: string[]): Promise<Map<string, s
 		for (const row of await named(db, asked)) found.set(row.did, row.name);
 	} catch (e) {
 		console.warn(
-			`[groups] the directory could not name groups: ${e instanceof Error ? e.name : typeof e}`
+			`[groups] the groups list could not name groups: ${e instanceof Error ? e.name : typeof e}`
 		);
 	}
 	return found;

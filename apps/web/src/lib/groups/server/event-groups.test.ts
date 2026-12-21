@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ byDid: vi.fn(), enabled: vi.fn() }));
-vi.mock('./directory-list', () => ({ directoryGroupNames: mocks.byDid }));
+vi.mock('./groups-list', () => ({ listedGroupNames: mocks.byDid }));
 vi.mock('./enabled', () => ({ groupsEnabled: mocks.enabled }));
 import { groupNames } from './event-groups';
 
@@ -14,7 +14,7 @@ beforeEach(() => {
 });
 
 describe('groupNames', () => {
-	it("names the groups among the events' authors by DID, for those the directory lists", async () => {
+	it("names the groups among the events' authors by DID, for those the groups list names", async () => {
 		const names = await groupNames([
 			{ did: 'did:plc:g' },
 			{ did: 'did:plc:person' },
