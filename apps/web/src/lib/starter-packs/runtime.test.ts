@@ -1,3 +1,4 @@
+import { ClientResponseError } from '@atcute/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
 	getBotHandle: vi.fn(),
@@ -91,6 +92,60 @@ describe('starter-pack background work', () => {
 			vi.useRealTimers();
 		}
 	});
+	it('does not replace a visible longer cooldown or shorten its TTL after overlapping checks', async () => {
+		mocks.mappings.mockResolvedValue([{ event: 'first' }]);
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		mocks.reconcile
+			.mockRejectedValueOnce(
+				new RepositoryRejection('write', {
+					status: 429,
+					headers: new Headers({ 'retry-after': '86400' })
+				})
+			)
+			.mockImplementationOnce(async () => {
+				await gate;
+				throw new RepositoryRejection('write', { status: 429, headers: new Headers() });
+			});
+		const first = expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		const second = expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+		await first;
+		const until = state.get('packs:v1:bot.test:until');
+		release();
+		await second;
+		expect(until).toBeDefined();
+		expect(state.get('packs:v1:bot.test:until')).toBe(until);
+		expect(kv.put.mock.calls.filter(([key]) => key.endsWith(':until'))).toHaveLength(1);
+	});
+	it('backs off scheduled login on XRPC 429 without logging credentials or deferring packs', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.useFakeTimers();
+		try {
+			mocks.getBotHandle.mockRejectedValueOnce(
+				new ClientResponseError({
+					status: 429,
+					headers: new Headers({ 'retry-after': '600' }),
+					data: { error: 'private', message: 'secret' }
+				})
+			);
+			await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+			expect(error.mock.calls).toEqual([
+				[{ message: 'packs.failed', stage: 'login', category: 'rate-limit', timeout: 'none' }]
+			]);
+			expect(state.has('packs:v1:bot.test')).toBe(false);
+			await vi.advanceTimersByTimeAsync(599_999);
+			await syncEventStarterPacks(env, DB);
+			expect(mocks.getBotHandle).toHaveBeenCalledOnce();
+			await vi.advanceTimersByTimeAsync(1);
+			await syncEventStarterPacks(env, DB);
+			expect(mocks.getBotHandle).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+			error.mockRestore();
+		}
+	});
 	it('does not present a missing worklist as zero backlog or leak the provider error', async () => {
 		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
 		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -115,8 +170,16 @@ describe('starter-pack background work', () => {
 		mocks.mappings.mockResolvedValue([{ event: 'broken' }]);
 		mocks.reconcile.mockRejectedValue(new Error('secret'));
 		kv.put.mockRejectedValueOnce(new Error('secret'));
-		await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
-		expect(kv.put).toHaveBeenCalledOnce();
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		try {
+			await expect(syncEventStarterPacks(env, DB)).rejects.toThrow('Starter-pack');
+			expect(kv.put).toHaveBeenCalledOnce();
+			expect(info).toHaveBeenCalledWith(
+				expect.objectContaining({ failed: 1, deferred: 0, stop: 'failed' })
+			);
+		} finally {
+			info.mockRestore();
+		}
 	});
 	it('returns existing/created URLs and always flushes rotated credentials', async () => {
 		mocks.getOrCreate.mockResolvedValue('https://bsky.app/starter-pack/bot/pack');

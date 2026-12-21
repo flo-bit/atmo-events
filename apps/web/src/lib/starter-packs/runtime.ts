@@ -31,6 +31,34 @@ const MIN_START_MS = 5_000;
 type Schedule = Record<string, { attempted: number; synced: number }>;
 const time = (iso?: string) => Date.parse(iso ?? '') || 0;
 
+// PasswordSession.login throws a ClientResponseError rather than returning an XRPC
+// response. Only inspect the transport fields, never its message or description.
+function loginFailure(error: unknown) {
+	if (
+		error instanceof Error &&
+		'status' in error &&
+		typeof error.status === 'number' &&
+		'headers' in error &&
+		error.headers instanceof Headers
+	) {
+		return new RepositoryRejection('login', {
+			status: error.status,
+			headers: error.headers,
+			data: 'error' in error && typeof error.error === 'string' ? { error: error.error } : undefined
+		});
+	}
+	return error;
+}
+
+async function extendCooldown(kv: KVNamespace, circuit: string, retryMs: number) {
+	const delay = Math.max(REFRESH_INTERVAL_MS, retryMs);
+	const until = Date.now() + delay;
+	// Another run may have opened a longer cooldown since admission. Preserve
+	// its deadline and TTL when visible. KV is eventually consistent, not CAS.
+	if (((await kv.get<number>(circuit, 'json')) ?? 0) >= until) return;
+	await kv.put(circuit, JSON.stringify(until), { expirationTtl: Math.ceil(delay / 1000) + 60 });
+}
+
 /** The PDS remains authoritative. KV holds only scheduling hints by deterministic mapping
  * key, not membership. Stale reads can cause duplicate checks, never bypass commit CAS.
  * Keep the circuit separate so a successful overlapping run cannot clear a rejection. */
@@ -60,14 +88,14 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 			return;
 		}
 		const previous = (await kv.get<Schedule>(key, 'json')) ?? {};
-		stage = 'login';
-		bot = await getBotHandle(env);
-		if (!bot) return;
-		const packs = service(bot, db);
-		pressure = packs.pressure;
 		const next: Schedule = {};
-		stage = 'mappings';
+		stage = 'login';
 		try {
+			bot = await getBotHandle(env);
+			if (!bot) return;
+			const packs = service(bot, db);
+			pressure = packs.pressure;
+			stage = 'mappings';
 			if (Date.now() >= stopAt) throw new PackTimeout('run');
 			await withDeadline('run', stopAt - Date.now(), undefined, async (signal) => {
 				const mappings = await packs.mappings(signal);
@@ -114,17 +142,15 @@ export async function syncEventStarterPacks(env: Cloudflare.Env, db: D1Database)
 				}
 				if (stats.stop === 'complete' && stats.due > MAX_PACKS_PER_RUN) stats.stop = 'limit';
 			});
-		} catch (error) {
+		} catch (cause) {
 			failed = true;
+			const error = stage === 'login' ? loginFailure(cause) : cause;
 			reportFailure(stage, error);
 			stats.stop = 'failed';
 			if (error instanceof RepositoryRejection && error.shared) {
 				stats.stop = 'rejected';
 				stage = 'scheduler';
-				const delay = Math.max(REFRESH_INTERVAL_MS, error.retryMs);
-				await kv.put(circuit, JSON.stringify(Date.now() + delay), {
-					expirationTtl: Math.ceil(delay / 1000) + 60
-				});
+				await extendCooldown(kv, circuit, error.retryMs);
 			}
 		} finally {
 			if (stats.attempted) {
