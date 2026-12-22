@@ -30,11 +30,7 @@ import { groups } from './groups';
 import { directoryEnabled } from './enabled';
 import { errorKind } from './xrpc';
 
-/** How old the synced roster may be before a visitor's access is checked with their group host
- *  again, which is also how long a member who was removed can still read what is stored here. The
- *  library's default is an hour. A minute costs a host exchange and a delegation from the
- *  visitor's own server for each visitor who arrives after it, until one of them has refreshed the
- *  roster, which is stored and shared; those who come after read locally. */
+/** Bound access after host removal to one minute. Visitors share the refreshed roster. */
 export const ROSTER_MAX_AGE_MS = 60_000;
 
 // Group calendars and invitation calendars share a Space type but have different
@@ -120,10 +116,7 @@ function runtime(hosts: string[], directory: boolean): GroupsRuntime {
 	return cached.index.integrated(database as never, background);
 }
 
-/** Tells the index of a change its host or the person's own server already took, which stands
- *  whatever happens here. A failure is logged by its kind and not thrown: the next read past the
- *  roster window asks the host again, so nobody reads longer than `ROSTER_MAX_AGE_MS` on a copy
- *  that missed it. `what` says what was taken, for the log. Whether the index was told. */
+/** A failed index update must never cause a retry of an accepted write. */
 export async function afterAccepted(
 	what: string,
 	update: () => Promise<unknown>
@@ -137,8 +130,7 @@ export async function afterAccepted(
 	}
 }
 
-/** The person's own delegations, for the index to read back a write of theirs that their server
- *  already took when it holds no credential to sync the space with. */
+/** Read back a member's write when the index lacks a sync credential. */
 export function ownDelegation(caller: CallerSession): (space: string) => Promise<string> {
 	return (space) => getDelegationToken(caller, space);
 }
@@ -269,10 +261,7 @@ export class OpenDeferred extends Error {
 	}
 }
 
-/** Cold visits prove this visitor's access to both Spaces, then read a new
- * snapshot. A failed decision never releases the initial snapshot. `opens` is the request's
- * share of cold opens (each asks the group's host and writes several rows): a calendar that needs
- * one when none is left throws `OpenDeferred`, and the next visit finds the others warm. */
+/** Cold opens consume the request budget. Only a fresh, admitted snapshot can be returned. */
 export async function readIndexedCalendar(
 	index: GroupsRuntime,
 	caller: CallerSession,
