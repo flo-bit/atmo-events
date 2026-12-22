@@ -26,6 +26,8 @@ export interface FakeKemHost {
 	did: string;
 	/** The key as a DID document's `publicKeyMultibase`. */
 	multibase: string;
+	/** The secret a reader's key share makes with the key, for a MAC over something else. */
+	sharedSecret(keyShare: Parameters<typeof decapsulate>[1]): Uint8Array;
 	/** A record read's CID and headers. A read that asks for a MAC gets what a
 	 *  host serves it: the value's real CID and the MAC over it. Any other keeps
 	 *  the fake's CID and gets no MAC. */
@@ -50,6 +52,7 @@ export async function fakeKemHost(): Promise<FakeKemHost> {
 	return {
 		did,
 		multibase: did.slice('did:key:'.length),
+		sharedSecret: (keyShare) => decapsulate(pair, keyShare),
 		async recordAnswer(request, { uri, cid, value }): ReturnType<FakeKemHost['recordAnswer']> {
 			const asked = macRequestOf(request);
 			if (!asked) return { cid, headers: {} };
