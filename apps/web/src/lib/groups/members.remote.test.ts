@@ -63,6 +63,10 @@ const caller = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 const AT_HOST = { did: GROUP, handle: null, pds: 'https://host.example' };
 /** The group as @atmo-dev/groups takes it: at the host it is at, so nothing is looked up. */
 const HOSTED = { did: GROUP, origin: 'https://host.example' };
+/** What the index is told of a membership that changed: the roster as the group's, and after a leave
+ *  the meta space as the leaver's, so the group's public profile is not marked stale. */
+const ROSTER = { group: GROUP, space: `at:space/${GROUP}/org.atgrp.members/self` };
+const META = { group: GROUP, space: `at:space/${GROUP}/org.atgrp.meta/self`, repo: ALICE };
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -128,6 +132,7 @@ describe("a person's own membership", () => {
 		mocks.requestJoin.mockResolvedValue({ status: 'admitted' });
 		await joinGroup({ groupDid: GROUP });
 		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, HOSTED);
+		expect(mocks.indexChanged.mock.calls).toEqual([[ROSTER]]);
 	});
 
 	it('still writes the confirmation when the index cannot be told they joined, and logs only the kind', async () => {
@@ -150,8 +155,9 @@ describe("a person's own membership", () => {
 			expect(mocks.leaveGroup).toHaveBeenCalledOnce();
 			expect(mocks.indexRemoved).toHaveBeenCalledTimes(failure === 'removed' ? 2 : 1);
 			expect(mocks.indexRemoved).toHaveBeenCalledWith({ group: GROUP, userDid: ALICE });
-			expect(mocks.indexChanged).toHaveBeenCalledWith({ group: GROUP });
-			expect(mocks.indexChanged).toHaveBeenCalledOnce();
+			expect(mocks.indexChanged.mock.calls).toEqual(
+				failure === 'removed' ? [[ROSTER], [META]] : [[ROSTER]]
+			);
 			// A fresh binding to the same storage still sees the guard.
 			Object.assign(env, { GROUPS_DB: { ...env.GROUPS_DB } });
 			expect(await leavePending(GROUP, ALICE)).toBe(true);
@@ -164,10 +170,14 @@ describe("a person's own membership", () => {
 
 	it('checks the exact calendar after clearing the leave even if its sync credential was revoked', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});
-		mocks.indexChanged.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('revoked'));
+		mocks.indexChanged
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error('revoked'));
 		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: true });
 		expect(mocks.indexChanged.mock.calls).toEqual([
-			[{ group: GROUP }],
+			[ROSTER],
+			[META],
 			[{ group: GROUP, space: `at:space/${GROUP}/community.lexicon.calendar.collection/self` }]
 		]);
 		expect(await leavePending(GROUP, ALICE)).toBe(false);

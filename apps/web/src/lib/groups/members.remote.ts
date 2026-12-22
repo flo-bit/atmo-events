@@ -4,6 +4,7 @@
 import { afterAccepted, groupIndex } from './server/projection';
 import { guardLeave } from './server/leave-guard';
 import { calendarSpaceUri } from './calendar';
+import { membersSpaceUri, metaSpaceUri } from '@atmo-dev/groups/ids';
 import { isMember } from './server/group-reader';
 import { error } from '@sveltejs/kit';
 import { isGroupsError, isRefusal, type GroupAt, type RefusalReason } from '@atmo-dev/groups';
@@ -150,7 +151,11 @@ export const joinGroup = command(
 		const outcome = status === 'admitted' ? ('joined' as const) : ('pending' as const);
 		if (outcome === 'joined') {
 			// They are in, whether or not the index hears of it, and their confirmation is theirs to write.
-			await afterAccepted('a join accepted', () => index.changed({ group: groupDid }));
+			// Only the members space changed: naming none would mark the group's public profile stale too,
+			// and take the group off the groups list until the cron reads it again.
+			await afterAccepted('a join accepted', () =>
+				index.changed({ group: group.did, space: membersSpaceUri(group.did) })
+			);
 			await confirmMembership(caller, group);
 		}
 		return { outcome };
@@ -201,13 +206,17 @@ export const leave = command(v.object({ groupDid: didSchema }), async ({ groupDi
 	const removed =
 		(await afterAccepted('a leave accepted', drop)) ||
 		(await afterAccepted('a leave accepted, on a second try', drop));
-	const changed = await afterAccepted('a leave accepted', () =>
-		index.changed({ group: group.did })
-	);
+	// The roster is what changed. The meta space is synced too, since a leave can revoke its sync
+	// credential, but as the leaver's (`repo`), not as a write of the group's: that would mark the
+	// public profile stale, and take the group off the groups list until the cron reads it again.
+	const changed = await afterAccepted('a leave accepted', async () => {
+		await index.changed({ group: group.did, space: membersSpaceUri(group.did) });
+		await index.changed({ group: group.did, space: metaSpaceUri(group.did), repo: caller.did });
+	});
 	const cleared =
 		removed && changed && (await afterAccepted('a leave recorded', () => release('settled')));
-	// A leave can revoke the calendar's sync credential. The default change above
-	// covers only roster and metadata. Detect revocation before the next member's
+	// A leave can revoke the calendar's sync credential. The changes above
+	// cover only roster and metadata. Detect revocation before the next member's
 	// first visit, without asking the leaver or anyone else for a delegation.
 	if (cleared)
 		await afterAccepted('a calendar membership changed', () =>
