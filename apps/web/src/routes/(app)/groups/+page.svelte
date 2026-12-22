@@ -237,6 +237,8 @@
 				<p class="text-base-600 dark:text-base-400 mt-3 text-sm">
 					The groups list could not be loaded. Try again shortly.
 				</p>
+			{:else if moreUrl}
+				<p class="text-base-600 dark:text-base-400 mt-3 text-sm">No groups to show on this page.</p>
 			{:else}
 				<p class="text-base-600 dark:text-base-400 py-12 text-center">
 					{data.q ? `No group matches “${data.q}”.` : 'No groups are listed yet.'}
@@ -264,6 +266,8 @@
 					{@render groupCard(group)}
 				{/each}
 			</ul>
+		{:else if moreUrl && !data.unavailable}
+			<p class="text-base-600 dark:text-base-400 mt-3 text-sm">No groups to show on this page.</p>
 		{:else if !data.unavailable}
 			<p class="text-base-600 dark:text-base-400 py-12 text-center">
 				{data.q ? 'No group matches that.' : 'No groups at this server yet.'}

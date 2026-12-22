@@ -311,3 +311,20 @@ describe('making a group', () => {
 		expect(page({})).not.toContain('Approve posting');
 	});
 });
+
+it.each(['directory', 'server'])(
+	'keeps paging an empty %s page without ruling out matches',
+	(view) => {
+		const html = page({
+			view,
+			directory: [],
+			groups: [],
+			cursor: 'next',
+			q: 'knit',
+			server: view === 'server' ? { origin: 'https://host.example', host: 'host.example' } : null
+		});
+		expect(html).toContain('No groups to show on this page.');
+		expect(html).toContain('More groups');
+		expect(html).not.toContain('No group matches');
+	}
+);

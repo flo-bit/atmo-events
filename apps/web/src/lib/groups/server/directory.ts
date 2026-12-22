@@ -53,10 +53,6 @@ async function readProfiles(db: Database, dids: string[]) {
 	return profiles;
 }
 
-// The one search of the public directory, for the groups page (groups-list.ts): Contrail's
-// listPublic, which finds the groups with each word in their name or description, in any case, by
-// name.
-
 /** D1 refuses a LIKE pattern over 50 bytes, and listPublic makes `%word%` of each word, with `\`
  *  before each `\`, `%` and `_`. */
 const likeBytes = (word: string) =>
@@ -80,10 +76,7 @@ export function directoryQuery(text: string | null | undefined): string | undefi
 	return words.join(' ') || undefined;
 }
 
-/** A page of Contrail's public directory, by name, of the group hosts the visible declarations
- *  name, or of `host` alone, as listPublic scopes it by the hosts it is opened with. Empty, and
- *  logged, for a host this site does not ask, or none at all. Throws when the directory cannot
- *  be read, or for a cursor that is not one of its own. */
+/** Scope the index to allowed hosts before Contrail applies pagination. */
 export async function publicGroups(
 	db: Database,
 	page: { query?: string | null; cursor?: string | null; host?: string | null; limit: number }

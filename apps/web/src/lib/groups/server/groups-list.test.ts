@@ -86,12 +86,10 @@ const START = Date.parse('2030-06-01T12:00:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
 const HOST = 'https://host.example';
 let db: Database;
-let run = 0;
 
 beforeEach(async () => {
-	// Each test is a new minute or more, so what one lists is not what the last left kept.
 	vi.useFakeTimers({ toFake: ['Date'] });
-	vi.setSystemTime(START + run++ * 10 * 60 * 1000);
+	vi.setSystemTime(START);
 	db = createSqliteDatabase(':memory:');
 	await new Contrail(servedConfig(true)).init(db);
 	await ensureGroupSchema(db);
@@ -312,7 +310,6 @@ describe('listGroups', () => {
 		expect(now.next).toMatchObject({ title: 'Under way', onNow: true });
 		expect(season.next).toMatchObject({ title: 'Exhibition', onNow: true });
 		await event('season', 2, {}, 'Talk');
-		vi.setSystemTime(Date.now() + 61_000);
 		expect((await listGroups()).groups[1].next).toEqual({
 			title: 'Talk',
 			startsAt: expect.any(String)
@@ -392,13 +389,11 @@ describe('listGroups', () => {
 		expect(said).toContain('GROUP_DIRECTORY is off');
 	});
 
-	it('keeps a page a minute, and reads again after', async () => {
+	it('rechecks declaration visibility on consecutive requests', async () => {
 		await group('a');
 		expect(await names()).toEqual(['a']);
-		await group('b');
-		expect(await names()).toEqual(['a']);
-		vi.setSystemTime(Date.now() + 61_000);
-		expect(await names()).toEqual(['a', 'b']);
+		await hide(`at://${did('a')}/x/self`);
+		expect(await names()).toEqual([]);
 	});
 
 	it('does not keep a failure', async () => {
