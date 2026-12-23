@@ -415,7 +415,13 @@ describe('scheduled ingestion diagnostics', () => {
 						(key) => !['message', 'startedAtMs', 'phase', 'failure', 'upstreamStatus'].includes(key)
 					)
 				).toEqual([]);
-				for (const secret of ['private', 'secret-token', '29233840000', 'upstream.example', 'at://'])
+				for (const secret of [
+					'private',
+					'secret-token',
+					'29233840000',
+					'upstream.example',
+					'at://'
+				])
 					expect(logged).not.toContain(secret);
 			}
 		});

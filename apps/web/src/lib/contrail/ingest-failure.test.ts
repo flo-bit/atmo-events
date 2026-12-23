@@ -82,7 +82,8 @@ describe('classifying a failed scheduled drain of the installed Contrail', () =>
 	it('names expired history only when the service says so', async () => {
 		const { db, contrail } = await indexed();
 		preflight(
-			() => new Response(JSON.stringify({ error: 'CursorTooOld', message: SECRET }), { status: 400 })
+			() =>
+				new Response(JSON.stringify({ error: 'CursorTooOld', message: SECRET }), { status: 400 })
 		);
 		const { classified } = await failure(contrail, db);
 		expect(classified).toEqual({ failure: 'history-expired' });
@@ -93,7 +94,8 @@ describe('classifying a failed scheduled drain of the installed Contrail', () =>
 	it('does not guess expired history from a bare 400', async () => {
 		const { db, contrail } = await indexed();
 		preflight(
-			() => new Response(JSON.stringify({ error: 'InvalidRequest', message: SECRET }), { status: 400 })
+			() =>
+				new Response(JSON.stringify({ error: 'InvalidRequest', message: SECRET }), { status: 400 })
 		);
 		const { error, classified } = await failure(contrail, db);
 		expect(String((error as Error).message)).toContain(SECRET);
@@ -160,6 +162,21 @@ describe('classifyIngestFailure', () => {
 			failure: 'upstream-rejected'
 		});
 		expect(of(`Jetstream live cursor preflight failed (4000): ${SECRET}`)).toEqual({
+			failure: 'other'
+		});
+	});
+
+	it('still names a connection failure when a bundler has renamed the socket classes', () => {
+		for (const make of [
+			() => new SocketError(new Error(SECRET)),
+			() => new CloseError(1006, SECRET, false),
+			() => new IdleTimeoutError()
+		]) {
+			const renamed = Object.assign(make(), { name: 'a' });
+			expect(classifyIngestFailure(renamed)).toEqual({ failure: 'connection' });
+		}
+		// The message alone is not enough: anything can say "WebSocket closed".
+		expect(classifyIngestFailure(new Error('WebSocket closed (1006): x'))).toEqual({
 			failure: 'other'
 		});
 	});

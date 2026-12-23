@@ -1,6 +1,7 @@
 import { env, waitUntil } from 'cloudflare:workers';
 import { getServingSourcePosition } from '@atmo-dev/contrail';
 import { ensureInit } from '#lib/contrail/index.js';
+import { classifyIngestFailure } from '#lib/contrail/ingest-failure.js';
 import { BOT_WAIT_MS } from '#lib/bot/config.js';
 import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
@@ -25,7 +26,16 @@ import type { RequestHandler } from './$types';
  */
 const INGEST_MAX_CANDIDATES = 2000;
 
+/**
+ * A checkpoint this old means ingestion has made no progress for half an hour, whatever the
+ * phases report: a drain that receives nothing succeeds and saves nothing. See
+ * docs/ingest-monitoring.md.
+ */
+const CHECKPOINT_STALE_MS = 30 * 60_000;
+
 type Timing = { startMs: number; elapsedMs: number; status: 'ok' | 'failed' };
+/** `missing`: no checkpoint has been saved yet. `unknown`: it could not be read this tick. */
+type CheckpointState = 'fresh' | 'stale' | 'missing' | 'unknown';
 
 export const POST: RequestHandler = async ({ request }) => {
 	if (!env.CRON_SECRET || request.headers.get('X-Cron-Secret') !== env.CRON_SECRET) {
@@ -43,12 +53,15 @@ export const POST: RequestHandler = async ({ request }) => {
 			return await work();
 		} catch (error) {
 			status = 'failed';
-			// Provider errors can contain identifiers and payloads. Keep only a fixed category.
-			const failure =
+			// Provider errors can contain identifiers and payloads. Keep only a fixed category, and
+			// for a refused stream its HTTP status.
+			const detail =
 				error instanceof Error && /D1 DB is overloaded/i.test(error.message)
-					? 'd1-overload'
-					: 'other';
-			console.error({ message: 'cron.failed', startedAtMs, phase, failure });
+					? { failure: 'd1-overload' as const }
+					: phase === 'ingest'
+						? classifyIngestFailure(error)
+						: { failure: 'other' as const };
+			console.error({ message: 'cron.failed', startedAtMs, phase, ...detail });
 		} finally {
 			phases[phase] = { startMs: start - startedAtMs, elapsedMs: Date.now() - start, status };
 		}
@@ -70,6 +83,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const contrail = await run('init', () => ensureInit(db));
 	let checkpointWriteAgeMs: number | null = null;
+	let checkpointState: CheckpointState = 'unknown';
 	if (contrail) {
 		// Contrail bounds the drain and commits projection/checkpoints transactionally. No uncancelled race.
 		await run('ingest', () =>
@@ -77,7 +91,11 @@ export const POST: RequestHandler = async ({ request }) => {
 		);
 		// A sequence cursor isn't a timestamp. Measure the age of the persisted write, not source lag.
 		const position = await run('checkpoint', () => getServingSourcePosition(db));
-		if (position) checkpointWriteAgeMs = Math.max(0, Date.now() - position.updatedAt);
+		if (position === null) checkpointState = 'missing';
+		else if (position && Number.isFinite(position.updatedAt)) {
+			checkpointWriteAgeMs = Math.max(0, Date.now() - position.updatedAt);
+			checkpointState = checkpointWriteAgeMs >= CHECKPOINT_STALE_MS ? 'stale' : 'fresh';
+		}
 		await run('indexes', () => ensureEventIndexes(db));
 		await run('backfill', () => contrail.retryBackfill({ maxAccounts: 5 }, db));
 		if (groupsEnabled()) await run('groups', () => storeNextEvents(db, new Date().toISOString()));
@@ -94,6 +112,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		elapsedMs: Date.now() - startedAtMs,
 		botDeferred,
 		checkpointWriteAgeMs,
+		checkpointState,
 		phases
 	});
 	return new Response('OK');
