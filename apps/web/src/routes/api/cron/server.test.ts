@@ -12,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 	pruneOAuthSessions: vi.fn(async () => null),
 	storeNextEvents: vi.fn(async () => {})
 }));
-vi.mock('@atmo-dev/contrail', () => ({ getServingSourcePosition: mocks.getServingSourcePosition }));
+vi.mock('@atmo-dev/contrail', async (original) => ({
+	...(await original<typeof import('@atmo-dev/contrail')>()),
+	getServingSourcePosition: mocks.getServingSourcePosition
+}));
 vi.mock('#lib/atproto/server/prune.js', () => ({ pruneOAuthSessions: mocks.pruneOAuthSessions }));
 vi.mock('#lib/contrail/index.js', () => ({ ensureInit: vi.fn(async () => mocks) }));
 vi.mock('#lib/bot/process-mentions.js', () => ({ processBotMentions: mocks.processBotMentions }));
@@ -29,6 +32,7 @@ vi.mock('#lib/groups/server/declared.js', () => ({
 	storeNextEvents: mocks.storeNextEvents
 }));
 import { env, waitUntil } from 'cloudflare:workers';
+import { JetstreamLiveHistoryExpiredError } from '@atmo-dev/contrail';
 import { POST } from './+server';
 const DB = {};
 const OAUTH_DB = {};
@@ -238,5 +242,201 @@ describe('scheduled ingestion', () => {
 		expect((await POST(event())).status).toBe(200);
 		expect(mocks.ingest).toHaveBeenCalledOnce();
 		expect(error).toHaveBeenCalledWith(expect.objectContaining({ phase: 'bot', failure: 'other' }));
+	});
+});
+
+const MINUTE = 60_000;
+const SECRET = 'at://did:plc:privateprivateprivate/secret-token cursor=29233840000';
+
+describe('scheduled ingestion diagnostics', () => {
+	/** One tick at a fixed time, with the logs it wrote. */
+	async function tick(setup: (now: number) => void = () => {}) {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const now = Date.parse('2026-12-23T00:10:00Z');
+		vi.useFakeTimers({ now });
+		try {
+			setup(now);
+			expect((await POST(event())).status).toBe(200);
+		} finally {
+			vi.useRealTimers();
+		}
+		const summary = info.mock.calls
+			.map(([entry]) => entry as Record<string, unknown>)
+			.find((entry) => entry.message === 'cron.tick')!;
+		const failures = error.mock.calls.map(([entry]) => entry as Record<string, unknown>);
+		const logged = JSON.stringify([info.mock.calls, error.mock.calls]);
+		info.mockRestore();
+		error.mockRestore();
+		return { summary, failures, logged };
+	}
+	const written = (ageMs: number) => (now: number) =>
+		mocks.getServingSourcePosition.mockResolvedValueOnce({ updatedAt: now - ageMs });
+
+	describe('checkpoint state', () => {
+		it.each([
+			[0, 'fresh'],
+			[29 * MINUTE + 59_999, 'fresh'],
+			[30 * MINUTE, 'stale'],
+			[7 * 60 * MINUTE, 'stale']
+		])('a checkpoint written %i ms ago is %s', async (ageMs, state) => {
+			const { summary } = await tick(written(ageMs));
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: ageMs, checkpointState: state });
+		});
+
+		it('is stale on a tick whose ingestion succeeded and found nothing to save', async () => {
+			const { summary, failures } = await tick(written(63 * MINUTE));
+			expect(mocks.ingest).toHaveBeenCalledOnce();
+			expect(failures).toEqual([]);
+			expect(summary).toMatchObject({
+				checkpointState: 'stale',
+				phases: expect.objectContaining({ ingest: expect.objectContaining({ status: 'ok' }) })
+			});
+		});
+
+		it('is stale on a failing tick too, and fresh again on the first tick after a write', async () => {
+			const failing = await tick((now) => {
+				written(6 * 60 * MINUTE)(now);
+				mocks.ingest.mockRejectedValueOnce(new Error('upstream'));
+			});
+			expect(failing.summary).toMatchObject({
+				checkpointState: 'stale',
+				phases: expect.objectContaining({ ingest: expect.objectContaining({ status: 'failed' }) })
+			});
+			const recovered = await tick(written(700));
+			expect(recovered.summary).toMatchObject({
+				checkpointWriteAgeMs: 700,
+				checkpointState: 'fresh'
+			});
+			expect(recovered.failures).toEqual([]);
+		});
+
+		it('is missing, not fresh, before the first checkpoint exists', async () => {
+			const { summary } = await tick(() =>
+				mocks.getServingSourcePosition.mockResolvedValueOnce(null as never)
+			);
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: null, checkpointState: 'missing' });
+		});
+
+		it('is unknown, not fresh, when the checkpoint cannot be read', async () => {
+			const { summary } = await tick(() =>
+				mocks.getServingSourcePosition.mockRejectedValueOnce(new Error(SECRET))
+			);
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: null, checkpointState: 'unknown' });
+		});
+
+		it('is unknown when the stored time is not a time', async () => {
+			const { summary } = await tick(() =>
+				mocks.getServingSourcePosition.mockResolvedValueOnce({ updatedAt: Number.NaN })
+			);
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: null, checkpointState: 'unknown' });
+		});
+
+		it('is unknown when contrail could not start, and nothing was ingested', async () => {
+			const { ensureInit } = await import('#lib/contrail/index.js');
+			const { summary } = await tick(() =>
+				vi.mocked(ensureInit).mockRejectedValueOnce(new Error(SECRET))
+			);
+			expect(mocks.ingest).not.toHaveBeenCalled();
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: null, checkpointState: 'unknown' });
+		});
+
+		it('treats a checkpoint dated ahead of this clock as fresh', async () => {
+			const { summary } = await tick(written(-5000));
+			expect(summary).toMatchObject({ checkpointWriteAgeMs: 0, checkpointState: 'fresh' });
+		});
+	});
+
+	describe('ingest failure category', () => {
+		const ingestFailure = async (reason: unknown) => {
+			const result = await tick(() => mocks.ingest.mockRejectedValueOnce(reason));
+			expect(result.failures).toHaveLength(1);
+			return { ...result, failure: result.failures[0] };
+		};
+
+		it('names expired history', async () => {
+			const { failure } = await ingestFailure(new JetstreamLiveHistoryExpiredError(SECRET));
+			expect(failure).toEqual({
+				message: 'cron.failed',
+				startedAtMs: Date.parse('2026-12-23T00:10:00Z'),
+				phase: 'ingest',
+				failure: 'history-expired'
+			});
+		});
+
+		it('names an upstream rejection with its status, not as expired history', async () => {
+			const { failure } = await ingestFailure(
+				new Error(`Jetstream live cursor preflight failed (400): {"message":"${SECRET}"}`)
+			);
+			expect(failure).toEqual({
+				message: 'cron.failed',
+				startedAtMs: Date.parse('2026-12-23T00:10:00Z'),
+				phase: 'ingest',
+				failure: 'upstream-rejected',
+				upstreamStatus: 400
+			});
+		});
+
+		it('names a connection failure', async () => {
+			const socket = Object.assign(new Error('WebSocket transport error', { cause: SECRET }), {
+				name: 'SocketError'
+			});
+			expect((await ingestFailure(socket)).failure).toMatchObject({ failure: 'connection' });
+		});
+
+		it('still names a D1 overload first', async () => {
+			const { failure } = await ingestFailure(new Error(`D1 DB is overloaded ${SECRET}`));
+			expect(failure).toMatchObject({ phase: 'ingest', failure: 'd1-overload' });
+			expect(failure).not.toHaveProperty('upstreamStatus');
+		});
+
+		it('keeps other for what it does not recognise', async () => {
+			for (const reason of [new Error(SECRET), SECRET, undefined, { status: 400 }]) {
+				expect((await ingestFailure(reason)).failure).toMatchObject({ failure: 'other' });
+			}
+		});
+
+		it('logs allowlisted fields only, whatever the error carries', async () => {
+			const reasons = [
+				new JetstreamLiveHistoryExpiredError(SECRET),
+				new Error(`Jetstream live cursor preflight failed (503): ${SECRET}`),
+				Object.assign(new Error(`WebSocket closed (1006): ${SECRET}`), { name: 'CloseError' }),
+				new Error(`D1 DB is overloaded ${SECRET}`),
+				Object.assign(new Error(SECRET, { cause: new Error(SECRET) }), {
+					url: `https://upstream.example/?cursor=29233840000`,
+					body: SECRET,
+					status: 418
+				})
+			];
+			for (const reason of reasons) {
+				const { failure, logged } = await ingestFailure(reason);
+				expect(
+					Object.keys(failure).filter(
+						(key) => !['message', 'startedAtMs', 'phase', 'failure', 'upstreamStatus'].includes(key)
+					)
+				).toEqual([]);
+				for (const secret of ['private', 'secret-token', '29233840000', 'upstream.example', 'at://'])
+					expect(logged).not.toContain(secret);
+			}
+		});
+
+		it('does not classify other phases as stream failures', async () => {
+			const { failures } = await tick(() =>
+				mocks.retryBackfill.mockRejectedValueOnce(
+					new Error('Jetstream live cursor preflight failed (400)')
+				)
+			);
+			expect(failures).toEqual([expect.objectContaining({ phase: 'backfill', failure: 'other' })]);
+		});
+
+		it('leaves ingestion, its budget and the later phases as they were', async () => {
+			await ingestFailure(new JetstreamLiveHistoryExpiredError('expired'));
+			expect(mocks.ingest).toHaveBeenCalledExactlyOnceWith(
+				{ maxDrainMs: 20_000, maxCandidates: 2000 },
+				DB
+			);
+			expect(mocks.retryBackfill).toHaveBeenCalledOnce();
+			expect(mocks.refreshCitySnapshot).toHaveBeenCalledOnce();
+		});
 	});
 });
