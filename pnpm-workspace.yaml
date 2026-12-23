@@ -3,10 +3,11 @@ packages:
 # pnpm 11's automatic pre-script install would undo opt-in local kit links.
 # Installs stay explicit; CI installs the committed lockfile with --frozen-lockfile.
 verifyDepsBeforeRun: false
-# miniflare pins ws exactly, and the wrangler here predates its fix for
-# GHSA-37g9-w4hg-h9qr. Remove with the next wrangler bump to 4.172.0 or later.
+# miniflare pins ws exactly: 8.21.0 here, 8.23.1 in its latest release. 8.23.4 is
+# the first ws with the fixes for GHSA-37g9-w4hg-h9qr and the December 2026 ws
+# advisories. Remove once the installed miniflare pins ws 8.23.4 or later.
 overrides:
-  'miniflare>ws': 8.23.1
+  'miniflare>ws': 8.23.4
 allowBuilds:
   core-js: true
   esbuild: true
