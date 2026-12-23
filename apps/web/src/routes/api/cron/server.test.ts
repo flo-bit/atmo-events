@@ -31,8 +31,14 @@ vi.mock('#lib/server/event-duplicates.js', () => ({
 vi.mock('#lib/groups/server/declared.js', () => ({
 	storeNextEvents: mocks.storeNextEvents
 }));
+import { createRequire } from 'node:module';
 import { env, waitUntil } from 'cloudflare:workers';
 import { JetstreamLiveHistoryExpiredError } from '@atmo-dev/contrail';
+// The socket client's own error classes, as the installed Jetstream client resolves them.
+const requireContrail = createRequire(import.meta.resolve('@atmo-dev/contrail'));
+const { CloseError, SocketError } = await import(
+	createRequire(requireContrail.resolve('@bsky/jetstream')).resolve('@atproto/ws-client')
+);
 import { POST } from './+server';
 const DB = {};
 const OAUTH_DB = {};
@@ -246,6 +252,7 @@ describe('scheduled ingestion', () => {
 });
 
 const MINUTE = 60_000;
+const STARTED = Date.parse('2026-12-23T00:10:00Z');
 const SECRET = 'at://did:plc:privateprivateprivate/secret-token cursor=29233840000';
 
 describe('scheduled ingestion diagnostics', () => {
@@ -384,10 +391,163 @@ describe('scheduled ingestion diagnostics', () => {
 			expect((await ingestFailure(socket)).failure).toMatchObject({ failure: 'connection' });
 		});
 
-		it('still names a D1 overload first', async () => {
-			const { failure } = await ingestFailure(new Error(`D1 DB is overloaded ${SECRET}`));
-			expect(failure).toMatchObject({ phase: 'ingest', failure: 'd1-overload' });
-			expect(failure).not.toHaveProperty('upstreamStatus');
+		it('still names a D1 overload that is not a stream failure', async () => {
+			for (const text of [
+				`D1 DB is overloaded ${SECRET}`,
+				'D1_ERROR: D1 DB is overloaded. Requests queued for too long.'
+			]) {
+				const { failure } = await ingestFailure(new Error(text));
+				expect(failure).toEqual({
+					message: 'cron.failed',
+					startedAtMs: STARTED,
+					phase: 'ingest',
+					failure: 'd1-overload'
+				});
+			}
+		});
+
+		// Text from the stream service ends up in these errors' messages: a response body, an
+		// advisory, a close reason. It must not be able to rename the failure.
+		describe('when text from the stream service says "D1 DB is overloaded"', () => {
+			const D1 = 'D1 DB is overloaded';
+			it.each([
+				[
+					'a 503 answer to the position check',
+					() => new Error(`Jetstream live cursor preflight failed (503): Upstream error: ${D1}`),
+					{ failure: 'upstream-rejected', upstreamStatus: 503 }
+				],
+				[
+					'a 400 answer to the position check',
+					() => new Error(`Jetstream live cursor preflight failed (400): {"message":"${D1}"}`),
+					{ failure: 'upstream-rejected', upstreamStatus: 400 }
+				],
+				[
+					'expired history named by a CursorTooOld 400',
+					() =>
+						new JetstreamLiveHistoryExpiredError(
+							`Jetstream seq cursor is older than the live retention window: ${D1}`
+						),
+					{ failure: 'history-expired' }
+				],
+				[
+					'expired history named by an OutdatedCursor advisory',
+					() =>
+						new JetstreamLiveHistoryExpiredError(
+							`Jetstream timestamp cursor is older than the live retention window: ${D1}`
+						),
+					{ failure: 'history-expired' }
+				],
+				[
+					'a socket closed with that reason',
+					() => new CloseError(1011, D1, false),
+					{ failure: 'connection' }
+				],
+				[
+					'a socket error caused by that text',
+					() => new SocketError(new Error(D1)),
+					{ failure: 'connection' }
+				]
+			])('keeps %s as what it is', async (_label, make, expected) => {
+				const { failure } = await ingestFailure(make());
+				expect(failure).toEqual({
+					message: 'cron.failed',
+					startedAtMs: STARTED,
+					phase: 'ingest',
+					...expected
+				});
+			});
+		});
+
+		it('names a D1 overload in the phases after ingestion as before', async () => {
+			const overloaded = () =>
+				new Error('D1_ERROR: D1 DB is overloaded. Requests queued for too long.');
+			const { failures } = await tick(() => {
+				mocks.retryBackfill.mockRejectedValueOnce(overloaded());
+				mocks.refreshTopicCounts.mockRejectedValueOnce(overloaded());
+				mocks.refreshCitySnapshot.mockRejectedValueOnce(overloaded());
+			});
+			expect(failures.map(({ phase, failure }) => [phase, failure])).toEqual([
+				['backfill', 'd1-overload'],
+				['topics', 'd1-overload'],
+				['cities', 'd1-overload']
+			]);
+		});
+
+		// What a phase throws is not under this code's control. Reading it must never throw out of
+		// the tick, name a category it cannot support, or put any of it in the log.
+		describe('an error that cannot be read safely', () => {
+			const boom = () => {
+				throw new Error(SECRET);
+			};
+			const withGetter = (key: string) =>
+				Object.defineProperty(new Error(SECRET), key, { get: boom, configurable: true });
+			const malformed: [string, () => unknown][] = [
+				[
+					'a symbol for a message',
+					() => Object.assign(new Error(SECRET), { message: Symbol(SECRET) })
+				],
+				['a number for a message', () => Object.assign(new Error(SECRET), { message: 503 })],
+				[
+					'a message whose conversion to text throws',
+					() => Object.assign(new Error(SECRET), { message: { toString: boom, valueOf: boom } })
+				],
+				['a message that throws when read', () => withGetter('message')],
+				['a name that throws when read', () => withGetter('name')],
+				['a symbol for a name', () => Object.assign(new Error(SECRET), { name: Symbol(SECRET) })],
+				['a shouldRetry that throws when read', () => withGetter('shouldRetry')],
+				[
+					'an object that throws on every access',
+					() =>
+						new Proxy(new Error(SECRET), {
+							get: boom,
+							has: boom,
+							getPrototypeOf: boom,
+							getOwnPropertyDescriptor: boom,
+							ownKeys: boom
+						})
+				],
+				['a thrown symbol', () => Symbol(SECRET)],
+				['a thrown function', () => boom]
+			];
+
+			it.each(malformed)('from ingestion, with %s', async (_label, make) => {
+				const { summary, failures, logged } = await tick(() =>
+					mocks.ingest.mockRejectedValueOnce(make())
+				);
+				expect(failures).toEqual([
+					{ message: 'cron.failed', startedAtMs: STARTED, phase: 'ingest', failure: 'other' }
+				]);
+				expect(summary).toMatchObject({
+					checkpointState: 'fresh',
+					phases: expect.objectContaining({
+						ingest: expect.objectContaining({ status: 'failed' }),
+						prune: expect.objectContaining({ status: 'ok' })
+					})
+				});
+				expect(mocks.retryBackfill).toHaveBeenCalledOnce();
+				expect(mocks.refreshEventDuplicates).toHaveBeenCalledOnce();
+				expect(mocks.syncEventStarterPacks).toHaveBeenCalledOnce();
+				expect(mocks.refreshCitySnapshot).toHaveBeenCalledOnce();
+				for (const secret of ['private', 'secret-token', '29233840000', 'at://'])
+					expect(logged).not.toContain(secret);
+			});
+
+			it.each(malformed)('from a later phase, with %s', async (_label, make) => {
+				const { summary, failures, logged } = await tick(() =>
+					mocks.refreshEventDuplicates.mockRejectedValueOnce(make())
+				);
+				expect(failures).toEqual([
+					{ message: 'cron.failed', startedAtMs: STARTED, phase: 'duplicates', failure: 'other' }
+				]);
+				expect(summary).toMatchObject({
+					phases: expect.objectContaining({ prune: expect.objectContaining({ status: 'ok' }) })
+				});
+				expect(mocks.syncEventStarterPacks).toHaveBeenCalledOnce();
+				expect(mocks.refreshTopicCounts).toHaveBeenCalledOnce();
+				expect(mocks.refreshCitySnapshot).toHaveBeenCalledOnce();
+				for (const secret of ['private', 'secret-token', '29233840000', 'at://'])
+					expect(logged).not.toContain(secret);
+			});
 		});
 
 		it('keeps other for what it does not recognise', async () => {

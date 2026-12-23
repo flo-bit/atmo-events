@@ -38,6 +38,17 @@ const SOCKET_ERRORS = new Set([
 const SOCKET_MESSAGE =
 	/^WebSocket (transport error$|closed \(\d+\)|heartbeat timed out$|idle timeout elapsed )/;
 
+/** What `cron.failed` says about a failed phase. */
+export type CronFailure = IngestFailure | { failure: 'd1-overload' };
+
+export function classifyCronFailure(phase: string, error: unknown): CronFailure {
+	return error instanceof Error && /D1 DB is overloaded/i.test(error.message)
+		? { failure: 'd1-overload' }
+		: phase === 'ingest'
+			? classifyIngestFailure(error)
+			: { failure: 'other' };
+}
+
 export function classifyIngestFailure(error: unknown): IngestFailure {
 	if (!(error instanceof Error)) return { failure: 'other' };
 	if (error.name === HISTORY_EXPIRED) return { failure: 'history-expired' };
