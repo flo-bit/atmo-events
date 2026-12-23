@@ -32,11 +32,16 @@ The age is how long ago this index last saved progress. It is not how far behind
 | `history-expired`   | The service said the stream position is older than what it keeps.                                    | Contrail's `JetstreamLiveHistoryExpiredError`, thrown only when the service names that cause. |
 | `upstream-rejected` | The service refused the position check for any other reason. `upstreamStatus` holds the HTTP status. | The fixed start of Contrail's error message.                                                  |
 | `connection`        | The stream's socket could not be opened, was dropped, or went silent.                                | The socket client's error classes.                                                            |
-| `d1-overload`       | D1 refused the work.                                                                                 | D1's error text, as before.                                                                   |
+| `d1-overload`       | D1 refused the work.                                                                                 | D1's error text, in a failure that is none of the three above.                                |
 | `other`             | Anything else.                                                                                       |                                                                                               |
 
 A `400` is `upstream-rejected` with `upstreamStatus: 400`, never `history-expired`: the status
 alone does not say why. Other phases keep `d1-overload` and `other`.
+
+The three stream categories are decided first, and D1's text is looked for only in what is left.
+A stream failure's message holds text the stream service chose (a response body, an advisory, a
+socket close reason), so that text cannot turn it into `d1-overload`. An error that cannot be read
+at all (a message that is not text, a property that throws) is `other`, and the tick carries on.
 
 Only these fields are logged. Error messages, response bodies, addresses and stream positions are
 not: they can hold record addresses and other people's identifiers.
@@ -85,3 +90,7 @@ stall began. Neither condition would have fired outside the incident.
   The status is known only for the position check that runs before the socket opens.
 - A position check that gets no HTTP answer at all (DNS, TLS, timeout) has no reliable mark and
   is logged as `other`.
+- `history-expired` is as trustworthy as the stream service: Contrail reports it when the service
+  names that cause, in a 400 answer or in an advisory on the stream.
+- `contrail.ingest` also reconciles moderation in the same call. A failure there is logged under
+  `phase: ingest` as `d1-overload` or `other`, never as a stream category.

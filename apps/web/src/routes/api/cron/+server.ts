@@ -1,7 +1,7 @@
 import { env, waitUntil } from 'cloudflare:workers';
 import { getServingSourcePosition } from '@atmo-dev/contrail';
 import { ensureInit } from '#lib/contrail/index.js';
-import { classifyIngestFailure } from '#lib/contrail/ingest-failure.js';
+import { classifyCronFailure } from '#lib/contrail/ingest-failure.js';
 import { BOT_WAIT_MS } from '#lib/bot/config.js';
 import { processBotMentions } from '#lib/bot/process-mentions.js';
 import { refreshTopicCounts } from '#lib/server/topic-counts.js';
@@ -54,13 +54,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		} catch (error) {
 			status = 'failed';
 			// Provider errors can contain identifiers and payloads. Keep only a fixed category, and
-			// for a refused stream its HTTP status.
-			const detail =
-				error instanceof Error && /D1 DB is overloaded/i.test(error.message)
-					? { failure: 'd1-overload' as const }
-					: phase === 'ingest'
-						? classifyIngestFailure(error)
-						: { failure: 'other' as const };
+			// for a refused stream its HTTP status. Reading the error never throws.
+			const detail = classifyCronFailure(phase, error);
 			console.error({ message: 'cron.failed', startedAtMs, phase, ...detail });
 		} finally {
 			phases[phase] = { startMs: start - startedAtMs, elapsedMs: Date.now() - start, status };
