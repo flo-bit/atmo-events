@@ -22,10 +22,11 @@ export async function isKnownGroup(did: string, viewerDid: string | null): Promi
 	});
 }
 
-/** A group's name, for a page that shows it as an event's host: from the copy of its profile kept
- *  here while it is public, for a group the index lists, as its own page shows it to a visitor.
- *  Null for any other account, with groups off, and when no copy is kept. Never throws. */
-export async function groupHostName(did: string): Promise<string | null> {
+/** A group as a page that shows one of its events knows it: `name` from the copy of its profile
+ *  kept here while it is public, for a group the index lists, as its own page shows it to a
+ *  visitor, and null when no copy is kept. Null for any other account, and with groups off. Never
+ *  throws. */
+export async function groupHost(did: string): Promise<{ name: string | null } | null> {
 	if (!groupsEnabled()) return null;
 	try {
 		if (!(await isDeclared(did))) return null;
@@ -33,5 +34,10 @@ export async function groupHostName(did: string): Promise<string | null> {
 		console.warn(`[groups] the declaration could not be read for an event's host: ${errorKind(e)}`);
 		return null;
 	}
-	return (await readCachedProfiles([did])).get(did)?.name ?? null;
+	return { name: (await readCachedProfiles([did])).get(did)?.name ?? null };
+}
+
+/** A group's name, for a page that shows it as an event's host: see `groupHost`. */
+export async function groupHostName(did: string): Promise<string | null> {
+	return (await groupHost(did))?.name ?? null;
 }

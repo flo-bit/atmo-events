@@ -10,7 +10,8 @@ const mocks = vi.hoisted(() => ({
 	refreshEventDuplicates: vi.fn(async () => {}),
 	ensureEventIndexes: vi.fn(async () => {}),
 	pruneOAuthSessions: vi.fn(async () => null),
-	storeNextEvents: vi.fn(async () => {})
+	storeNextEvents: vi.fn(async () => {}),
+	catchUpDeclarations: vi.fn(async () => {})
 }));
 vi.mock('@atmo-dev/contrail', async (original) => ({
 	...(await original<typeof import('@atmo-dev/contrail')>()),
@@ -30,6 +31,9 @@ vi.mock('#lib/server/event-duplicates.js', () => ({
 }));
 vi.mock('#lib/groups/server/declared.js', () => ({
 	storeNextEvents: mocks.storeNextEvents
+}));
+vi.mock('#lib/groups/server/declaration-catchup.js', () => ({
+	catchUpDeclarations: mocks.catchUpDeclarations
 }));
 import { createRequire } from 'node:module';
 import { env, waitUntil } from 'cloudflare:workers';
@@ -146,6 +150,50 @@ describe('scheduled ingestion', () => {
 				})
 			})
 		);
+	});
+	it('catches the index up with existing groups every tick, only while groups are on, and survives its failure', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		expect((await POST(event())).status).toBe(200);
+		expect(mocks.catchUpDeclarations).not.toHaveBeenCalled();
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(mocks.catchUpDeclarations).toHaveBeenCalledExactlyOnceWith(mocks, DB);
+		mocks.catchUpDeclarations.mockRejectedValueOnce(new Error('relay down'));
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(mocks.refreshTopicCounts).toHaveBeenCalledTimes(3);
+	});
+	it('catches the index up last, after every other job has had its share of the queries', async () => {
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		const order = (mock: { mock: { invocationCallOrder: number[] } }) =>
+			mock.mock.invocationCallOrder[0];
+		for (const job of [
+			mocks.storeNextEvents,
+			mocks.refreshEventDuplicates,
+			mocks.syncEventStarterPacks,
+			mocks.refreshTopicCounts,
+			mocks.refreshCitySnapshot,
+			mocks.pruneOAuthSessions
+		]) {
+			expect(order(job)).toBeLessThan(order(mocks.catchUpDeclarations));
+		}
+	});
+	it('reports the catch-up as its own phase, and a failed one without details', async () => {
+		const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.catchUpDeclarations.mockRejectedValueOnce(new Error('relay down at://private'));
+		expect((await POST(event('secret', 'https://groups.example'))).status).toBe(200);
+		expect(info).toHaveBeenCalledWith(
+			expect.objectContaining({
+				message: 'cron.tick',
+				phases: expect.objectContaining({
+					declarations: expect.objectContaining({ status: 'failed' }),
+					prune: expect.objectContaining({ status: 'ok' })
+				})
+			})
+		);
+		expect(error).toHaveBeenCalledWith(
+			expect.objectContaining({ phase: 'declarations', failure: 'other' })
+		);
+		expect(JSON.stringify(error.mock.calls)).not.toContain('private');
 	});
 	it('isolates ingestion failure from other jobs', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => {});

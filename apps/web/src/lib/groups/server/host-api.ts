@@ -1,22 +1,21 @@
-// A group host as this site's pages ask it. The check of a host is @atmo-dev/groups': it must
+// A group host as this site's pages ask it. @atmo-dev/groups checks that the host can
 // describe itself (com.atproto.server.describeServer) with a DID that is its own, one whose
 // document names an `#atgrp` service at that same origin. Which hosts are asked at all is decided
 // first, before any request (`groups().allowedOrigin`, ./groups.ts). What is here is the site's
 // own: the page for making a group, and how long a page waits on a check.
 import { waitUntil } from 'cloudflare:workers';
 import { groupHostUrl } from './enabled';
-import { groups } from './groups';
+import { groups, hostBlocked } from './groups';
 import { within } from './limits';
 
 /** The path of the page for making a group in bluesky-social/group-host's console, which that host
  *  serves at its own address. It is that host's own path: the spec names no such page. */
 export const NEW_GROUP_PATH = '/new';
 
-/** The preferred group host's own page for making a group, from GROUP_HOST_URL alone, with no
- *  call to the host; null when no host is preferred. */
+/** The preferred host's page for making a group, unless the deployment blocks that host. */
 export function newGroupUrl(): string | null {
 	const url = groupHostUrl();
-	return url ? new URL(NEW_GROUP_PATH, url.origin).href : null;
+	return url && !hostBlocked(url.origin) ? new URL(NEW_GROUP_PATH, url.origin).href : null;
 }
 
 /** How long a page waits on a host's check that is not kept, before it goes on without it. */

@@ -1,13 +1,18 @@
 // A member's RSVP to one of a group's members-only events, written with their own session into
 // their repo in the group's calendar space (./server/member-rsvp.ts). An event is named by its key
 // and, for one a member posted there, its author; the server checks both. `viewerDid` is who the
-// page was loaded for.
+// page was loaded for. A member's own event there is changed the same way (./server/member-event.ts).
 import { error } from '@sveltejs/kit';
 import { command, getRequestEvent } from '$app/server';
 import * as v from 'valibot';
 import { RSVP_STATUSES } from '#lib/private-events/ids.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
 import { requireGroupsEnabled } from './server/enabled';
+import {
+	OwnEventRefused,
+	postOwnMembersOnlyEvent,
+	putOwnMembersOnlyEvent
+} from './server/member-event';
 import {
 	deleteMembersOnlyRsvp,
 	forTheViewer,
@@ -67,5 +72,47 @@ export const cancelMembersOnlyRsvp = command(
 			forTheViewer(caller, viewerDid);
 			return deleteMembersOnlyRsvp(caller, groupDid, rkey, author);
 		});
+	}
+);
+
+/** Over the member's own event in the group's calendar, under its key: never as the group, and
+ *  never an event that is not already there. A refusal is a 409 in its own words. */
+export const saveOwnMembersOnlyEvent = command(
+	v.object({
+		groupDid: didSchema,
+		rkey: rkeySchema,
+		record: v.record(v.string(), v.unknown()),
+		viewerDid: didSchema
+	}),
+	async ({ groupDid, rkey, record, viewerDid }) => {
+		const caller = await member();
+		try {
+			forTheViewer(caller, viewerDid);
+			return await putOwnMembersOnlyEvent(caller, groupDid, { rkey, record });
+		} catch (e) {
+			if (e instanceof OwnEventRefused || e instanceof RsvpRefused) error(409, e.message);
+			throw e;
+		}
+	}
+);
+
+/** A new event of the member's own in the group's calendar, under a key the page chose: in their
+ *  own repo there, never as the group. A refusal is a 409 in its own words. */
+export const postMyMembersOnlyEvent = command(
+	v.object({
+		groupDid: didSchema,
+		rkey: rkeySchema,
+		record: v.record(v.string(), v.unknown()),
+		viewerDid: didSchema
+	}),
+	async ({ groupDid, rkey, record, viewerDid }) => {
+		const caller = await member();
+		try {
+			forTheViewer(caller, viewerDid);
+			return await postOwnMembersOnlyEvent(caller, groupDid, { rkey, record });
+		} catch (e) {
+			if (e instanceof OwnEventRefused || e instanceof RsvpRefused) error(409, e.message);
+			throw e;
+		}
 	}
 );

@@ -1,3 +1,4 @@
+import { testCredential } from '#lib/spaces/server/__fixtures__/credential.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import * as CID from '@atcute/cid';
@@ -12,7 +13,6 @@ const mocks = vi.hoisted(() => ({
 	resolve: vi.fn(),
 	/** DID documents, which name the key that checks a repo's answers. */
 	resolveDid: vi.fn(),
-	upcomingGroups: vi.fn(),
 	groupServers: vi.fn(),
 	groupLabels: vi.fn(),
 	cacheProfile: vi.fn(),
@@ -22,9 +22,7 @@ const mocks = vi.hoisted(() => ({
 	networkFetch: vi.fn<typeof fetch>()
 }));
 vi.mock('./declared', () => ({
-	DECLARED_PAGE: 50,
 	SERVERS_SHOWN: 50,
-	upcomingGroups: mocks.upcomingGroups,
 	groupLabels: mocks.groupLabels,
 	groupServers: mocks.groupServers,
 	cachedProfiles: vi.fn(),
@@ -51,13 +49,10 @@ vi.mock('@svelte-atproto/oauth/network', () => ({
 import {
 	forgetHeldAtGroupHost,
 	heldAtGroupHost,
-	homeFor,
 	isDeclared,
-	listDeclaredGroups,
 	listGroupServers,
 	linkHost,
 	linkStillAtHost,
-	listUpcomingGroups,
 	readGroupLabels,
 	readLinkedMeta,
 	readPublicMeta,
@@ -176,36 +171,6 @@ describe('the declaration index', () => {
 		await expect(isDeclared(GROUP)).rejects.toThrow();
 	});
 
-	it('lists a page of declared groups in the order the index gives, asking for no profiles', async () => {
-		mocks.get.mockResolvedValue({
-			ok: true,
-			data: {
-				records: [
-					{ did: 'did:plc:newer', time_us: 3_000_000 },
-					{ did: GROUP, time_us: 2_000_000 }
-				],
-				cursor: 'next'
-			}
-		});
-		expect(await listDeclaredGroups()).toEqual({ dids: ['did:plc:newer', GROUP], cursor: 'next' });
-		const [nsid, { params }] = mocks.get.mock.calls[0];
-		expect(nsid).toBe('rsvp.atmo.declaration.listDeclared');
-		expect(params).toEqual({ limit: 50 });
-	});
-
-	it("asks for one server's groups, a search's, and the page after a cursor", async () => {
-		mocks.get.mockResolvedValue({ ok: true, data: { records: [] } });
-		expect(
-			await listDeclaredGroups({ cursor: 'page2', server: 'https://pds.example', q: 'knit' })
-		).toEqual({ dids: [], cursor: null });
-		expect(mocks.get.mock.calls[0][1].params).toEqual({
-			limit: 50,
-			cursor: 'page2',
-			server: 'https://pds.example',
-			q: 'knit'
-		});
-	});
-
 	it('reads the tables only once contrail and groups have made them, as on a fresh database', async () => {
 		// contrail makes its tables when the Worker first uses it; groups add theirs after.
 		let contrail = false;
@@ -222,22 +187,22 @@ describe('the declaration index', () => {
 			groups = true;
 		});
 		const ready = () => (groups ? null : new Error('no such table: group_profiles'));
-		mocks.upcomingGroups.mockImplementation(async () => {
+		mocks.groupServers.mockImplementation(async () => {
 			const missing = ready();
 			if (missing) throw missing;
-			return { groups: [], cursor: null };
+			return [];
 		});
 		mocks.groupLabels.mockImplementation(async () => {
 			const missing = ready();
 			if (missing) throw missing;
 			return new Map();
 		});
-		const upcoming = listUpcomingGroups();
+		const servers = listGroupServers();
 		const labels = readGroupLabels([GROUP]);
 		await vi.waitFor(() => expect(mocks.ensureInit).toHaveBeenCalledTimes(2));
-		expect(mocks.upcomingGroups).not.toHaveBeenCalled();
+		expect(mocks.groupServers).not.toHaveBeenCalled();
 		make();
-		expect(await upcoming).toEqual({ groups: [], cursor: null });
+		expect(await servers).toEqual([]);
 		expect(await labels).toEqual(new Map());
 	});
 });
@@ -461,7 +426,7 @@ describe('readPublicMeta', () => {
 			if (url.pathname === '/xrpc/com.atproto.space.authorizeSpaceSync') {
 				exchanges.push(JSON.parse(String(init?.body)));
 				if (refuse) return Response.json({ error: refuse }, { status: 400 });
-				return Response.json({ credential: 'credential' });
+				return Response.json({ credential: testCredential(init?.body) });
 			}
 			if (url.pathname === '/xrpc/com.atproto.space.getBlob') {
 				return new Response(BLOB);
@@ -484,29 +449,32 @@ describe('readPublicMeta', () => {
 		return { exchanges, asked };
 	}
 
-	it('never takes a record whose MAC does not verify', async () => {
-		hostForAnyone(undefined, true);
-		await expect(readPublicMeta(GROUP, HOST)).rejects.toMatchObject({ name: 'GroupsError' });
-		// The three reads run together, and the first to fail ends the call while the others, and a
-		// retry of the one that failed, are still on their way. Let them finish, or they arrive at
-		// the next test's host (the library checks a MAC asynchronously since @atmo-dev/groups 0.2.0).
-		await new Promise((done) => setTimeout(done, 50));
+	it('reads the pinned index, and asks the host nothing when that answers', async () => {
+		const host = hostForAnyone();
+		lookup.mockResolvedValueOnce({ name: 'Knitters', publicRead: true });
+		expect(await readPublicMeta(GROUP, HOST)).toMatchObject({ profile: { name: 'Knitters' } });
+		expect(lookup).toHaveBeenCalledWith(HOST, GROUP);
+		expect(host.asked).toEqual([]);
 	});
 
-	it("reads the about record and the policy with no one's token, at the group's host only", async () => {
-		const host = hostForAnyone();
-		expect(await readPublicMeta(GROUP, HOST)).toEqual({
-			profile: { name: 'Knitters', description: null },
-			public: true
-		});
-		expect(host.exchanges).toEqual([{ space: META, credentialKey: expect.any(String) }]);
-		expect(new Set(host.asked.map((url) => url.origin))).toEqual(new Set([HOST]));
-		const read = host.asked.filter((url) => url.searchParams.has('collection'));
-		expect(read.map((url) => url.searchParams.get('collection')).sort()).toEqual([
-			'com.atproto.space.policy',
-			'org.atgrp.about',
-			'org.atgrp.config'
-		]);
+	// `publicRead` drops the cached profile for `closed` alone, and keeps it when this throws.
+	it.each([
+		['SpaceNotFound', 'closed'],
+		['SpaceDeleted', 'closed'],
+		['RepoDeactivated', 'no answer'],
+		['AppNotAuthorized', 'no answer']
+	])("after the index refuses, takes the host's %s for %s", async (refusal, kind) => {
+		hostForAnyone(refusal);
+		lookup.mockResolvedValueOnce(null);
+		const read = readPublicMeta(GROUP, HOST);
+		if (kind === 'closed') expect(await read).toBe('closed');
+		else await expect(read).rejects.toMatchObject({ name: 'GroupsError', error: refusal });
+	});
+
+	it('is no answer when the index refuses what the host lets anyone read', async () => {
+		hostForAnyone();
+		lookup.mockResolvedValueOnce(null);
+		await expect(readPublicMeta(GROUP, HOST)).rejects.toMatchObject({ kind: 'unavailable' });
 	});
 
 	it('reads its picture the same way, and takes a closed space for closed (readPublicPicture)', async () => {
@@ -528,20 +496,9 @@ describe('readPublicMeta', () => {
 			name: 'GroupsError'
 		});
 	});
-
-	it.each([
-		['SpaceNotFound', 'closed'],
-		['SpaceDeleted', 'closed'],
-		['RepoDeactivated', 'no answer'],
-		['AppNotAuthorized', 'no answer']
-	])("takes the host's %s for %s", async (error, kind) => {
-		hostForAnyone(error);
-		const read = readPublicMeta(GROUP, HOST);
-		if (kind === 'closed') expect(await read).toBe('closed');
-		else await expect(read).rejects.toThrow(error);
-	});
 });
-
+const lookup = vi.hoisted(() => vi.fn());
+vi.mock('./projection', () => ({ groupIndex: (origin: string) => origin, indexedMeta: lookup }));
 describe('repoHasDeclaration', () => {
 	const repo = (answer: () => Response) => vi.fn<XrpcHandle>(async () => answer());
 
@@ -672,26 +629,21 @@ describe("the accounts this site's group host holds", () => {
 		expect(await heldAtGroupHost()).toHaveLength(10);
 	});
 
-	it('give lists that are read from the database once a minute, not on every view', async () => {
+	it('give a servers list that is read from the database once a minute, not on every view', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
 			mocks.ensureInit.mockResolvedValue(undefined);
-			mocks.upcomingGroups.mockResolvedValue({ groups: [], cursor: 'next' });
 			mocks.groupServers.mockResolvedValue([]);
-			for (let view = 0; view < 3; view++) {
-				await Promise.all([listUpcomingGroups(), listGroupServers(), listUpcomingGroups('next')]);
-			}
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(2);
+			for (let view = 0; view < 3; view++) await listGroupServers();
 			expect(mocks.groupServers).toHaveBeenCalledTimes(1);
 
 			vi.setSystemTime(Date.now() + 61_000);
-			await Promise.all([listUpcomingGroups(), listGroupServers()]);
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(3);
+			await listGroupServers();
 			expect(mocks.groupServers).toHaveBeenCalledTimes(2);
-			// A group just linked is listed at once.
+			// A group just linked is counted at once.
 			forgetHeldAtGroupHost();
-			await listUpcomingGroups();
-			expect(mocks.upcomingGroups).toHaveBeenCalledTimes(4);
+			await listGroupServers();
+			expect(mocks.groupServers).toHaveBeenCalledTimes(3);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -702,28 +654,20 @@ describe("the accounts this site's group host holds", () => {
 		expect(listRepos()).toHaveLength(1);
 	});
 
-	it("decide the host's own list and its places, and with the host unreachable none count", async () => {
+	it("decide the host's places, and with the host unreachable none count", async () => {
 		mocks.ensureInit.mockResolvedValue(undefined);
-		mocks.upcomingGroups.mockResolvedValue({ groups: [], cursor: null });
 		mocks.groupServers.mockResolvedValue([]);
-		await listUpcomingGroups();
 		await listGroupServers();
 		const home = { origin: HOST, held: [GROUP] };
-		expect(mocks.upcomingGroups).toHaveBeenCalledWith(env.DB, expect.any(String), null, home);
 		expect(mocks.groupServers).toHaveBeenCalledWith(env.DB, expect.any(String), 50, home);
-		expect(await homeFor(HOST)).toEqual(home);
-		// Any other server's list is as its accounts name it: nothing there can be asked cheaply.
-		expect(await homeFor('https://elsewhere.example')).toBeNull();
-		expect(await homeFor(null)).toBeNull();
 
 		forgetHeldAtGroupHost();
 		mocks.networkFetch.mockRejectedValue(new Error('offline'));
-		await listUpcomingGroups();
-		expect(mocks.upcomingGroups).toHaveBeenLastCalledWith(env.DB, expect.any(String), null, {
+		await listGroupServers();
+		expect(mocks.groupServers).toHaveBeenLastCalledWith(env.DB, expect.any(String), 50, {
 			origin: HOST,
 			held: []
 		});
-		expect(await homeFor(HOST)).toEqual({ origin: HOST, held: [] });
 	});
 });
 

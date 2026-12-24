@@ -17,7 +17,7 @@ import { actorToDid } from '#lib/actor.js';
 import { listedCalendarKind } from '#lib/groups/server/listed-calendar.js';
 import { myGroupEvents } from '#lib/groups/server/your-group-events.js';
 import { timeLimitedNetwork } from '#lib/spaces/server/other-servers.js';
-import { isGroupsError } from '@atmo-dev/groups/space';
+import { isGroupsError } from '@atmo-dev/groups';
 import {
 	credentialSpaceReader,
 	isSpaceAccessDenied,
@@ -905,6 +905,12 @@ interface MyPrivateEvents {
 	incomplete: boolean;
 }
 
+/** As `MyPrivateEvents`, with whether a group's calendar could not be read, so that some of the
+ *  members-only events they are going to may be missing. */
+interface MyEvents extends MyPrivateEvents {
+	groupsUnread: boolean;
+}
+
 /** What to read beside their private events: the members-only events of their groups. A group not
  *  read by `groupsBy` is left out; `keepGoing` gets its read. */
 export interface Wanted {
@@ -917,23 +923,33 @@ export interface Wanted {
  *  knows them in. The PDS keeps spaces they were taken off or never let into, and misses ones they
  *  haven't written in, so each is read before it is listed. With `groups`, also the members-only
  *  events they are going to or interested in, from the calendar spaces of groups it lists;
- *  `incomplete` says nothing of a group that could not be read, which is left out alone, only of
- *  one that held more of their answers than are read. */
+ *  `incomplete` says nothing of a group that could not be read, which is left out alone and said
+ *  by `groupsUnread`, only of one that held more of their answers than are read. */
 export async function myPrivateEvents(
 	caller: CallerSession,
 	wanted: Wanted = { groups: false }
-): Promise<MyPrivateEvents> {
+): Promise<MyEvents> {
 	// Without a guest's grant, the PDS answers only for their own spaces.
 	const listed = await listedSpaces(caller, !holdsGuestGrant(caller.scope));
+	const privateRead = projectionOn()
+		? projectedPrivateEvents(caller, listed)
+		: livePrivateEvents(caller, listed);
 	const [own, inGroups] = await Promise.all([
-		projectionOn() ? projectedPrivateEvents(caller, listed) : livePrivateEvents(caller, listed),
+		privateRead,
 		wanted.groups && holdsGuestGrant(caller.scope)
-			? myGroupEvents(caller, listed.spaces, wanted.groupsBy ?? Infinity, wanted.keepGoing)
-			: { events: [], cutOff: false }
+			? myGroupEvents(
+					caller,
+					listed.spaces,
+					wanted.groupsBy ?? Infinity,
+					wanted.keepGoing,
+					privateRead
+				)
+			: { events: [], cutOff: false, unread: false }
 	]);
 	return {
 		events: byStart([...own.events, ...inGroups.events]),
-		incomplete: own.incomplete || inGroups.cutOff
+		incomplete: own.incomplete || inGroups.cutOff,
+		groupsUnread: inGroups.unread
 	};
 }
 

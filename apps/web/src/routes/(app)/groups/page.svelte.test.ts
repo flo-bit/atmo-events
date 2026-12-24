@@ -3,12 +3,15 @@ import { render } from 'svelte/server';
 import GroupsPage from './+page.svelte';
 import { ATMOSPHERE_GROUPS_URL } from '#lib/groups/ids.js';
 
-const upcoming = {
+// Noon on 2 January in the zone the test runs in: no one moment is that date in every zone.
+const NOON = new Date(2030, 0, 2, 12).toISOString();
+const knitters = {
 	did: 'did:plc:g',
 	name: 'Knitters',
-	handle: 'knit.example',
-	// Noon on 2 January in the zone the test runs in: no one moment is that date in every zone.
-	next: { title: 'Purl night', startsAt: new Date(2030, 0, 2, 12).toISOString() }
+	description: 'We knit on Wednesdays.',
+	avatar: null,
+	join: 'open',
+	next: { title: 'Purl night', startsAt: NOON }
 };
 
 function page(data: Record<string, unknown>) {
@@ -25,8 +28,11 @@ function page(data: Record<string, unknown>) {
 				pageDescription: '',
 				server: null,
 				q: null,
-				upcoming: [upcoming],
+				view: 'directory',
+				directory: [knitters],
+				directoryUnavailable: false,
 				servers: [],
+				serversUnavailable: false,
 				groups: [],
 				linked: [],
 				cursor: null,
@@ -52,19 +58,69 @@ function links(data: Record<string, unknown>) {
 const text = (html: string) => html.replace(/<[^>]+>|\s+/g, ' ').replace(/\s+/g, ' ');
 
 describe('the groups list', () => {
-	it("shows each group with an event coming by its next event's title and date", () => {
+	it('shows each group as a card: its name, how to join, its next event, and what it says of itself', () => {
+		const html = page({});
 		const row = links({}).find((link) => link.url.pathname === '/groups/did:plc:g');
-		expect(row?.text).toContain('Knitters');
-		expect(row?.text).toContain('Purl night');
-		expect(row?.text).toMatch(/Wed, Jan 2/);
+		expect(row?.text).toBe('Knitters');
+		const card = text(html);
+		expect(card).toContain('Open');
+		expect(card).toContain('Wed, Jan 2');
+		expect(card).toContain('Purl night');
+		expect(card).toContain('We knit on Wednesdays.');
 	});
 
-	it('counts each server’s groups and links it to its own page', () => {
+	it("names how a person gets in, and says nothing for a group whose rule isn't known", () => {
+		const group = (join: string | null) => ({ ...knitters, did: `did:plc:${join}`, join });
+		const html = text(
+			page({ directory: [group('open'), group('approval'), group('invite'), group(null)] })
+		);
+		expect(html).toContain('Ask to join');
+		expect(html).toContain('Invite only');
+		expect(html.match(/Open/g)).toHaveLength(1);
+	});
+
+	it('says when a group last had an event, when none is coming', () => {
+		const html = text(
+			page({
+				directory: [{ ...knitters, next: undefined, last: { title: 'Old', startsAt: NOON } }]
+			})
+		);
+		expect(html).toContain('Last event Jan 2, 2030');
+		expect(html).not.toContain('Purl night');
+	});
+
+	it('says an event under way is on now, not when it began', () => {
+		const html = text(
+			page({ directory: [{ ...knitters, next: { ...knitters.next, onNow: true } }] })
+		);
+		expect(html).toContain('On now · Purl night');
+		expect(html).not.toContain('Jan 2');
+	});
+
+	it('keeps a long name or description inside its card, and the whole card is its link', () => {
+		const html = page({ directory: [{ ...knitters, name: 'K'.repeat(300) }] });
+		expect(html).toContain('min-w-0');
+		expect(html).toMatch(/grid-cols-1/);
+		expect(html).toContain('line-clamp-3');
+		expect(html).toContain('after:absolute after:inset-0');
+	});
+
+	it('has a small link to browse by group host, and none on that page itself', () => {
+		const by = links({}).find((link) => link.text === 'Browse by group host');
+		expect(by?.url.pathname).toBe('/groups');
+		expect([...(by?.url.searchParams ?? [])]).toEqual([['by', 'host']]);
+		expect(links({ view: 'host' }).some((link) => link.text === 'Browse by group host')).toBe(
+			false
+		);
+	});
+
+	it('lists each server with its count, and links it to its own page', () => {
 		const servers = [
 			{ server: 'https://pds.example:8443', host: 'pds.example:8443', groups: 4, upcoming: 1 }
 		];
-		expect(text(page({ servers }))).toContain('pds.example:8443 4 groups, 1 with events coming up');
-		const all = links({ servers }).find((link) => link.text.startsWith('See all'));
+		const host = { view: 'host', directory: [], servers };
+		expect(text(page(host))).toContain('pds.example:8443 4 groups');
+		const all = links(host).find((link) => link.text.startsWith('See all'));
 		expect(all?.url.pathname).toBe('/groups');
 		expect([...(all?.url.searchParams ?? [])]).toEqual([['server', 'https://pds.example:8443']]);
 	});
@@ -75,25 +131,28 @@ describe('the groups list', () => {
 		];
 		const html = text(page({ linked }));
 		expect(html).toContain('Groups you post for');
-		expect(html.indexOf('Mine')).toBeLessThan(html.indexOf('Groups with events coming up'));
+		expect(html.indexOf('Mine')).toBeLessThan(html.indexOf('Knitters'));
 		expect(links({ linked }).some((link) => link.url.pathname === '/groups/did:plc:mine')).toBe(
 			true
 		);
 		expect(text(page({}))).not.toContain('Groups you post for');
 	});
 
-	it('says when the linked groups or the servers could not be loaded, under their headings', () => {
+	it('says when the linked groups, the servers or the list could not be loaded, under their headings', () => {
 		const NOT_LOADED = 'This list could not be loaded. Try again shortly.';
-		const html = text(page({ linkedUnavailable: true, serversUnavailable: true }));
-		const [linked, servers] = [html.indexOf('Groups you post for'), html.indexOf('All groups')];
+		const html = text(page({ linkedUnavailable: true, directory: [], directoryUnavailable: true }));
+		const linked = html.indexOf('Groups you post for');
 		expect(linked).toBeGreaterThan(-1);
-		expect(servers).toBeGreaterThan(-1);
-		expect(html.indexOf(NOT_LOADED, linked)).toBeLessThan(html.indexOf('Groups with events'));
-		expect(html.indexOf(NOT_LOADED, servers)).toBeGreaterThan(servers);
+		expect(html.indexOf(NOT_LOADED, linked)).toBeGreaterThan(linked);
+		expect(html).toContain('The groups list could not be loaded. Try again shortly.');
+		expect(html).not.toContain('No groups are listed yet.');
+		expect(text(page({ view: 'host', directory: [], serversUnavailable: true }))).toContain(
+			NOT_LOADED
+		);
 		expect(text(page({}))).not.toContain(NOT_LOADED);
 	});
 
-	it('shows "Your groups" by name, with a handle only where one is known', () => {
+	it('shows "Your groups" by name', () => {
 		const yours = links({
 			signedIn: true,
 			yourGroups: [
@@ -101,9 +160,7 @@ describe('the groups list', () => {
 				{ did: 'did:plc:b', name: 'did:plc:b', handle: null }
 			]
 		});
-		expect(yours.find((link) => link.url.pathname === '/groups/did:plc:a')?.text).toMatch(
-			/^Choir\s+@choir\.example$/
-		);
+		expect(yours.find((link) => link.url.pathname === '/groups/did:plc:a')?.text).toBe('Choir');
 		expect(yours.find((link) => link.url.pathname === '/groups/did:plc:b')?.text).toBe('did:plc:b');
 		expect(text(page({ signedIn: true, yourGroups: [] }))).toContain(
 			"atmo doesn't know of any group you're in yet."
@@ -119,6 +176,10 @@ describe('the groups list', () => {
 		expect(text(what?.[1] ?? '').trim()).toBe('What are Atmosphere groups?');
 	});
 
+	it('says when no group is listed yet', () => {
+		expect(text(page({ directory: [] }))).toContain('No groups are listed yet.');
+	});
+
 	it('pages the whole list without a server', () => {
 		const next = links({ cursor: 'c2' }).find((link) => link.text.startsWith('More groups'));
 		expect([...(next?.url.searchParams ?? [])]).toEqual([['cursor', 'c2']]);
@@ -130,12 +191,11 @@ describe("a server's list, or a search's", () => {
 	const found = [{ did: 'did:plc:f', name: 'Found', handle: 'f.example', description: 'About' }];
 
 	it('searches only that server, and keeps the server and the search when it pages', () => {
-		const html = page({ server, q: 'knit', groups: found, upcoming: [], cursor: 'c2' });
+		const view = { view: 'server', server, q: 'knit', groups: found, directory: [], cursor: 'c2' };
+		const html = page(view);
 		expect(html).toMatch(/<input type="hidden" name="server" value="https:\/\/pds\.example"/);
 		expect(html).toMatch(/name="q"[^>]*value="knit"|value="knit"[^>]*name="q"/);
-		const next = links({ server, q: 'knit', groups: found, cursor: 'c2' }).find((link) =>
-			link.text.startsWith('More groups')
-		);
+		const next = links(view).find((link) => link.text.startsWith('More groups'));
 		expect([...(next?.url.searchParams ?? [])]).toEqual([
 			['server', 'https://pds.example'],
 			['q', 'knit'],
@@ -152,31 +212,38 @@ describe("a server's list, or a search's", () => {
 
 		const listed = {
 			signedIn: true,
-			upcoming: [pictured(upcoming), { ...upcoming, did: 'did:plc:u' }],
+			directory: [pictured(knitters), { ...knitters, did: 'did:plc:u' }],
 			linked: [pictured(entry('did:plc:l'))],
 			yourGroups: [pictured(entry('did:plc:y')), entry('did:plc:n')]
 		};
 		expect(pictures(page(listed))).toEqual(
 			['did:plc:y', 'did:plc:l', 'did:plc:g'].map((did) => src(did))
 		);
-		expect(pictures(page({ q: 'k', groups: [pictured(entry('did:plc:f'))] }))).toEqual([
-			src('did:plc:f')
-		]);
+		const one = { view: 'server', server, directory: [], groups: [pictured(entry('did:plc:f'))] };
+		expect(pictures(page(one))).toEqual([src('did:plc:f')]);
 	});
 
-	it('lists what was found, not the groups with an event coming', () => {
-		const html = text(page({ q: 'knit', groups: found, upcoming: [upcoming] }));
+	it('lists what a search found, under what it was', () => {
+		const html = text(page({ q: 'knit' }));
 		expect(html).toContain('Groups matching “knit”');
-		expect(html).toContain('Found');
-		expect(html).not.toContain('Purl night');
-		expect(text(page({ q: 'knit', groups: [] }))).toContain('No group matches that.');
+		expect(html).toContain('Knitters');
+		const none = text(page({ q: 'knit', directory: [] }));
+		expect(none).toContain('No group matches “knit”.');
+		expect(none).toContain('See all groups');
+	});
+
+	it("says a server's list is empty, or could not be loaded", () => {
+		const view = { view: 'server', server, directory: [] };
+		expect(text(page({ ...view, q: 'x' }))).toContain('No group matches that.');
+		expect(text(page(view))).toContain('No groups at this server yet.');
+		expect(text(page({ ...view, unavailable: true }))).toContain(
+			'The groups list could not be loaded.'
+		);
 	});
 });
 
 describe('making a group', () => {
 	const signedIn = { canLink: true, signedIn: true, you: 'did:plc:alice' };
-	const WHAT_A_GROUP_IS =
-		"A group is a community with its own page that others can find and ask to join, where members whose role allows it post as the group. Group events are made from the group's page, as the group.";
 
 	it("opens the group host's own page for it, in a new tab, and says where its events are posted from", () => {
 		const html = page({ ...signedIn, newGroupUrl: 'https://host.example/new' });
@@ -185,9 +252,8 @@ describe('making a group', () => {
 		expect(make?.[0]).toContain('rel="noopener noreferrer"');
 		expect(text(make?.[1] ?? '')).toContain('Make a group');
 		expect(text(html)).toContain(
-			"Make the group at the group host, then post its events from the group's page here."
+			"Make it at the group host, then post its events from the group's page here."
 		);
-		expect(text(html)).toContain(WHAT_A_GROUP_IS);
 		expect(text(html)).not.toMatch(/\blink it\b|Link group/i);
 	});
 
@@ -245,3 +311,20 @@ describe('making a group', () => {
 		expect(page({})).not.toContain('Approve posting');
 	});
 });
+
+it.each(['directory', 'server'])(
+	'keeps paging an empty %s page without ruling out matches',
+	(view) => {
+		const html = page({
+			view,
+			directory: [],
+			groups: [],
+			cursor: 'next',
+			q: 'knit',
+			server: view === 'server' ? { origin: 'https://host.example', host: 'host.example' } : null
+		});
+		expect(html).toContain('No groups to show on this page.');
+		expect(html).toContain('More groups');
+		expect(html).not.toContain('No group matches');
+	}
+);

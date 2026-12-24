@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { Badge, Button, Icon, Label, Modal, Popover, Textarea } from '@atmo-dev/kit';
+	import { Badge, Button, Icon, Modal } from '@atmo-dev/kit';
 	import { EventCard } from '@atmo-dev/kit/events';
-	import { ChevronDown, LockKeyhole } from '@sketchyicons/svelte';
+	import { GroupJoinButton } from '@atmo-dev/kit/groups';
+	import { LockKeyhole } from '@sketchyicons/svelte';
 	import { isHttpError } from '@sveltejs/kit';
 	import { untrack } from 'svelte';
 	import { goto, invalidateAll } from '$app/navigation';
@@ -10,8 +11,8 @@
 	import HostEventsSection from '#lib/components/HostEventsSection.svelte';
 	import GroupAccessNotice from '#lib/groups/components/GroupAccessNotice.svelte';
 	import GroupHeader from '#lib/groups/components/GroupHeader.svelte';
-	import { JOIN_MESSAGE_MAX } from '#lib/groups/fields.js';
 	import { askGroupAccess } from '#lib/groups/ask-access.js';
+	import { groupPictureUrl } from '#lib/groups/pictures.js';
 	import { dropJoinIntent, keepJoinIntent, readJoinIntent } from '#lib/groups/join-intent.js';
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import { turnOnMembersOnlyEvents, unlinkGroupSession } from '#lib/groups/group.remote.js';
@@ -44,6 +45,19 @@
 	/** How the group takes members, as atmo read it just now for the person; null when it could not
 	 *  read it for them. Never kept from one person's read for another. */
 	let joinPolicy = $derived(group.personal?.joinPolicy ?? null);
+	/** Their own standing, for the kit's one membership button, once the host's records were read
+	 *  for them. Not for a group that takes members by invitation only: the kit's button offers
+	 *  nothing there, and someone invited joins with the plain button below. */
+	let standing = $derived.by(() => {
+		if (!group.personal || group.member === null) return null;
+		if (group.member) return { state: 'member' as const, roles: [] };
+		if (requested) return { state: 'requested' as const };
+		return joinPolicy === 'invite' ? null : { state: 'none' as const };
+	});
+	/** A member the page has nothing more to tell: the button says they are in. */
+	let quietMember = $derived(
+		group.member === true && group.confirmed !== false && (!group.admin || Boolean(note))
+	);
 	/** One join button, whatever the group takes, for one who must first sign in, or allow atmo to
 	 *  act for them in groups: pressing it takes them there, and the page goes on when they are back,
 	 *  having read how the group takes members. Not to someone with a link, who holds a role in the
@@ -57,6 +71,13 @@
 	/** Members-only events are on, and this link may post them. */
 	let postsMembersOnly = $derived(
 		data.calendar === 'ready' && Boolean(group.linked?.can.membersOnly)
+	);
+	/** A member who can read the group's calendar may post an event of their own there, as
+	 *  atmo.garden lets any member; their role is checked on the page it goes to. Only where the
+	 *  calendar was read, so a group with members-only events off offers nothing. */
+	let postsOwn = $derived(group.member === true && Boolean(data.membersOnly));
+	let postOwnHref = $derived(
+		`${resolve('/(app)/groups/[actor]/events/new', { actor: group.did })}?as=me`
 	);
 	/** Private as the person or their link reads it; a visitor sees no private group at all. */
 	let isPrivate = $derived(
@@ -175,28 +196,22 @@
 			await invalidateAll();
 		});
 
-	// Leaving asks first, as Unlink does; keeping the membership goes back to Your membership.
-	let membershipOpen = $state(false);
+	// Leaving asks first, as Unlink does.
 	let leaveOpen = $state(false);
-	function askLeave() {
-		membershipOpen = false;
-		leaveOpen = true;
-	}
-	function keepMembership() {
-		leaveOpen = false;
-		membershipOpen = true;
-	}
 	/** Someone who leaves a private group no longer sees it, so they go to the Groups list, which
 	 *  says they left; a link of their own still shows it to them. */
 	function leaveIt() {
 		leaveOpen = false;
 		const gone = isPrivate && !group.linked;
 		return asMember(async () => {
-			await leave({ groupDid: group.did });
+			const { cleared } = await leave({ groupDid: group.did });
 			// resolve() covers the base path; the rule can't see it through the query string.
 			// eslint-disable-next-line svelte/no-navigation-without-resolve
 			if (gone) return goto(`${resolve('/(app)/groups')}?left`, { invalidateAll: true });
-			note = 'You left the group.';
+			note =
+				cleared !== false
+					? 'You left the group.'
+					: 'You left the group. Access to its members-only events is blocked here until the local update finishes.';
 			await invalidateAll();
 		});
 	}
@@ -295,28 +310,21 @@
 			eventsCreated={data.eventsCreated}
 		>
 			{#snippet actions()}
-				{#if group.personal && group.member}
-					<!-- Leaving their own membership, the same for everyone, in a small menu. -->
-					<Popover
-						bind:open={membershipOpen}
-						aria-label="Your membership"
-						side="bottom"
-						align="end"
-						class="w-56"
-					>
-						{#snippet trigger({ props })}
-							<Button {...props} size="sm" variant="ghost"
-								>Your membership <Icon img={ChevronDown} size={14} /></Button
-							>
-						{/snippet}
-						<div class="flex flex-col items-start gap-1">
-							<Button size="sm" variant="ghost" disabled={busy} onclick={askLeave}
-								>Leave group</Button
-							>
-						</div>
-					</Popover>
-				{:else if group.personal && group.member === false && !requested && joinPolicy === 'open'}
-					<Button size="sm" variant="primary" disabled={busy} onclick={pressJoin}>Join</Button>
+				{#if standing}
+					<!-- Their own membership in one control, the kit's, as atmo.garden shows it: Join or Ask
+					     to join, Requested, or Joined, with leaving under it. -->
+					<GroupJoinButton
+						name={group.name}
+						{standing}
+						joinPolicy={joinPolicy ?? undefined}
+						{busy}
+						onjoin={(text) => {
+							message = text ?? '';
+							void pressJoin();
+						}}
+						oncancel={cancel}
+						onleave={() => (leaveOpen = true)}
+					/>
 				{:else if joinFirst}
 					<Button size="sm" variant="primary" disabled={busy} onclick={pressJoin}
 						>{data.signedIn ? 'Join this group' : 'Sign in to join'}</Button
@@ -329,10 +337,14 @@
 							href={resolve('/(app)/groups/[actor]/events/new', { actor: group.did })}
 							variant="primary">Post an event</Button
 						>
+					{:else if postsOwn}
+						<Button size="sm" href={postOwnHref} variant="primary">Post an event</Button>
 					{/if}
 					<Button size="sm" variant="secondary" onclick={() => (manageOpen = true)}
 						>Posting tools</Button
 					>
+				{:else if postsOwn}
+					<Button size="sm" href={postOwnHref} variant="primary">Post an event</Button>
 				{/if}
 			{/snippet}
 			<!-- The person's own place in the group, as far as the host lets them read it. -->
@@ -340,7 +352,7 @@
 				<p class="text-base-600 dark:text-base-400 mt-4 text-sm">
 					You'll go to your server to let atmo act for you in groups, then come back here.
 				</p>
-			{:else if group.personal || group.unchecked}
+			{:else if (group.personal || group.unchecked) && !quietMember}
 				<!-- Unchecked: the group itself could not be read for them, so it says only that. -->
 				<section class="mt-4" aria-label="Membership">
 					{#if group.personal && group.member === null && group.askAccess}
@@ -353,10 +365,12 @@
 							Whether you're a member of this group couldn't be checked just now. Try again shortly.
 						</p>
 					{:else if group.member}
-						<!-- Said once: a line below already says so after a join, or a cancel that found
-						     them let in. -->
-						{#if !note}
-							<p class="text-base-700 dark:text-base-300 text-sm" role="status">You're a member.</p>
+						<!-- The button above says they are in; only an admin is told more. Said once: a line
+						     below already says so after a join, or a cancel that found them let in. -->
+						{#if group.admin && !note}
+							<p class="text-base-700 dark:text-base-300 text-sm" role="status">
+								You're an admin of this group.
+							</p>
 						{/if}
 						<!-- The membership note in their own account, which atmo could not save for them. -->
 						{#if group.confirmed === false}
@@ -370,30 +384,13 @@
 							</div>
 						{/if}
 					{:else if requested}
-						<div class="flex flex-wrap items-center gap-3">
-							<p class="text-base-700 dark:text-base-300 text-sm" role="status">
-								Request sent. The group's admins will decide.
-							</p>
-							<Button size="sm" variant="ghost" disabled={busy} onclick={cancel}
-								>Cancel request</Button
-							>
-						</div>
+						<p class="text-base-700 dark:text-base-300 text-sm" role="status">
+							Request sent. The group's admins will decide.
+						</p>
 					{:else if joinPolicy === 'approval'}
-						<div class="space-y-2">
-							<Label for="join-message">A message for the group's admins (optional)</Label>
-							<Textarea
-								id="join-message"
-								bind:value={message}
-								rows={3}
-								maxlength={JOIN_MESSAGE_MAX}
-							/>
-							<div class="flex flex-wrap items-center gap-3">
-								<Button variant="secondary" disabled={busy} onclick={pressJoin}>Ask to join</Button>
-								<span class="text-base-600 dark:text-base-400 text-sm">
-									The group's admins decide who joins.
-								</span>
-							</div>
-						</div>
+						<p class="text-base-600 dark:text-base-400 text-sm">
+							The group's admins decide who joins.
+						</p>
 					{:else if joinPolicy !== 'open'}
 						<!-- A live invite admits them, so a plain join is the way in; the host says so when
 						     they have none. -->
@@ -536,6 +533,7 @@
 											author: event.did,
 											rkey: event.rkey
 										})}
+										mediaUrl={groupPictureUrl(group.did, event.did, event.rkey)}
 									/>
 								{:else if membersOnly}
 									<EventCard
@@ -544,6 +542,7 @@
 											actor: group.did,
 											rkey: event.rkey
 										})}
+										mediaUrl={groupPictureUrl(group.did, group.did, event.rkey)}
 									/>
 								{:else}
 									<EventCard {event} actor={group.did} />
@@ -747,7 +746,7 @@
 			{/if}
 		</p>
 		<div class="mt-6 flex justify-end gap-2">
-			<Button variant="secondary" onclick={keepMembership}>Keep my membership</Button>
+			<Button variant="secondary" onclick={() => (leaveOpen = false)}>Keep my membership</Button>
 			<Button disabled={busy} onclick={leaveIt}>Leave group</Button>
 		</div>
 	</Modal>

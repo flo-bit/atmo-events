@@ -4,6 +4,7 @@ import { resolve } from '$app/paths';
 import { getTopicBySlug, orQueryFromSlug } from '#lib/topics.js';
 import { getServerClient } from '#lib/contrail/index.js';
 import { topicQuery } from '#lib/contrail/queries.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import { ongoingQuery, withOngoing } from '#lib/contrail/ongoing.js';
 import { rawForQuery } from '#lib/contrail/cursor.js';
 import type { PageServerLoad } from './$types';
@@ -27,7 +28,7 @@ export const load: PageServerLoad = async ({ params, url }) => {
 	const search = orQueryFromSlug(params.slug) ?? '';
 	const page = await topicQuery(client, { slug: params.slug }, cursor);
 
-	return withOngoing(
+	const listed = await withOngoing(
 		{
 			topic,
 			...page,
@@ -39,4 +40,5 @@ export const load: PageServerLoad = async ({ params, url }) => {
 		},
 		cursor || !search ? null : ongoingQuery(client, { search })
 	);
+	return { ...listed, groups: await groupNames([...listed.events, ...listed.ongoing]) };
 };

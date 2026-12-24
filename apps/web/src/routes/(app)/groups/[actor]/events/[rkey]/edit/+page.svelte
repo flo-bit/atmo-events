@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { EventEditor } from '@atmo-dev/kit/events';
 	import { createGroupAdapter, groupViewer } from '#lib/groups/editor-adapter.js';
+	import { groupPictureUrl } from '#lib/groups/pictures.js';
 
 	let { data } = $props();
 
@@ -38,6 +39,9 @@
 	rkey={data.rkey}
 	{adapter}
 	{viewer}
+	mediaUrl={data.placement === 'members'
+		? groupPictureUrl(data.group.did, data.group.did, data.rkey)
+		: undefined}
 />
 {#if refused}
 	<div class="-mt-10 px-6 pb-12">

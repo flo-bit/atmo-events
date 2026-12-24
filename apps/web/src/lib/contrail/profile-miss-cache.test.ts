@@ -29,7 +29,7 @@ async function setup() {
 
 describe('profile miss cache survives the Contrail upgrade', () => {
 	it('remembers authoritative absence across repeated reads and retries after a day', async () => {
-		const { read, fetcher } = await setup();
+		const { db, read, fetcher } = await setup();
 		expect((await read())[DID]).toEqual([{ did: DID, handle: 'example.test' }]);
 		await read();
 		expect(fetcher).toHaveBeenCalledTimes(1);
@@ -37,6 +37,11 @@ describe('profile miss cache survives the Contrail upgrade', () => {
 		await read();
 		expect(fetcher).toHaveBeenCalledTimes(1);
 		vi.setSystemTime(Date.now() + 2 * HOUR);
+		// Keep identity resolution fresh so the count measures only profile retries.
+		await db
+			.prepare('UPDATE identities SET resolved_at = ? WHERE did = ?')
+			.bind(Date.now(), DID)
+			.run();
 		await read();
 		expect(fetcher).toHaveBeenCalledTimes(2);
 	});

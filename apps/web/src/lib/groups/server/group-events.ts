@@ -1,37 +1,34 @@
 // A group's members-only events, written as the group into its calendar space at its group host,
-// never into its public repo, so they never reach the index or a public URL. They go in the group's
+// never into its public repo, so they never reach the public index or a public URL. They go in the group's
 // calendar `self`, which atmo.garden shows too: turning them on uses it when the group has it, or
 // else makes it, under the policy in ./calendar-policy.ts, which also says when atmo may use it,
 // and which roles post there. The group's own records there are read
 // and written with its session, as the package
 // reads and writes an account's own records in spaces: no credential, and no MAC, since the host
 // answering is the one that keeps them.
+import { groupReader } from './group-reader';
+import { afterAccepted, groupIndex } from './projection';
 import * as v from '@atcute/lexicons/validations';
-import {
-	isGroupsError,
-	isRefusal,
-	parsePublishedPolicy,
-	type GroupAt,
-	type GroupsError,
-	type SpaceRecord
-} from '@atmo-dev/groups';
-import { createSpaceRepo } from '@atmo-dev/groups/space';
+import { parsePublishedPolicy, type GroupAt, type GroupsError } from '@atmo-dev/groups';
+import { type SpaceRecord, createSpaceRepo } from '@atmo-dev/groups/space';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { holdsGuestGrant } from '#lib/private-events/scopes.js';
 import { mainSchema as eventSchema } from '../../../lexicon-types/types/community/lexicon/calendar/event';
 import { CALENDAR_SPACE_TYPE, calendarSpaceUri, membersOnlyEventUri } from '../calendar';
 import { GROUP_EVENT_COLLECTION, SELF_KEY } from '../ids';
+import { onlyPictures } from '../pictures';
 import { CALENDAR_POLICY, policyFit } from './calendar-policy';
 import { readCalendarPrivacy, readPublishedPolicy, type CalendarPrivacy } from './calendar-read';
 import type { GroupWriter } from './context';
 import { groups } from './groups';
 import { pinnedGroup } from './member-rsvp';
 import { readRolesAsPerson } from './person';
-import { errorKind, isLinkBroken, isRoleRefused } from './xrpc';
+import { errorKind, isGroupsError, isRefusal, isLinkBroken, isRoleRefused } from './xrpc';
 
 const REFUSALS = {
 	'not-an-event': 'That is not a valid event, so nothing was saved.',
-	'has-image': 'A members-only event takes no image, so nothing was saved.',
+	'not-a-picture':
+		"A picture on this event can't be used here, so nothing was saved. Try another, or none.",
 	'no-calendar-space':
 		"Members-only events aren't turned on for this group, so the event was not saved.",
 	'calendar-space-readable':
@@ -59,11 +56,17 @@ export class GroupEventRefused extends Error {
 
 /** The group's session as the package's client, reading at the host the link was approved at. */
 export const groupClient = (writer: GroupWriter) =>
-	groups().group({ did: writer.did, handle: writer.handle }, { origin: writer.origin });
+	groups().group({ did: writer.did, handle: writer.handle });
 
 /** The group's own records in its spaces, through its session. */
 const groupRepo = (writer: GroupWriter) =>
 	createSpaceRepo({ did: writer.did, handle: writer.handle }, { context: 'group-session' });
+
+/** The index is told of a write the host took, which stands whether or not it hears. */
+const written = (writer: GroupWriter, space: string) =>
+	afterAccepted('a members-only event written', () =>
+		groupIndex(writer.origin).changed({ group: writer.did, space, repo: writer.did })
+	);
 
 /** A space the host says is not there. */
 const isSpaceNotFound = (e: unknown) => isRefusal(e, 'space-not-found');
@@ -145,7 +148,7 @@ export async function membersOnlyOnApproval(
 ): Promise<'ready' | 'no-role' | null> {
 	const space = calendarSpaceUri(group.did);
 	const [published, roles] = await Promise.all([
-		readPublishedPolicy(groups().person(caller).reader(group), group.did, space),
+		readPublishedPolicy(groupReader(caller, group), group.did, space),
 		readRolesAsPerson(caller, group).catch((e) => {
 			console.info(`[groups] the person's roles unread for the calendar: ${errorKind(e)}`);
 			return null;
@@ -233,21 +236,23 @@ export async function putMembersOnlyEvent(
 	if (typeof record.startsAt !== 'string' || !v.safeParse(eventSchema, record).ok) {
 		throw new GroupEventRefused('not-an-event');
 	}
-	// A blob is public wherever its record is.
-	if (Array.isArray(record.media) ? record.media.length > 0 : record.media !== undefined) {
-		throw new GroupEventRefused('has-image');
-	}
+	// Only a picture atmo serves, to the members who read the calendar: it is uploaded to the group,
+	// and only this record in the calendar space cites it, so the host gives it to no one else.
+	if (!onlyPictures(record.media)) throw new GroupEventRefused('not-a-picture');
 	const { state, space } = await readCalendarSpace(writer);
 	if (state !== 'ready') throw new GroupEventRefused(SPACE_REFUSALS[state]);
 
 	const { cid } = await groupRepo(writer).put(space, GROUP_EVENT_COLLECTION, input.rkey, record);
+	await written(writer, space);
 	return { uri: membersOnlyEventUri(writer.did, input.rkey, space), cid };
 }
 
 /** The host answers the same for an event already gone. Members' RSVPs to it stay in their own
  *  repos, answering nothing. */
 export async function deleteMembersOnlyEvent(writer: GroupWriter, rkey: string): Promise<void> {
-	await groupRepo(writer).delete(calendarSpaceUri(writer.did), GROUP_EVENT_COLLECTION, rkey);
+	const space = calendarSpaceUri(writer.did);
+	await groupRepo(writer).delete(space, GROUP_EVENT_COLLECTION, rkey);
+	await written(writer, space);
 }
 
 /** A members-only event as stored, read as the group, for its edit page; null when it is not

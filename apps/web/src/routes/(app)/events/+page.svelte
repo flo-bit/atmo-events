@@ -54,6 +54,7 @@
 		events={data.events}
 		cursor={data.cursor}
 		handles={data.handles}
+		groups={data.groups}
 		ongoing={data.ongoing}
 		ongoingTotal={data.ongoingTotal}
 		ongoingTotalIsFloor={data.ongoingTotalIsFloor}

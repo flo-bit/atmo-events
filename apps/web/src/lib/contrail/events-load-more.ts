@@ -13,6 +13,7 @@ import {
 	topicQuery,
 	type EventsPage
 } from './queries';
+import { groupNames } from '../groups/server/event-groups';
 import { decodeCursor, type CursorEnvelope, type CursorQuery } from './cursor';
 
 // The load-more remote input. Exactly two fields are read: `cursor`, the opaque
@@ -29,7 +30,10 @@ export const listEventsInput = v.object({
 export type LoadMoreEventsInput = v.InferOutput<typeof listEventsInput>;
 
 /** Load-more returns the same page shape a route's page-1 `load()` returns. */
-export type LoadMoreEventsResult = EventsPage;
+export type LoadMoreEventsResult = EventsPage & {
+	/** Names of the groups that wrote the page's events, by DID; left out when there are none. */
+	groups?: Record<string, string>;
+};
 
 const EMPTY = EMPTY_PAGE;
 
@@ -103,6 +107,11 @@ const REGISTRY: Record<CursorQuery, Resumer> = {
 	}
 };
 
+/** The lists whose cards name the group an event came from, on their first page and so on every
+ *  page they load: the lists of everyone's events. One account's own lists, and the city lists,
+ *  name none. */
+const NAMES_GROUPS = new Set<CursorQuery>(['events', 'happening-now', 'topic', 'search-d1']);
+
 /**
  * Shared load-more handler. Kept out of the `.remote.ts` adapter so it is a
  * plain function the SvelteKit remote-functions plugin won't wrap — that lets it
@@ -135,5 +144,8 @@ export async function runLoadMoreEvents(
 	const resumer = REGISTRY[envelope.q];
 
 	const client = getServerClient(env.DB);
-	return resumer(env, client, envelope, searchTerm);
+	const page = await resumer(env, client, envelope, searchTerm);
+	if (!NAMES_GROUPS.has(envelope.q)) return page;
+	const groups = await groupNames(page.events);
+	return Object.keys(groups).length > 0 ? { ...page, groups } : page;
 }

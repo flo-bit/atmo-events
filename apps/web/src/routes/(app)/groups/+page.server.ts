@@ -1,13 +1,10 @@
 import { error } from '@sveltejs/kit';
 import { groupAccess } from '#lib/groups/permissions-asked.js';
 import { holdsParticipate } from '#lib/groups/scopes.js';
-import {
-	browseDeclared,
-	browseLinked,
-	browseUpcoming,
-	yourGroups
-} from '#lib/groups/server/browse.js';
+import { browseLinked, browseServers, yourGroups } from '#lib/groups/server/browse.js';
+import { listGroups } from '#lib/groups/server/groups-list.js';
 import { searchTerm, serverOrigin } from '#lib/groups/server/declared.js';
+import { errorKind } from '#lib/groups/server/xrpc.js';
 import { requireGroupsEnabled } from '#lib/groups/server/enabled.js';
 import { newGroupUrl } from '#lib/groups/server/host-api.js';
 import { groupSignInAvailable } from '#lib/groups/server/sign-in.js';
@@ -41,15 +38,21 @@ export async function load({ locals, url, setHeaders }) {
 	if (asked !== null && !server) error(404, 'Not found');
 	const q = searchTerm(url.searchParams.get('q'));
 	const cursor = url.searchParams.get('cursor');
-	// One server's groups, or a search's, newest first; otherwise those with an event coming.
-	const declared = Boolean(server || q);
+	// The groups list, of every host by default or of one server's groups, with the same search,
+	// order and pages either way; or the servers themselves.
+	const view = server ? 'server' : url.searchParams.get('by') === 'host' ? 'host' : 'directory';
 	const canLink = Boolean(locals.did) && groupSignInAvailable();
-	// The person's own groups lead the whole list's first page.
-	const firstPage = !declared && !cursor;
+	// The person's own groups lead the first page of the whole list, not a search's.
+	const firstPage = view === 'directory' && !cursor && !q;
 	const person = firstPage && locals.did ? await callerSession(locals.session ?? null) : null;
-	const [upcoming, found, own, linked] = await Promise.all([
-		declared ? null : browseUpcoming(cursor),
-		declared ? browseDeclared({ cursor, server, q }) : null,
+	const [listed, hosts, own, linked] = await Promise.all([
+		view === 'host'
+			? null
+			: listGroups({ query: q, cursor, host: server }).catch((e) => {
+					console.error(`[groups] the groups list could not be read: ${errorKind(e)}`);
+					return null;
+				}),
+		view === 'host' ? browseServers() : null,
 		person ? yourGroups(person) : null,
 		firstPage && locals.did ? browseLinked(locals.did) : []
 	]);
@@ -60,20 +63,26 @@ export async function load({ locals, url, setHeaders }) {
 	const host = server ? new URL(server).host : null;
 	const link = url.searchParams.get('link');
 	return {
-		pageTitle: host ? `Groups at ${host}` : 'Groups',
+		pageTitle: host ? `Groups at ${host}` : view === 'host' ? 'Groups by host' : 'Groups',
 		pageDescription: 'Groups on atmo and the events they host.',
 		server: server && host ? { origin: server, host } : null,
 		/** What was searched for, as searched; null for no search. */
 		q,
-		/** The groups with an event coming, on the whole list. */
-		upcoming: upcoming?.groups ?? [],
-		/** On its first page: every server with declared groups, and its counts. */
-		servers: upcoming?.servers ?? [],
-		serversUnavailable: Boolean(upcoming?.serversUnavailable),
-		/** One server's groups, or a search's. */
-		groups: found?.groups ?? [],
-		cursor: (upcoming ?? found)?.cursor ?? null,
-		unavailable: Boolean((upcoming ?? found)?.unavailable),
+		/** Which list: the groups list, one server's part of it, or the servers. */
+		view,
+		/** The groups list's page, by name; searched, if `q`. */
+		directory:
+			view === 'directory' ? (listed?.groups ?? []).filter((group) => !ownDids.has(group.did)) : [],
+		/** The groups list could not be read. */
+		directoryUnavailable: view === 'directory' && listed === null,
+		/** On the page by host: every server with declared groups, and its counts. */
+		servers: hosts?.servers ?? [],
+		serversUnavailable: Boolean(hosts?.unavailable),
+		/** One server's groups: the same list, of that server alone. */
+		groups: view === 'server' ? (listed?.groups ?? []) : [],
+		cursor: listed?.cursor ?? null,
+		/** One server's groups could not be read. */
+		unavailable: view === 'server' && listed === null,
 		canLink,
 		/** Where a group is made: the group host's own page. */
 		newGroupUrl: newGroupUrl(),

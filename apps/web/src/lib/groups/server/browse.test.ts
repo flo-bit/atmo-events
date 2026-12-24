@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-	listUpcomingGroups: vi.fn(),
 	listGroupServers: vi.fn(),
-	listDeclaredGroups: vi.fn(),
 	readGroupLabels: vi.fn(),
 	resolveGroup: vi.fn(),
 	linkedGroups: vi.fn(),
@@ -13,9 +11,7 @@ const mocks = vi.hoisted(() => ({
 	heldAtGroupHost: vi.fn()
 }));
 vi.mock('./group', () => ({
-	listUpcomingGroups: mocks.listUpcomingGroups,
 	listGroupServers: mocks.listGroupServers,
-	listDeclaredGroups: mocks.listDeclaredGroups,
 	readGroupLabels: mocks.readGroupLabels,
 	resolveGroup: mocks.resolveGroup,
 	groupHostOrigin: mocks.groupHostOrigin,
@@ -38,24 +34,12 @@ vi.mock('./sign-in', () => ({ linkedGroups: mocks.linkedGroups }));
 
 import { env } from 'cloudflare:workers';
 import { GroupsError } from '@atmo-dev/groups';
-import {
-	browseDeclared,
-	browseLinked,
-	browseUpcoming,
-	yourGroups,
-	YOUR_GROUPS_LIMIT_MS
-} from './browse';
-
-const next = (title: string) => ({
-	uri: `at://x/e/${title}`,
-	title,
-	startsAt: '2030-01-01T00:00:00.000Z'
-});
+import { browseLinked, browseServers, yourGroups, YOUR_GROUPS_LIMIT_MS } from './browse';
+import type { GroupLabel } from './declared';
 
 beforeEach(() => {
 	vi.resetAllMocks();
 	vi.spyOn(console, 'error').mockImplementation(() => {});
-	mocks.listUpcomingGroups.mockResolvedValue({ groups: [], cursor: null });
 	mocks.listGroupServers.mockResolvedValue([]);
 	mocks.readGroupLabels.mockResolvedValue(new Map());
 });
@@ -63,132 +47,49 @@ beforeEach(() => {
 /** A picture's CID, as cached for a group, and where it is served. */
 const CID = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
 const picture = (did: string) => `/groups/${did}/picture/${CID}`;
+/** What a group the groups list says nothing more of shows beyond its name. */
+const NOTHING = { description: null, join: null };
+/** A group as readGroupLabels gives one the groups list does not name: with GROUP_DIRECTORY on, a
+ *  private group, or one Contrail's directory does not list (no name, no description, no join rule,
+ *  no picture, whatever was cached before); with it off, one with no cached public profile. */
+const unnamed = (handle: string | null): GroupLabel => ({
+	handle,
+	name: null,
+	description: null,
+	join: null,
+	pds: 'https://host.example'
+});
+/** One it names, with what it says of the group. */
+const named = (
+	name: string,
+	description: string | null,
+	join: 'open' | 'approval' | null
+): GroupLabel => ({
+	handle: null,
+	name,
+	description,
+	join,
+	avatar: CID,
+	pds: 'https://host.example'
+});
 
-describe('browseUpcoming', () => {
-	it('gives a group the address of the picture cached for it', async () => {
-		mocks.listUpcomingGroups.mockResolvedValue({
-			groups: [
-				{ did: 'did:plc:a', handle: null, name: 'A', avatar: CID, next: next('one') },
-				{ did: 'did:plc:b', handle: null, name: 'B', next: next('two') }
-			],
-			cursor: null
-		});
-		const { groups } = await browseUpcoming();
-		expect(groups.map((group) => group.avatar)).toEqual([picture('did:plc:a'), undefined]);
-	});
-
-	it('names each group by its cached name, else its handle, else its DID', async () => {
-		mocks.listUpcomingGroups.mockResolvedValue({
-			groups: [
-				{
-					did: 'did:plc:a',
-					server: 'https://a.example',
-					handle: 'a.example',
-					name: 'Knitters',
-					next: next('Purl')
-				},
-				{
-					did: 'did:plc:b',
-					server: 'https://a.example',
-					handle: 'b.example',
-					name: null,
-					next: next('Ride')
-				},
-				{ did: 'did:plc:c', server: '', handle: null, name: null, next: next('Walk') }
-			],
-			cursor: 'c2'
-		});
-		const page = await browseUpcoming();
-		expect(page.groups.map((g) => [g.did, g.name, g.next.title])).toEqual([
-			['did:plc:a', 'Knitters', 'Purl'],
-			['did:plc:b', 'b.example', 'Ride'],
-			['did:plc:c', 'did:plc:c', 'Walk']
-		]);
-		expect(page).toMatchObject({ cursor: 'c2', unavailable: false });
-	});
-
-	it("names the servers by host on the first page only, leaving out one it couldn't link to", async () => {
+describe('browseServers', () => {
+	it("names the servers by host, leaving out one it couldn't link to", async () => {
 		mocks.listGroupServers.mockResolvedValue([
 			{ server: 'https://pds.example:8443', groups: 4, upcoming: 1 },
 			{ server: 'https://pds.example:443', groups: 2, upcoming: 0 }
 		]);
-		expect((await browseUpcoming()).servers).toEqual([
-			{ server: 'https://pds.example:8443', host: 'pds.example:8443', groups: 4, upcoming: 1 }
-		]);
-		expect((await browseUpcoming('c2')).servers).toEqual([]);
-		expect(mocks.listGroupServers).toHaveBeenCalledOnce();
-		expect(mocks.listUpcomingGroups).toHaveBeenLastCalledWith('c2');
-	});
-
-	it('says when the index did not answer, and when the servers cannot be read, still listing', async () => {
-		mocks.listUpcomingGroups.mockRejectedValueOnce(new Error('down'));
-		expect(await browseUpcoming()).toMatchObject({ groups: [], cursor: null, unavailable: true });
-		mocks.listGroupServers.mockRejectedValueOnce(new Error('down'));
-		expect(await browseUpcoming()).toMatchObject({
-			servers: [],
-			serversUnavailable: true,
-			unavailable: false
-		});
-		expect(await browseUpcoming()).toMatchObject({ serversUnavailable: false });
-	});
-});
-
-describe('browseDeclared', () => {
-	it('gives a group the address of the picture cached for it, as the linked list does', async () => {
-		mocks.listDeclaredGroups.mockResolvedValue({ dids: ['did:plc:a', 'did:plc:b'], cursor: null });
-		mocks.linkedGroups.mockResolvedValue(['did:plc:a', 'did:plc:b']);
-		mocks.readGroupLabels.mockResolvedValue(
-			new Map([
-				['did:plc:a', { handle: 'a.example', name: 'A', description: null, avatar: CID }],
-				['did:plc:b', { handle: 'b.example', name: 'B', description: null }]
-			])
-		);
-		for (const groups of [
-			(await browseDeclared({})).groups,
-			(await browseLinked('did:plc:p')) ?? []
-		]) {
-			expect(groups.map((group) => group.avatar)).toEqual([picture('did:plc:a'), undefined]);
-		}
-	});
-
-	it("lists the index's page, named from the database, or by handle or DID", async () => {
-		mocks.listDeclaredGroups.mockResolvedValue({
-			dids: ['did:plc:a', 'did:plc:b', 'did:plc:c'],
-			cursor: 'c2'
-		});
-		mocks.readGroupLabels.mockResolvedValue(
-			new Map([
-				['did:plc:a', { handle: 'a.example', name: 'Knitters', description: 'Yarn' }],
-				['did:plc:b', { handle: 'b.example', name: null, description: null }]
-			])
-		);
-		const page = await browseDeclared({ server: 'https://pds.example', q: 'knit', cursor: 'c1' });
-		expect(mocks.listDeclaredGroups).toHaveBeenCalledWith({
-			server: 'https://pds.example',
-			q: 'knit',
-			cursor: 'c1'
-		});
-		expect(page).toEqual({
-			groups: [
-				{ did: 'did:plc:a', name: 'Knitters', handle: 'a.example', description: 'Yarn' },
-				{ did: 'did:plc:b', name: 'b.example', handle: 'b.example', description: null },
-				{ did: 'did:plc:c', name: 'did:plc:c', handle: null, description: null }
+		expect(await browseServers()).toEqual({
+			servers: [
+				{ server: 'https://pds.example:8443', host: 'pds.example:8443', groups: 4, upcoming: 1 }
 			],
-			cursor: 'c2',
 			unavailable: false
 		});
 	});
 
-	it('says when the index did not answer, and lists by DID when the names cannot be read', async () => {
-		mocks.listDeclaredGroups.mockRejectedValueOnce(new Error('down'));
-		expect(await browseDeclared({ q: 'knit' })).toEqual({
-			groups: [],
-			cursor: null,
-			unavailable: true
-		});
-		mocks.listDeclaredGroups.mockResolvedValue({ dids: ['did:plc:a'], cursor: null });
-		mocks.readGroupLabels.mockRejectedValue(new Error('down'));
-		expect((await browseDeclared({ q: 'knit' })).groups.map((g) => g.name)).toEqual(['did:plc:a']);
+	it('says when the servers cannot be read', async () => {
+		mocks.listGroupServers.mockRejectedValueOnce(new Error('down'));
+		expect(await browseServers()).toEqual({ servers: [], unavailable: true });
 	});
 });
 
@@ -205,12 +106,45 @@ describe('browseLinked', () => {
 		);
 		mocks.resolveGroup.mockResolvedValue({ did: 'did:plc:unlisted', handle: 'u.example' });
 		expect(await browseLinked('did:plc:alice')).toEqual([
-			{ did: 'did:plc:public', name: 'Knitters', handle: 'p.example', description: null },
-			{ did: 'did:plc:named', name: 'Riders', handle: null, description: null },
-			{ did: 'did:plc:unlisted', name: 'u.example', handle: 'u.example', description: null }
+			{ did: 'did:plc:public', name: 'Knitters', handle: 'p.example', ...NOTHING },
+			{ did: 'did:plc:named', name: 'Riders', handle: null, ...NOTHING },
+			{ did: 'did:plc:unlisted', name: 'u.example', handle: 'u.example', ...NOTHING }
 		]);
 		expect(mocks.resolveGroup).toHaveBeenCalledExactlyOnceWith('did:plc:unlisted');
 		expect(await browseLinked('did:plc:bob')).toEqual([]);
+	});
+
+	it('takes a description and join rule from the groups list for a group it names, and shows a private or unlisted one all the same, with none', async () => {
+		mocks.linkedGroups.mockResolvedValue(['did:plc:public', 'did:plc:private', 'did:plc:unlisted']);
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([
+				['did:plc:public', named('Knitters', 'Wool', 'approval')],
+				['did:plc:private', unnamed('private.example')]
+			])
+		);
+		mocks.resolveGroup.mockResolvedValue({ did: 'did:plc:unlisted', handle: 'u.example' });
+		expect(await browseLinked('did:plc:alice')).toEqual([
+			{
+				did: 'did:plc:public',
+				name: 'Knitters',
+				handle: null,
+				description: 'Wool',
+				join: 'approval',
+				avatar: picture('did:plc:public')
+			},
+			{ did: 'did:plc:private', name: 'private.example', handle: 'private.example', ...NOTHING },
+			{ did: 'did:plc:unlisted', name: 'u.example', handle: 'u.example', ...NOTHING }
+		]);
+	});
+
+	it('takes no description or join rule from a label the groups list does not name the group by', async () => {
+		mocks.linkedGroups.mockResolvedValue(['did:plc:a']);
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([['did:plc:a', { ...unnamed('a.example'), description: 'Stray', join: 'open' }]])
+		);
+		expect(await browseLinked('did:plc:alice')).toEqual([
+			{ did: 'did:plc:a', name: 'a.example', handle: 'a.example', ...NOTHING }
+		]);
 	});
 
 	it('is null, not an empty list, when the links cannot be listed', async () => {
@@ -260,9 +194,9 @@ describe('yourGroups', () => {
 			{ did: 'did:plc:c', handle: 'c.groups.example', displayName: '  ' }
 		];
 		expect(await listOf(person())).toEqual([
-			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example' },
-			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example' },
-			{ did: 'did:plc:c', name: 'c.groups.example', handle: 'c.groups.example' }
+			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.groups.example', ...NOTHING },
+			{ did: 'did:plc:b', name: 'b.groups.example', handle: 'b.groups.example', ...NOTHING },
+			{ did: 'did:plc:c', name: 'c.groups.example', handle: 'c.groups.example', ...NOTHING }
 		]);
 	});
 
@@ -279,6 +213,45 @@ describe('yourGroups', () => {
 			['did:plc:a', picture('did:plc:a')],
 			['did:plc:b', undefined],
 			['did:plc:q', picture('did:plc:q')]
+		]);
+	});
+
+	it('takes a description and join rule from the groups list for a group it names, and keeps a private one with its host name alone', async () => {
+		listed = [
+			{ did: 'did:plc:public', handle: 'p.example', displayName: 'Knitters at the host' },
+			{ did: 'did:plc:private', handle: 'secret.example', displayName: 'Secret circle' }
+		];
+		mocks.readGroupLabels.mockResolvedValue(
+			new Map([
+				['did:plc:public', named('Knitters', 'Wool', 'open')],
+				['did:plc:private', unnamed('secret.example')],
+				['did:plc:far', named('Far choir', 'Songs', null)],
+				['did:plc:hush', unnamed(null)]
+			])
+		);
+		const groups = await listOf(person(undefined, ['did:plc:far', 'did:plc:hush', 'did:plc:none']));
+		expect(groups).toEqual([
+			{
+				did: 'did:plc:public',
+				name: 'Knitters at the host',
+				handle: 'p.example',
+				description: 'Wool',
+				join: 'open',
+				avatar: picture('did:plc:public')
+			},
+			// Private: the host's own name for a member, and nothing from the groups list.
+			{ did: 'did:plc:private', name: 'Secret circle', handle: 'secret.example', ...NOTHING },
+			{
+				did: 'did:plc:far',
+				name: 'Far choir',
+				handle: null,
+				description: 'Songs',
+				join: null,
+				avatar: picture('did:plc:far')
+			},
+			// Confirmed in, and not named by the groups list or known here at all: shown still.
+			{ did: 'did:plc:hush', name: 'did:plc:hush', handle: null, ...NOTHING },
+			{ did: 'did:plc:none', name: 'did:plc:none', handle: null, ...NOTHING }
 		]);
 	});
 
@@ -309,8 +282,8 @@ describe('yourGroups', () => {
 		);
 		const groups = await listOf(person(undefined, ['did:plc:a', 'did:plc:c', 'did:plc:c']));
 		expect(groups).toEqual([
-			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.example' },
-			{ did: 'did:plc:c', name: 'Choir', handle: 'c.example' }
+			{ did: 'did:plc:a', name: 'Knitters', handle: 'a.example', ...NOTHING },
+			{ did: 'did:plc:c', name: 'Choir', handle: 'c.example', ...NOTHING }
 		]);
 		expect(mocks.actorGroups.mock.calls.map(([, origin]) => origin)).toEqual([HERE]);
 		expect(mocks.resolveGroup).not.toHaveBeenCalled();
@@ -318,7 +291,7 @@ describe('yourGroups', () => {
 
 	it('shows a group they confirmed in that nothing here names by its DID', async () => {
 		expect(await listOf(person(undefined, ['did:plc:q']))).toEqual([
-			{ did: 'did:plc:q', name: 'did:plc:q', handle: null }
+			{ did: 'did:plc:q', name: 'did:plc:q', handle: null, ...NOTHING }
 		]);
 	});
 

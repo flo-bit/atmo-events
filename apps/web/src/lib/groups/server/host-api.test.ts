@@ -48,6 +48,12 @@ describe("the group host's page for making a group", () => {
 		expect(mocks.networkFetch).not.toHaveBeenCalled();
 	});
 
+	it('does not direct people to a blocked preferred host', () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'host.example' });
+		expect(newGroupUrl()).toBeNull();
+		expect(mocks.networkFetch).not.toHaveBeenCalled();
+	});
+
 	it('is none with groups off', () => {
 		Object.assign(env, { GROUP_HOST_URL: ' ' });
 		expect(newGroupUrl()).toBeNull();

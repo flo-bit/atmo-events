@@ -9,8 +9,7 @@ vi.mock('#lib/groups/server/context.js', () => ({
 	groupView: mocks.groupView
 }));
 vi.mock('#lib/groups/server/browse.js', () => ({
-	browseUpcoming: vi.fn(),
-	browseDeclared: vi.fn()
+	browseServers: vi.fn()
 }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail/queries.js', () => ({ hostingQuery: vi.fn() }));

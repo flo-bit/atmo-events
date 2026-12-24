@@ -38,7 +38,25 @@ export async function buildWorker(file = resolve('.svelte-kit/worker.js')) {
 	await writeFile(file, entrypoint);
 }
 
+// Different Worker binding objects can still point at the same D1 database.
+// Check the identifiers while Wrangler's configuration is available.
+export function checkProjectionDatabases(databases) {
+	for (const projection of databases) {
+		if (!['GROUPS_DB', 'SPACES_DB'].includes(projection.binding)) continue;
+		for (const other of databases) {
+			if (other === projection) continue;
+			for (const id of [projection.database_id, projection.preview_database_id]) {
+				if (id && (id === other.database_id || id === other.preview_database_id)) {
+					throw new Error(`${projection.binding} must not share D1 storage with ${other.binding}`);
+				}
+			}
+		}
+	}
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+	const { unstable_readConfig } = await import('wrangler');
+	checkProjectionDatabases(unstable_readConfig({ env: process.env.CLOUDFLARE_ENV }).d1_databases);
 	await buildWorker();
 	console.log('Worker entrypoint: SvelteKit fetch + scheduled() → /api/cron');
 }

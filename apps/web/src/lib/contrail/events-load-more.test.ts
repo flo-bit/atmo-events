@@ -6,6 +6,8 @@ vi.mock('#lib/contrail.js', () => ({
 	listAuthoredEventsFromContrail: vi.fn(async () => ({ records: [], cursor: 'next' })),
 	flattenEventRecords: (records: unknown[]) => records
 }));
+vi.mock('../groups/server/event-groups', () => ({ groupNames: vi.fn(async () => ({})) }));
+import { groupNames } from '../groups/server/event-groups';
 import {
 	listDiscoverableEventsFromContrail,
 	listAuthoredEventsFromContrail
@@ -36,6 +38,27 @@ describe('load-more uses server-owned database queries', () => {
 			args: { popular: true },
 			raw: 'next'
 		});
+	});
+	it('names the groups that wrote the page, and leaves the field out when there are none', async () => {
+		discover.mockResolvedValueOnce({ records: [{ did: 'did:plc:g' }], cursor: 'next' } as never);
+		vi.mocked(groupNames).mockResolvedValueOnce({ 'did:plc:g': 'Knitters' });
+		const named = await runLoadMoreEvents(env, {
+			cursor: nextCursor('events', 'k', { popular: false })!
+		});
+		expect(named.groups).toEqual({ 'did:plc:g': 'Knitters' });
+		expect(groupNames).toHaveBeenCalledWith([{ did: 'did:plc:g' }]);
+		const none = await runLoadMoreEvents(env, {
+			cursor: nextCursor('events', 'k', { popular: false })!
+		});
+		expect(none).not.toHaveProperty('groups');
+	});
+	it("names no group on one account's own lists, as their first pages do not", async () => {
+		authored.mockResolvedValueOnce({ records: [{ did: 'did:plc:g' }], cursor: 'next' } as never);
+		const page = await runLoadMoreEvents(env, {
+			cursor: nextCursor('hosting', 'k', { actor: 'did:plc:g' })!
+		});
+		expect(page).not.toHaveProperty('groups');
+		expect(groupNames).not.toHaveBeenCalled();
 	});
 	it('resumes All without a minimum', async () => {
 		await runLoadMoreEvents(env, { cursor: nextCursor('events', 'all', { popular: false })! });

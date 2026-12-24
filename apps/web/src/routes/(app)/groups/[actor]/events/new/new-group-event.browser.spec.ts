@@ -21,6 +21,10 @@ vi.mock('#lib/groups/group.remote', () => ({
 	deleteGroupEvent: vi.fn(),
 	uploadGroupBlob: vi.fn()
 }));
+vi.mock('#lib/groups/members-only.remote', () => ({
+	postMyMembersOnlyEvent: vi.fn(),
+	saveOwnMembersOnlyEvent: vi.fn()
+}));
 vi.mock('#lib/atproto/repo.remote.js', () => ({
 	putRecord: mocks.putRecord,
 	createRecord: vi.fn(),
@@ -44,6 +48,8 @@ function data(overrides: { postsPublic?: boolean; membersOnlyUnavailable?: strin
 		pageTitle: `New event - ${GROUP.name}`,
 		group: GROUP,
 		rkey: '3knewevent',
+		postingAs: 'group' as const,
+		canPostAs: { group: true, member: false },
 		postsPublic: true,
 		membersOnlyUnavailable: null,
 		...overrides

@@ -51,6 +51,7 @@
 			events={data.events}
 			cursor={data.cursor}
 			handles={data.handles}
+			groups={data.groups}
 			q={data.term}
 			separateOngoing={false}
 		/>

@@ -1,20 +1,19 @@
-// The groups list. By default, the groups with an event coming, soonest first, a page at a time
-// and at most 15 of one server's on a page, then each server with its counts, leading to that
-// server's own list of every group it has. A search finds declared groups by handle, or by name
-// where this site has cached it, across all servers or within one. Names come from the cached
-// group profiles; a group without one shows the handle the index holds for it. All of it is read
-// from the database, with no call to another server but for a linked group the database knows
-// nothing of. A signed-in person's linked groups lead the list, for them alone.
+// The groups page's lists other than the groups list itself (groups-list.ts, which every public
+// view and its search read): the servers with their counts, for the page by host, and, for a
+// signed-in person alone, "Your groups" and the groups they have linked. Those two keep their own
+// sources, so they show private and unlisted groups too, and take from readGroupLabels only a
+// name, a picture, a description and a join rule, the last two only for a group it names
+// (`aboutOf`). The servers and the linked groups are read from the database, with no call to another
+// server but for a linked group the database knows nothing of; "Your groups" asks the group host
+// and the person's own PDS.
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import { groupPicturePath } from '../ids';
 import { ACTOR_GROUPS_NSID, holdsConfirmedGroups, holdsRpc } from '../scopes';
 import { serverOrigin, type GroupLabel } from './declared';
 import {
-	listDeclaredGroups,
 	listGroupServers,
 	groupHostOrigin,
 	heldAtGroupHost,
-	listUpcomingGroups,
 	readGroupLabels,
 	resolveGroup
 } from './group';
@@ -22,15 +21,6 @@ import { ACTOR_GROUPS_MAX, groups, hostBlocked } from './groups';
 import { within } from './limits';
 import { linkedGroups } from './sign-in';
 import { errorKind, hostLacksMethod } from './xrpc';
-
-export interface UpcomingEntry {
-	did: string;
-	name: string;
-	handle: string | null;
-	/** Where its picture is served, as cached with its name; left out when it has none. */
-	avatar?: string;
-	next: { title: string; startsAt: string };
-}
 
 /** Where a group's picture is served, by the CID cached for it, if any. */
 const pictureOf = (did: string, cid: string | undefined) =>
@@ -45,49 +35,32 @@ export interface ServerEntry {
 	upcoming: number;
 }
 
-export interface UpcomingPage {
-	groups: UpcomingEntry[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-	/** On the first page: every server with declared groups. */
-	servers: ServerEntry[];
-	/** On the first page: the servers could not be read. */
-	serversUnavailable: boolean;
-	/** The index did not answer. */
-	unavailable: boolean;
-}
-
-/** One page of the groups with an event coming; on the first, the servers too. */
-export async function browseUpcoming(cursor: string | null = null): Promise<UpcomingPage> {
-	const [page, servers] = await Promise.all([
-		listUpcomingGroups(cursor).catch((e) => {
-			console.error(`[groups] the groups with events coming could not be read: ${errorKind(e)}`);
-			return null;
-		}),
-		cursor
-			? []
-			: listGroupServers().catch((e) => {
-					console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
-					return null;
-				})
-	]);
+/** The servers with declared groups, each with its counts, for the page that lists groups by host;
+ *  `unavailable` when they could not be read. */
+export async function browseServers(): Promise<{ servers: ServerEntry[]; unavailable: boolean }> {
+	const servers = await listGroupServers().catch((e) => {
+		console.error(`[groups] the group servers could not be read: ${errorKind(e)}`);
+		return null;
+	});
 	return {
-		groups: (page?.groups ?? []).map(({ did, name, handle, avatar, next }) => ({
-			did,
-			name: name ?? handle ?? did,
-			handle,
-			...pictureOf(did, avatar),
-			next: { title: next.title, startsAt: next.startsAt }
-		})),
-		cursor: page?.cursor ?? null,
 		servers: (servers ?? []).flatMap(({ server, groups, upcoming }) => {
-			// A server the list could not link to its own page is left out.
 			const origin = serverOrigin(server);
 			return origin ? [{ server: origin, host: new URL(origin).host, groups, upcoming }] : [];
 		}),
-		serversUnavailable: servers === null,
-		unavailable: page === null
+		unavailable: servers === null
 	};
+}
+
+/** What the groups list's own source says of a group, beyond its name: its description and how a
+ *  person gets in, as readGroupLabels gives them, and only for a group it names. With
+ *  GROUP_DIRECTORY on that is a group Contrail's public directory lists, so a private group, or one
+ *  the directory does not list, gains nothing here. With it off it is a group whose profile a group
+ *  page cached while it was public: the cache a private group's name and picture already came
+ *  from, which a group page drops once someone who can read the group sees it is private. */
+function aboutOf(label: GroupLabel | undefined): Pick<BrowseEntry, 'description' | 'join'> {
+	return label?.name
+		? { description: label.description ?? null, join: label.join ?? null }
+		: { description: null, join: null };
 }
 
 export interface BrowseEntry {
@@ -95,62 +68,17 @@ export interface BrowseEntry {
 	name: string;
 	handle: string | null;
 	description: string | null;
+	/** How a person gets in, as the groups list says; null when it does not say. */
+	join: GroupLabel['join'];
 	/** Where its picture is served, as cached with its name; left out when it has none. */
 	avatar?: string;
 }
 
-export interface DeclaredPage {
-	groups: BrowseEntry[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-	/** The index did not answer. */
-	unavailable: boolean;
-}
-
-/** One page of declared groups, newest first: one server's with `server`, those a search finds
- *  with `q`, or both. */
-export async function browseDeclared({
-	cursor = null,
-	server = null,
-	q = null
-}: {
-	cursor?: string | null;
-	server?: string | null;
-	q?: string | null;
-}): Promise<DeclaredPage> {
-	let page: Awaited<ReturnType<typeof listDeclaredGroups>>;
-	try {
-		// This site's group host's own list holds only the accounts it holds, of those that name it.
-		page = await listDeclaredGroups({ cursor, server, q });
-	} catch (e) {
-		console.error(`[groups] the declaration index did not answer: ${errorKind(e)}`);
-		return { groups: [], cursor: null, unavailable: true };
-	}
-	const labels = await readGroupLabels(page.dids).catch((e) => {
-		console.error(`[groups] the groups could not be named from the database: ${errorKind(e)}`);
-		return new Map<string, never>();
-	});
-	return {
-		groups: page.dids.map((did) => {
-			const label = labels.get(did);
-			const handle = label?.handle ?? null;
-			return {
-				did,
-				name: label?.name ?? handle ?? did,
-				handle,
-				description: label?.description ?? null,
-				...pictureOf(did, label?.avatar)
-			};
-		}),
-		cursor: page.cursor,
-		unavailable: false
-	};
-}
-
 /** The groups the person has linked, from this site's own record of their links, private and
  *  unlisted ones too, for that person only. Named from the database; a group it has neither a
- *  name nor a handle for, as an unlisted one may be, is worth one lookup. Null when the links
- *  could not be listed. */
+ *  name nor a handle for, as an unlisted one may be, is worth one lookup. Each is shown whether or
+ *  not the groups list names it, with what that list says of it when it does (`aboutOf`). Null when
+ *  the links could not be listed. */
 export async function browseLinked(personDid: string): Promise<BrowseEntry[] | null> {
 	const dids = await linkedGroups(personDid).catch((e) => {
 		console.error(`[groups] the linked groups could not be listed: ${errorKind(e)}`);
@@ -158,11 +86,11 @@ export async function browseLinked(personDid: string): Promise<BrowseEntry[] | n
 	});
 	if (dids === null) return null;
 	if (dids.length === 0) return [];
-	const labels = await readGroupLabels(dids).catch((e) => {
+	const labels: Map<string, GroupLabel> = await readGroupLabels(dids).catch((e) => {
 		console.error(
 			`[groups] the linked groups could not be named from the database: ${errorKind(e)}`
 		);
-		return new Map<string, never>();
+		return new Map();
 	});
 	return Promise.all(
 		dids.map(async (did) => {
@@ -173,7 +101,7 @@ export async function browseLinked(personDid: string): Promise<BrowseEntry[] | n
 				did,
 				name: label?.name ?? handle ?? did,
 				handle,
-				description: label?.description ?? null,
+				...aboutOf(label),
 				...pictureOf(did, label?.avatar)
 			};
 		})
@@ -185,6 +113,9 @@ export interface OwnGroup {
 	name: string;
 	/** Null for a group known here only by its DID. */
 	handle: string | null;
+	/** As the groups list says (`aboutOf`); null for a group it does not name. */
+	description?: string | null;
+	join?: GroupLabel['join'];
 	/** Where its picture is served, as cached for it; left out when it has none. */
 	avatar?: string;
 }
@@ -248,8 +179,9 @@ async function confirmedGroups(caller: CallerSession): Promise<string[]> {
 
 /** "Your groups", from two lists: the preferred group host's own (`getActorGroups`), when one is
  *  set, and the groups the person's own PDS lists them as confirmed in, at any host but a blocked
- *  one. Each group once, named as the host shows it to a member, else as cached here, else by its
- *  DID. A group at another host they never confirmed in shows once they do. A list that fails, or
+ *  one. Each group once, named as the host shows it to a member, else as the groups list names it,
+ *  else by its DID, with the description and join rule the groups list gives only for a group it
+ *  names (`aboutOf`). A group at another host they never confirmed in shows once they do. A list that fails, or
  *  is not in within YOUR_GROUPS_LIMIT_MS, leaves out only what it alone would show. Null when the
  *  sign-in can ask for neither list; `unavailable` when one was asked for and none came, which the
  *  page says. */
@@ -281,7 +213,9 @@ export async function yourGroups(
 	const unlisted = [...new Set(confirmed ?? [])].filter(
 		(did) => !byDid.has(did) && !spoken.has(did)
 	);
-	// Each with the picture cached for it, and those the host's list does not name named as cached.
+	// Each with the picture cached for it, what the groups list says of it when it names it, and
+	// those the host's list does not name named as cached. None is left out for the groups list's
+	// saying nothing of it: a private group is in it with its host's name, or its handle, alone.
 	const shown = [...byDid.keys(), ...unlisted];
 	const labels: Map<string, GroupLabel> =
 		shown.length > 0 ? await readGroupLabels(shown).catch(() => new Map()) : new Map();
@@ -294,7 +228,8 @@ export async function yourGroups(
 		byDid.set(did, { did, name: label?.name ?? handle ?? did, handle });
 	}
 	for (const group of byDid.values()) {
-		Object.assign(group, pictureOf(group.did, labels.get(group.did)?.avatar));
+		const label = labels.get(group.did);
+		Object.assign(group, aboutOf(label), pictureOf(group.did, label?.avatar));
 	}
 	return [...byDid.values()];
 }

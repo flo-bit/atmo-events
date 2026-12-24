@@ -2,6 +2,7 @@
 	import { resolve } from '$app/paths';
 	import { EventCard } from '@atmo-dev/kit/events';
 	import { LockKeyhole } from '@sketchyicons/svelte';
+	import EventGroupName from '#lib/components/EventGroupName.svelte';
 	import HeroGlobe from '#lib/components/HeroGlobe.svelte';
 	import AtmosphereFeatures from '#lib/components/AtmosphereFeatures.svelte';
 	import { Button, Icon } from '@atmo-dev/kit';
@@ -28,7 +29,7 @@
 				if (current) ownPrivate = found;
 			},
 			() => {
-				if (current) ownPrivate = { events: [], incomplete: true };
+				if (current) ownPrivate = { events: [], incomplete: true, groupsUnread: false };
 			}
 		);
 		return () => (current = false);
@@ -42,9 +43,15 @@
 		return withPrivateEvents(publicOnes, ownPrivate.events, now, now - SEVEN_DAYS_MS);
 	});
 	let privateEventsIncomplete = $derived(ownPrivate?.incomplete ?? false);
+	// A group's calendar that could not be read: the page says so, not that it has no events.
+	let groupEventsUnread = $derived(ownPrivate?.groupsUnread ?? false);
 
 	let hasMyEvents = $derived(
-		user.isLoggedIn && (mine.upcoming.length > 0 || mine.past.length > 0 || privateEventsIncomplete)
+		user.isLoggedIn &&
+			(mine.upcoming.length > 0 ||
+				mine.past.length > 0 ||
+				privateEventsIncomplete ||
+				groupEventsUnread)
 	);
 </script>
 
@@ -74,7 +81,21 @@
 			</EventCard>
 		</div>
 	{:else}
-		<EventCard {event} />
+		{@render eventCard(event)}
+	{/if}
+{/snippet}
+
+<!-- An event card, naming its group when the event was written as one. -->
+{#snippet eventCard(event: (typeof data.events)[number], actor?: string)}
+	{@const group = data.groups[event.did]}
+	{#if group}
+		<EventCard {event} {actor}>
+			{#snippet belowTitle()}
+				<EventGroupName name={group} />
+			{/snippet}
+		</EventCard>
+	{:else}
+		<EventCard {event} {actor} />
 	{/if}
 {/snippet}
 
@@ -155,6 +176,16 @@
 						Some of your private events couldn't be loaded just now. Try again shortly.
 					</p>
 				{/if}
+				{#if groupEventsUnread}
+					<p
+						class="text-base-600 dark:text-base-400 mt-6 text-sm"
+						role="status"
+						data-testid="your-group-events-unread"
+					>
+						Some of your members-only group events couldn't be loaded just now, so they may be
+						missing here. Try again shortly.
+					</p>
+				{/if}
 			</section>
 		{/if}
 
@@ -173,7 +204,7 @@
 		{:else}
 			<div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
 				{#each data.events as event (event.uri)}
-					<EventCard {event} actor={data.handles[event.did]} />
+					{@render eventCard(event, data.handles[event.did])}
 				{/each}
 			</div>
 		{/if}

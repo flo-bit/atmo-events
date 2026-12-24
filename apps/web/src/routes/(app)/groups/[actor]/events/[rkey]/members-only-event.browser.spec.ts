@@ -96,6 +96,31 @@ describe("a members-only event's page", () => {
 		expect(page.getByRole('link', { name: 'Edit event' }).elements()).toHaveLength(0);
 	});
 
+	it("shows the event's picture from atmo's own route for it, never a public CDN", async () => {
+		const cid = 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku';
+		const data = memberView();
+		Object.assign(data.eventData, {
+			media: [
+				{
+					role: 'thumbnail',
+					content: { $type: 'blob', ref: { $link: cid }, mimeType: 'image/png', size: 1 },
+					aspect_ratio: { width: 1, height: 1 }
+				}
+			]
+		});
+		render(EventPage, { data: data as never });
+		await expect.element(page.getByTestId('private-note')).toBeVisible();
+		await vi.waitFor(() => {
+			const sources = [...document.querySelectorAll('img')].map((img) => img.getAttribute('src'));
+			expect(sources.some((src) => src?.includes(cid))).toBe(true);
+			// Every picture of the event goes to atmo's own route for it, which serves members only.
+			for (const src of sources.filter((src) => src?.includes(cid)))
+				expect(src).toBe(
+					`/groups/${encodeURIComponent(GROUP)}/events/${encodeURIComponent(GROUP)}/3ksupper/picture/${cid}`
+				);
+		});
+	});
+
 	it("saves a member's RSVP through the server, with the event as they saw it", async () => {
 		render(EventPage, { data: memberView() as never });
 		await page.getByRole('button', { name: 'Going', exact: true }).click();
@@ -281,5 +306,67 @@ describe("a members-only event's page, when an RSVP is refused", () => {
 			.element(page.getByTestId('rsvp-refusal'))
 			.toMatchTextContent(/This event isn't there for you anymore/);
 		await expect.element(page.getByRole('button', { name: 'Allow joining groups' })).toBeVisible();
+	});
+});
+
+describe("a members-only event's page, for someone kept out who has an RSVP of their own to it", () => {
+	const away = (more: Record<string, unknown> = {}) =>
+		({
+			pageTitle: 'Members-only event',
+			view: 'take-back',
+			did: BOB,
+			groupDid: GROUP,
+			rkey: '3ksupper',
+			author: GROUP,
+			...more
+		}) as never;
+
+	it('says only what the not-found page says, and offers to remove their RSVP', async () => {
+		// Even were it sent more, it shows none of it.
+		render(EventPage, { data: away({ group, eventData: { name: 'Supper' } }) });
+		await expect.element(page.getByTestId('take-back')).toBeVisible();
+		await expect.element(page.getByRole('heading', { name: 'Event not found' })).toBeVisible();
+		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeVisible();
+		// Nothing of the event or the group.
+		expect(shown()).not.toContain('Night Knitters');
+		expect(shown()).not.toContain('Supper');
+	});
+
+	it("removes it through the member's own server, naming the group's own event by its group", async () => {
+		render(EventPage, { data: away() });
+		await page.getByRole('button', { name: 'Remove your RSVP' }).click();
+		await expect.element(page.getByText('No RSVP of yours to it remains.')).toBeVisible();
+		expect(mocks.cancel).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: '3ksupper',
+			viewerDid: BOB
+		});
+		await expect
+			.element(page.getByRole('button', { name: 'Remove your RSVP' }))
+			.not.toBeInTheDocument();
+	});
+
+	it('starts afresh at the next event reached without a reload', async () => {
+		const view = await render(EventPage, { data: away() });
+		await page.getByRole('button', { name: 'Remove your RSVP' }).click();
+		await expect.element(page.getByText('No RSVP of yours to it remains.')).toBeVisible();
+		await view.rerender({ data: away({ rkey: '3kother' }) });
+		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeVisible();
+		expect(shown()).not.toContain('No RSVP of yours to it remains.');
+	});
+
+	it("names the author of a member-posted event, and shows a refusal's own words without saying it is gone", async () => {
+		mocks.cancel.mockRejectedValueOnce({ status: 409, body: { message: 'Your server said no.' } });
+		render(EventPage, { data: away({ author: ALICE }) });
+		await page.getByRole('button', { name: 'Remove your RSVP' }).click();
+		await expect.element(page.getByRole('alert')).toHaveTextContent('Your server said no.');
+		expect(mocks.cancel).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			rkey: '3ksupper',
+			author: ALICE,
+			viewerDid: BOB
+		});
+		expect(shown()).not.toContain('No RSVP of yours to it remains.');
+		await expect.element(page.getByRole('button', { name: 'Remove your RSVP' })).toBeEnabled();
 	});
 });

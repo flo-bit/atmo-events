@@ -17,6 +17,7 @@ import { groupView, requireGroupWriter } from './context';
 import { requireGroupsEnabled } from './enabled';
 import { calendarPrivacyAsGroup, readMembersOnlyEventAsGroup } from './group-events';
 import {
+	holdsOwnAnswerTo,
 	NO_ATTENDEES,
 	pinnedGroup,
 	readMembersOnlyEventPage,
@@ -58,6 +59,22 @@ export async function loadMembersOnlyEventPage({
 		group: { did: group.did, handle: group.handle, name: group.name }
 	};
 	if (!person) return { ...base, view: 'signed-out' as const };
+	/** What every refusal is, except for someone with an RSVP of their own to this event on their own
+	 *  server: they may take it back. That says nothing of the event or the group (no name, no
+	 *  confirmation it exists): it is built from the address and their own record alone. */
+	const notFound = async () => {
+		if (await holdsOwnAnswerTo(person, group.did, params.rkey, author)) {
+			return {
+				pageTitle: 'Members-only event',
+				view: 'take-back' as const,
+				did: person.did,
+				groupDid: group.did,
+				rkey: params.rkey,
+				author
+			};
+		}
+		error(404, EVENT_NOT_FOUND);
+	};
 
 	const reads = group.member === true && holdsGuestGrant(person.scope);
 	const asGroup = !reads && Boolean(group.linked?.can.membersOnly);
@@ -72,7 +89,7 @@ export async function loadMembersOnlyEventPage({
 				spacesServer: spacesServer()
 			};
 		}
-		error(404, EVENT_NOT_FOUND);
+		return notFound();
 	}
 
 	let found: MembersOnlyEventPage | null = null;
@@ -123,7 +140,7 @@ export async function loadMembersOnlyEventPage({
 			spacesServer: spacesServer()
 		};
 	}
-	if (!found) error(404, EVENT_NOT_FOUND);
+	if (!found) return notFound();
 
 	const { event, host, viewerStatus, viewerKey, privacy, attendees, answersPartial } = found;
 	return {
@@ -156,7 +173,8 @@ export async function loadMembersOnlyEventPage({
 		loggedIn: true,
 		/** Their own sign-in may RSVP; a link's admin without it is told how. */
 		canRsvp: holdsGuestGrant(person.scope),
-		/** Only the group's own: a member's event is edited where they posted it, in atmo.garden. */
+		/** Only the group's own, through a link. A member's event is edited by its author, who the view
+		 *  offers Edit itself (rsvp-adapter.ts): only they can write it. */
 		canEdit: own && Boolean(group.linked?.can.membersOnly)
 	};
 }

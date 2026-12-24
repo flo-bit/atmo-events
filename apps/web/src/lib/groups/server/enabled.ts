@@ -27,6 +27,10 @@ export function groupsEnabled(): boolean {
 	return env.GROUPS === 'true' || groupHostUrl() !== null;
 }
 
+export function directoryEnabled(): boolean {
+	return env.GROUP_DIRECTORY === 'true' && groupsEnabled();
+}
+
 /** With groups off, a group address answers as one this site never had: a 404 with SvelteKit's
  *  own message for that, which the error page words as it does for any unknown address. A groups
  *  command, a remote function, answers otherwise: SvelteKit sends its address to the command

@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { GroupsError } from '@atmo-dev/groups';
+import { createSqliteDatabase } from '@atmo-dev/contrail/sqlite';
+import {
+	ensureLeaveGuard as ensure,
+	leaveGate,
+	leavePending as pending
+} from './server/leave-guard';
+const storage = { ready: async () => {} };
+const ensureLeaveGuard = () => ensure(storage);
+const leavePending = pending.bind(null, storage);
 
 const mocks = vi.hoisted(() => ({
 	getRequestEvent: vi.fn(),
@@ -11,7 +20,9 @@ const mocks = vi.hoisted(() => ({
 	confirmMembership: vi.fn(),
 	writeConfirmation: vi.fn(),
 	isMember: vi.fn(),
-	resolveGroup: vi.fn()
+	resolveGroup: vi.fn(),
+	indexChanged: vi.fn(),
+	indexRemoved: vi.fn()
 }));
 vi.mock('./server/group', () => ({ resolveGroup: mocks.resolveGroup }));
 vi.mock('./server/confirmation', () => ({
@@ -38,8 +49,7 @@ vi.mock('./server/groups', async (importActual) => {
 				requestJoin: (group: unknown, options: unknown) =>
 					mocks.requestJoin(caller, group, options),
 				cancelJoinRequest: (group: unknown) => mocks.cancelJoinRequest(caller, group),
-				leaveGroup: (group: unknown) => mocks.leaveGroup(caller, group),
-				isMember: (group: unknown) => mocks.isMember(caller, group)
+				leaveGroup: (group: unknown) => mocks.leaveGroup(caller, group)
 			})
 		})
 	};
@@ -53,10 +63,17 @@ const caller = { did: ALICE, scope: 'atproto', handle: vi.fn() };
 const AT_HOST = { did: GROUP, handle: null, pds: 'https://host.example' };
 /** The group as @atmo-dev/groups takes it: at the host it is at, so nothing is looked up. */
 const HOSTED = { did: GROUP, origin: 'https://host.example' };
+/** What the index is told of a membership that changed: the roster as the group's, and after a leave
+ *  the meta space as the leaver's, so the group's public profile is not marked stale. */
+const ROSTER = { group: GROUP, space: `at:space/${GROUP}/org.atgrp.members/self` };
+const META = { group: GROUP, space: `at:space/${GROUP}/org.atgrp.meta/self`, repo: ALICE };
 
 beforeEach(() => {
 	vi.resetAllMocks();
-	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
+	Object.assign(env, {
+		GROUP_HOST_URL: 'https://host.example',
+		GROUPS_DB: createSqliteDatabase(':memory:')
+	});
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	mocks.getRequestEvent.mockReturnValue({ locals: { did: ALICE, session: {} } });
 	mocks.callerSession.mockResolvedValue(caller);
@@ -85,7 +102,7 @@ describe("a person's own membership", () => {
 		mocks.cancelJoinRequest.mockResolvedValue('cancelled');
 		expect(await cancelJoin({ groupDid: GROUP })).toEqual({ ok: true, outcome: 'cancelled' });
 		expect(mocks.cancelJoinRequest).toHaveBeenCalledWith(caller, HOSTED);
-		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true });
+		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: true });
 		expect(mocks.leaveGroup).toHaveBeenCalledWith(caller, HOSTED);
 	});
 
@@ -115,6 +132,139 @@ describe("a person's own membership", () => {
 		mocks.requestJoin.mockResolvedValue({ status: 'admitted' });
 		await joinGroup({ groupDid: GROUP });
 		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, HOSTED);
+		expect(mocks.indexChanged.mock.calls).toEqual([[ROSTER]]);
+	});
+
+	it('still writes the confirmation when the index cannot be told they joined, and logs only the kind', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.requestJoin.mockResolvedValue({ status: 'admitted' });
+		mocks.indexChanged.mockRejectedValue(new Error(`${ALICE} ${GROUP}`));
+		expect(await joinGroup({ groupDid: GROUP })).toEqual({ outcome: 'joined' });
+		expect(mocks.confirmMembership).toHaveBeenCalledWith(caller, HOSTED);
+		expect(error).toHaveBeenCalledOnce();
+		expect(error.mock.calls.flat().join('')).not.toContain('did:plc');
+	});
+
+	it.each(['removed', 'changed'] as const)(
+		'keeps a leave guarded when %s fails without replaying it',
+		async (failure) => {
+			const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const update = failure === 'removed' ? mocks.indexRemoved : mocks.indexChanged;
+			update.mockRejectedValue(new Error(ALICE));
+			expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: false });
+			expect(mocks.leaveGroup).toHaveBeenCalledOnce();
+			expect(mocks.indexRemoved).toHaveBeenCalledTimes(failure === 'removed' ? 2 : 1);
+			expect(mocks.indexRemoved).toHaveBeenCalledWith({ group: GROUP, userDid: ALICE });
+			expect(mocks.indexChanged.mock.calls).toEqual(
+				failure === 'removed' ? [[ROSTER], [META]] : [[ROSTER]]
+			);
+			// A fresh binding to the same storage still sees the guard.
+			Object.assign(env, { GROUPS_DB: { ...env.GROUPS_DB } });
+			expect(await leavePending(GROUP, ALICE)).toBe(true);
+			expect(await leavePending(GROUP, 'did:plc:bob')).toBe(false);
+			expect(await leavePending('did:plc:other', ALICE)).toBe(false);
+			expect(error).toHaveBeenCalled();
+			expect(error.mock.calls.flat().join('')).not.toContain('did:plc');
+		}
+	);
+
+	it('checks the exact calendar after clearing the leave even if its sync credential was revoked', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.indexChanged
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined)
+			.mockRejectedValueOnce(new Error('revoked'));
+		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: true });
+		expect(mocks.indexChanged.mock.calls).toEqual([
+			[ROSTER],
+			[META],
+			[{ group: GROUP, space: `at:space/${GROUP}/community.lexicon.calendar.collection/self` }]
+		]);
+		expect(await leavePending(GROUP, ALICE)).toBe(false);
+		expect(mocks.leaveGroup).toHaveBeenCalledOnce();
+	});
+
+	it('keeps each overlapping leave guarded until its own updates complete', async () => {
+		const started = Promise.withResolvers<void>();
+		const first = Promise.withResolvers<{ confirmationDeleted: boolean }>();
+		mocks.leaveGroup.mockImplementationOnce(() => {
+			started.resolve();
+			return first.promise;
+		});
+		const leaving = leave({ groupDid: GROUP });
+		await started.promise;
+		expect(await leavePending(GROUP, ALICE)).toBe(true);
+		await leave({ groupDid: GROUP });
+		expect(await leavePending(GROUP, ALICE)).toBe(true);
+		first.resolve({ confirmationDeleted: true });
+		await leaving;
+		expect(await leavePending(GROUP, ALICE)).toBe(false);
+	});
+
+	it('vetoes a calendar snapshot for this member alone, even if the read began earlier', async () => {
+		const db = await ensureLeaveGuard();
+		function snapshot(userDid: string) {
+			const { also, gate } = leaveGate(GROUP, userDid);
+			const statements = also(db);
+			return async () => {
+				const rows = await Promise.all(statements.map(async (s) => (await s.all()).results));
+				return gate({ also: rows });
+			};
+		}
+		const read = snapshot(ALICE);
+		expect(await read()).toBe(true);
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.indexRemoved.mockRejectedValue(new Error('database busy'));
+		await leave({ groupDid: GROUP });
+		expect(await read()).toBe(false);
+		expect(await snapshot('did:plc:bob')()).toBe(true);
+	});
+
+	it('keeps the guard when the host might have taken the leave', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.leaveGroup.mockRejectedValue(new Error('timeout'));
+		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({
+			status: 502,
+			body: { message: expect.stringContaining('could not confirm') }
+		});
+		expect(await leavePending(GROUP, ALICE)).toBe(true);
+		expect(mocks.leaveGroup).toHaveBeenCalledOnce();
+	});
+
+	it('clears the guard of an unconfirmed leave once a retry is taken by the host', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.leaveGroup.mockRejectedValueOnce(new Error('timeout'));
+		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({ status: 502 });
+		expect(await leavePending(GROUP, ALICE)).toBe(true);
+		await leave({ groupDid: GROUP });
+		expect(await leavePending(GROUP, ALICE)).toBe(false);
+	});
+
+	it('does not send a leave when the guard cannot be written', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const db = await ensureLeaveGuard();
+		await db.prepare('PRAGMA query_only=ON').run();
+		await expect(leave({ groupDid: GROUP })).rejects.toMatchObject({ status: 503 });
+		expect(mocks.leaveGroup).not.toHaveBeenCalled();
+	});
+
+	it('reports an accepted leave even when the guard cannot be released', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.indexChanged.mockImplementation(() =>
+			env.GROUPS_DB!.prepare('PRAGMA query_only=ON').run()
+		);
+		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: false });
+		expect(await leavePending(GROUP, ALICE)).toBe(true);
+		expect(mocks.leaveGroup).toHaveBeenCalledOnce();
+	});
+
+	it('drops their access here on a second try when the first fails, and leaves once', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.indexRemoved.mockRejectedValueOnce(new Error('database busy'));
+		expect(await leave({ groupDid: GROUP })).toEqual({ ok: true, cleared: true });
+		expect(await leavePending(GROUP, ALICE)).toBe(false);
+		expect(mocks.indexRemoved).toHaveBeenCalledTimes(2);
+		expect(mocks.leaveGroup).toHaveBeenCalledOnce();
 	});
 
 	it('writes nothing for a request that waits', async () => {
@@ -243,6 +393,7 @@ describe("a person's own membership", () => {
 				status,
 				body: { message: expect.stringContaining(words) }
 			});
+			expect(await leavePending(GROUP, ALICE)).toBe(false);
 		}
 	);
 
@@ -302,3 +453,8 @@ describe("a person's own membership", () => {
 		expect(mocks.callerSession).not.toHaveBeenCalled();
 	});
 });
+vi.mock('./server/group-reader', () => ({ isMember: mocks.isMember }));
+vi.mock('./server/projection', async (importActual) => ({
+	...(await importActual<typeof import('./server/projection')>()),
+	groupIndex: () => ({ ...storage, changed: mocks.indexChanged, removed: mocks.indexRemoved })
+}));

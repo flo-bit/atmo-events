@@ -1,27 +1,16 @@
-// What the groups list reads from the index, and the one table groups add to it. A group is listed
-// when the index holds its declaration at rkey self and moderation leaves it visible. Its server is
-// the PDS address in the account's DID document, as contrail resolved it when it indexed the
-// account's records. A DID document can name any server, so a server's groups are the groups that
-// name it.
+// What the groups lists read from the index, and the tables groups add to it. A group is a
+// candidate when the index holds its declaration at rkey self and moderation leaves it visible. Its
+// server is the PDS address in the account's DID document, as contrail resolved it when it indexed
+// the account's records. A DID document can name any server, so a server's groups are the groups
+// that name it.
 //
-// The default list is of groups with an upcoming event, soonest first. Any account can declare
-// itself a group, so one server could fill that list: a page holds at most UPCOMING_PER_SERVER of
-// any server's, and the rest of that server's follow on the next page, while other servers' groups
-// fill the page. Every group, with an event coming or not, is on its server's own list and found by
-// search.
-import {
-	recordsTableName,
-	visibleRecordSql,
-	type Database,
-	type RecordSource
-} from '@atmo-dev/contrail';
+// The groups page lists and searches Contrail's public directory (directory.ts, groups-list.ts),
+// and keeps only the groups among its page that are candidates here (directoryCandidates); the
+// page by host counts them per server here (groupServers).
+import { recordsTableName, visibleRecordSql, type Database } from '@atmo-dev/contrail';
 import { discoverableSql } from '../../contrail/discoverability';
 import { hasParentEventSql } from '../../legacy-conference';
 
-export const UPCOMING_PAGE = 30;
-export const UPCOMING_PER_SERVER = 15;
-/** A server's own list, and a search's. */
-export const DECLARED_PAGE = 50;
 /** The servers the list names, those with the most groups with an event coming first. */
 export const SERVERS_SHOWN = 50;
 /** A search's longest term. */
@@ -31,6 +20,8 @@ const DECLARATIONS = recordsTableName('declaration');
 const EVENTS = recordsTableName('event');
 const PROFILES = 'group_profiles';
 const NEXT_EVENTS = 'group_next_events';
+/** Read and written by the declaration catch-up (declaration-catchup.ts). */
+export const CATCHUP = 'group_declaration_catchup';
 
 /** The table groups add to the database, made when a group list or page first needs it, so only
  *  while groups are on: the profiles cached for visitors. Small, and made in one quick statement,
@@ -58,6 +49,14 @@ const NEXT_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS ${NEXT_EVENTS} (
 		uri TEXT NOT NULL
 	)`;
 
+/** Where the walk through a relay's list of declaring accounts stands (declaration-catchup.ts), per
+ *  relay: the cursor its next page starts at, and when the last walk reached the end (ms). */
+const CATCHUP_TABLE = `CREATE TABLE IF NOT EXISTS ${CATCHUP} (
+		relay TEXT PRIMARY KEY,
+		cursor TEXT,
+		done_at INTEGER
+	)`;
+
 const schemaReady = new WeakMap<object, Promise<void>>();
 
 /** Once per database, after contrail has made its tables. */
@@ -67,6 +66,7 @@ export function ensureGroupSchema(db: Database): Promise<void> {
 		ready = (async () => {
 			await db.prepare(PROFILES_TABLE).run();
 			await db.prepare(NEXT_EVENTS_TABLE).run();
+			await db.prepare(CATCHUP_TABLE).run();
 		})().catch((e) => {
 			schemaReady.delete(db);
 			throw e;
@@ -100,6 +100,25 @@ function declared(columns: string, home: GroupHome | null): string {
 }
 
 const homeValues = (home: GroupHome | null) => (home ? [home.origin, ...heldParts(home.held)] : []);
+
+/** Visible self declarations only, with the same preferred-host check as browse. */
+export async function directoryCandidates(db: Database, home: GroupHome | null, dids?: string[]) {
+	const sql = declared(`d.did, ${serverOf('i')} AS origin`, home);
+	const { results } = await db
+		.prepare(sql + (dids ? ' AND d.did IN (SELECT value FROM json_each(?))' : ''))
+		.bind(...homeValues(home), ...(dids ? [JSON.stringify(dids)] : []))
+		.all<{ did: string; origin: string }>();
+	return results ?? [];
+}
+
+/** The servers the visible declarations name, each once: the group hosts the public directory is
+ *  asked about. One query, which returns no group. */
+export async function declaredHosts(db: Database): Promise<string[]> {
+	const { results } = await db
+		.prepare(declared(`DISTINCT ${serverOf('i')} AS origin`, null))
+		.all<{ origin: string }>();
+	return (results ?? []).map(({ origin }) => origin);
+}
 
 /** The accounts `home` holds, as a subquery that takes heldParts' values. */
 const heldIn = (home: GroupHome) =>
@@ -149,10 +168,10 @@ function upcomingEvents(groupDid: string): string {
 }
 
 /** Stores each visible declared group's next event that counts as of `now`, and forgets those of
- *  groups with none: the scheduled job's, once a tick, so the lists read each group's next event by
- *  key. A group declared, or an event made, moved or removed, since the last run is listed as the
- *  run before found it until the next run; an event that has started or been hidden since is not
- *  listed meanwhile (see upcomingGroups). A run writes only what changed: a row for a group that
+ *  groups with none: the scheduled job's, once a tick, so the servers list counts the groups with
+ *  an event coming by key (groupServers). A group declared, or an event made, moved or removed,
+ *  since the last run is counted as the run before found it until the next run; an event that has
+ *  started or been hidden since is not counted meanwhile (storedNext). A run writes only what changed: a row for a group that
  *  had none or whose next event is another, and the removal of a row whose group is no longer
  *  declared, is hidden, or has no event coming. A run that finds what the last one stored writes
  *  nothing. */
@@ -207,217 +226,6 @@ export function searchTerm(value: string | null | undefined): string | null {
 	return term || null;
 }
 
-/** The term as the text it is looked for in is cased: ASCII only, as SQLite's lower() does. LIKE
- *  would take 50 bytes of pattern at most on D1, so the text is searched with instr() instead,
- *  which holds the term as it is: no wildcards, and no limit on its length. */
-const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerCase());
-
-/** rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only the declaration at
- *  rkey `self`, so an account is listed once however many records it writes. `server` lists that
- *  server's groups; `q` the groups whose handle, or whose name as this site cached it, holds it.
- *  `home` is given for this site's own group host's list, which holds only the accounts it holds,
- *  so each page is a full one. */
-export async function declaredSource(
-	db: Database,
-	params: URLSearchParams,
-	home: GroupHome | null = null
-): Promise<RecordSource> {
-	const conditions = [`r.rkey = 'self'`];
-	const values: string[] = [];
-	const only = serverOrigin(params.get('server'));
-	if (only) {
-		// One key lookup per declaration: the server is an expression no index covers.
-		conditions.push(
-			`EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did AND ${serverOf('i')} = ?)`
-		);
-		values.push(only);
-		if (home?.origin === only) {
-			conditions.push(`r.did IN (${heldIn(home)})`);
-			values.push(...heldParts(home.held));
-		}
-	}
-	const term = searchTerm(params.get('q'));
-	if (term) {
-		await ensureGroupSchema(db);
-		conditions.push(`(EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did
-				AND i.handle <> 'handle.invalid' AND instr(lower(i.handle), ?) > 0)
-			OR EXISTS (SELECT 1 FROM ${PROFILES} p WHERE p.did = r.did AND instr(lower(p.name), ?) > 0))`);
-		values.push(folded(term), folded(term));
-	}
-	return { conditions, params: values };
-}
-
-export interface UpcomingGroup {
-	did: string;
-	/** '' for an account contrail has not resolved yet. */
-	server: string;
-	handle: string | null;
-	/** As this site cached it; null when it has none. */
-	name: string | null;
-	/** Its picture's CID, as cached with its name; left out when it has none. */
-	avatar?: string;
-	next: { uri: string; title: string; startsAt: string };
-}
-
-export interface UpcomingPage {
-	groups: UpcomingGroup[];
-	/** For the next page; null on the last. */
-	cursor: string | null;
-}
-
-/** Where the next page starts: the time the first page was read at, which every later page reads
- *  at too, so an event that starts in between moves nothing; the last group shown, by its next
- *  event's start and its DID; and, for each server with groups left out of a page because it held
- *  UPCOMING_PER_SERVER of them already, the last of its groups shown. Each place is a group's own
- *  next event and DID, so a group or an event added in between moves no other group: one placed
- *  after these shows once, one placed before them not at all. A group not shown yet whose own next
- *  event is moved, or added, to before them in between is missed. */
-interface Place {
-	at: string;
-	last: [startsAt: string, did: string];
-	behind: Record<string, [startsAt: string, did: string]>;
-}
-
-const isKey = (value: unknown): value is [string, string] =>
-	Array.isArray(value) && value.length === 2 && value.every((part) => typeof part === 'string');
-
-function placeCursor(place: Place): string {
-	return btoa(JSON.stringify(place)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-/** How long after the first page the pages after it may still be read as of its time. */
-const PLACE_MAX_AGE_MS = 24 * 60 * 60_000;
-/** Clocks apart between one request and the next. */
-const PLACE_SKEW_MS = 60_000;
-
-/** A cursor the client sends back: one whose time is not from the day before `now` is no cursor,
- *  so none lists events as upcoming as of another time. */
-function parsePlace(cursor: string | null, now: string): Place | null {
-	if (!cursor || cursor.length > 4096) return null;
-	try {
-		const place = JSON.parse(atob(cursor.replace(/-/g, '+').replace(/_/g, '/'))) as Place;
-		const age = Date.parse(now) - Date.parse(place?.at);
-		if (typeof place?.at !== 'string' || !(age >= -PLACE_SKEW_MS && age <= PLACE_MAX_AGE_MS)) {
-			return null;
-		}
-		if (!isKey(place.last) || !place.behind || typeof place.behind !== 'object') return null;
-		if (!Object.values(place.behind).every(isKey)) return null;
-		return { at: place.at, last: place.last, behind: place.behind };
-	} catch {
-		return null;
-	}
-}
-
-const after = (a: [string, string], b: [string, string]) =>
-	a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
-
-/** One page of the groups with an event coming, by the start of their next one, soonest first,
- *  as of `now` on the first page and as of the first page's time on the pages after it. A page
- *  holds at most UPCOMING_PER_SERVER of one server's groups: a server's groups past those are
- *  left for the next page, which shows them first among those after the last group shown, and
- *  other servers' groups take the rest of the page meanwhile. One query: each group's next event
- *  is the one the scheduled job stored for it, read by key. */
-export async function upcomingGroups(
-	db: Database,
-	now: string,
-	cursor: string | null = null,
-	home: GroupHome | null = null
-): Promise<UpcomingPage> {
-	const place = parsePlace(cursor, now);
-	const at = place?.at ?? now;
-	const last = place?.last ?? ['', ''];
-	const behind = place?.behind ?? {};
-	const { results } = await db
-		.prepare(
-			`WITH next AS MATERIALIZED (${declared(
-				`d.did, ${serverOf('i')} AS server, ${handleOf('i')} AS handle,
-				(SELECT e.uri ${storedNext('d.did')}) AS uri`,
-				home
-			)}),
-			placed AS (
-				SELECT n.did, n.server, n.handle, n.uri,
-					json_extract(e.record, '$.name') AS title, ${startsAt('e')} AS starts_at
-				FROM next n JOIN ${EVENTS} e ON e.uri = n.uri
-			),
-			left_to_show AS (
-				SELECT placed.*,
-					ROW_NUMBER() OVER (PARTITION BY placed.server ORDER BY placed.starts_at, placed.did) AS rn
-				FROM placed LEFT JOIN json_each(?) b ON b.key = placed.server
-				WHERE (placed.starts_at, placed.did) > (
-					COALESCE(json_extract(b.value, '$[0]'), ?), COALESCE(json_extract(b.value, '$[1]'), ?)
-				)
-			)
-			SELECT left_to_show.*, p.name, p.avatar_cid FROM left_to_show LEFT JOIN ${PROFILES} p ON p.did = left_to_show.did
-			WHERE rn <= ${UPCOMING_PER_SERVER + 1}
-			ORDER BY left_to_show.starts_at, left_to_show.did
-			LIMIT ${UPCOMING_PAGE + 3}`
-		)
-		.bind(at, ...homeValues(home), JSON.stringify(behind), last[0], last[1])
-		.all<{
-			did: string;
-			server: string;
-			handle: string | null;
-			name: string | null;
-			avatar_cid: string | null;
-			uri: string;
-			title: unknown;
-			starts_at: string;
-		}>();
-	const rows = results ?? [];
-	const page: typeof rows = [];
-	const shown = new Map<string, number>();
-	/** The last of each server's groups shown on this page. */
-	const lastOf = new Map<string, [string, string]>();
-	/** Servers with groups left for the next page: at most two, since each showed a full share. */
-	const full = new Set<string>();
-	let more = false;
-	for (const row of rows) {
-		if (page.length === UPCOMING_PAGE) {
-			more = true;
-			break;
-		}
-		const count = shown.get(row.server) ?? 0;
-		if (count === UPCOMING_PER_SERVER) {
-			full.add(row.server);
-			continue;
-		}
-		shown.set(row.server, count + 1);
-		lastOf.set(row.server, [row.starts_at, row.did]);
-		page.push(row);
-	}
-	more ||= full.size > 0;
-	const end = page.at(-1);
-	let next: string | null = null;
-	if (more && end) {
-		const pageEnd: [string, string] = [end.starts_at, end.did];
-		const nextLast = after(pageEnd, last) ? pageEnd : last;
-		const nextBehind: Place['behind'] = {};
-		// A server left behind before stays so until a page reaches its place; one whose groups this
-		// page left out waits at the last of its shown.
-		for (const [server, key] of Object.entries(behind)) {
-			const reached = after(pageEnd, key) ? pageEnd : key;
-			if (after(nextLast, reached)) nextBehind[server] = reached;
-		}
-		for (const server of full) nextBehind[server] = lastOf.get(server)!;
-		next = placeCursor({ at, last: nextLast, behind: nextBehind });
-	}
-	return {
-		groups: page.map((row) => ({
-			did: row.did,
-			server: row.server,
-			handle: row.handle,
-			name: row.name,
-			...(row.avatar_cid ? { avatar: row.avatar_cid } : {}),
-			next: {
-				uri: row.uri,
-				title: typeof row.title === 'string' ? row.title : '',
-				startsAt: row.starts_at
-			}
-		})),
-		cursor: next
-	};
-}
-
 export interface GroupServer {
 	server: string;
 	/** Its declared groups. */
@@ -461,6 +269,9 @@ export interface GroupLabel {
 	avatar?: string;
 	/** Its server, as contrail last resolved it; null for an account it has not. */
 	pds: string | null;
+	/** How a person gets in, as the public directory last read it: only with the directory on,
+	 *  and null for a rule this site does not know. */
+	join?: 'open' | 'approval' | 'invite' | null;
 }
 
 /** What a list shows of these groups, from the index's identities and the cached profiles, in one

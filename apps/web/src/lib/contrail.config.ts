@@ -5,7 +5,6 @@ import { cityConditions } from './server/cities';
 import { ensureEventDedupSchema, notDuplicateSql } from './server/event-duplicates';
 import { hasParentEventSql, parentEventSql } from './legacy-conference';
 import { DECLARATION_COLLECTION } from './groups/ids';
-import { declaredSource } from './groups/server/declared';
 
 const MAX_CITY_HYDRATION_URIS = 60;
 
@@ -159,17 +158,7 @@ export const config: ContrailConfig = {
 		// A group's declaration marks its DID as a group; groups browse lists them. Served only
 		// while groups are on: see servedConfig.
 		declaration: {
-			collection: DECLARATION_COLLECTION,
-			pipelineQueries: {
-				// Endpoint: rsvp.atmo.declaration.listDeclared. Same shape as listRecords, but only
-				// the declaration at rkey `self`, the one a group publishes, so an account counts once
-				// however many records it writes. `server` lists one server's groups, `q` searches.
-				listDeclared: async (db, params) => {
-					// Loaded when asked: the group code reads the index through this config.
-					const { homeFor } = await import('./groups/server/group');
-					return declaredSource(db, params, await homeFor(params.get('server')));
-				}
-			}
+			collection: DECLARATION_COLLECTION
 		}
 	}
 };

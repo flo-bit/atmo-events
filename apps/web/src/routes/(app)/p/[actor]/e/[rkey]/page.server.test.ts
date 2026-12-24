@@ -1,6 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ getRecord: vi.fn(), match: vi.fn(), groupHostName: vi.fn() }));
-vi.mock('#lib/groups/server/known-group.js', () => ({ groupHostName: mocks.groupHostName }));
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({
+	getRecord: vi.fn(),
+	match: vi.fn(),
+	// Not a group, unless a test says so.
+	groupHost: vi.fn(async (): Promise<{ name: string | null } | null> => null),
+	linkMayPost: vi.fn(async () => false)
+}));
+vi.mock('#lib/groups/server/known-group.js', () => ({ groupHost: mocks.groupHost }));
+vi.mock('#lib/groups/server/sign-in.js', () => ({ linkMayPost: mocks.linkMayPost }));
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 vi.mock('#lib/contrail.js', () => ({
 	getEventRecordFromContrail: mocks.getRecord,
@@ -18,7 +25,7 @@ vi.mock('#lib/contrail.js', () => ({
 }));
 import { load } from './+page.server';
 import { load as invitation } from '../../page/[rkey]/+page.server';
-import { flattenEventRecord, getHostProfile } from '#lib/contrail.js';
+import { flattenEventRecord, getHostProfile, getViewerRsvpFromContrail } from '#lib/contrail.js';
 const event = {
 	params: { actor: 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa', rkey: 'event' },
 	locals: { did: null },
@@ -131,10 +138,50 @@ describe('event visibility fails closed', () => {
 		mocks.getRecord.mockResolvedValue({ uri });
 		vi.mocked(flattenEventRecord).mockReturnValue({ uri, did, name: 'Walk' } as never);
 		vi.mocked(getHostProfile).mockReturnValue(host);
-		mocks.groupHostName.mockResolvedValueOnce('Fell wardens');
+		mocks.groupHost.mockResolvedValueOnce({ name: 'Fell wardens' });
 		expect((await load(event)).hostProfile).toEqual({ ...host, displayName: 'Fell wardens' });
-		mocks.groupHostName.mockResolvedValueOnce(null);
+		// A group whose profile is not kept here shows as before.
+		mocks.groupHost.mockResolvedValueOnce({ name: null });
 		expect((await load(event)).hostProfile).toEqual(host);
+		mocks.groupHost.mockResolvedValueOnce(null);
+		expect((await load(event)).hostProfile).toEqual(host);
+	});
+
+	describe("a group's event: the Edit link for those who post for it", () => {
+		const did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa';
+		const uri = `at://${did}/community.lexicon.calendar.event/event`;
+		const alice = { ...event, locals: { did: 'did:plc:alice' } } as unknown as typeof event;
+		beforeEach(() => {
+			mocks.getRecord.mockResolvedValue({ uri });
+			vi.mocked(flattenEventRecord).mockReturnValue({ uri, did, name: 'Walk' } as never);
+			vi.mocked(getViewerRsvpFromContrail).mockResolvedValue(null as never);
+			mocks.linkMayPost.mockResolvedValue(true);
+		});
+
+		it('is offered to someone signed in whose own link may post for the group', async () => {
+			mocks.groupHost.mockResolvedValue({ name: 'Fell wardens' });
+			expect((await load(alice)).canEditAsGroup).toBe(true);
+			expect(mocks.linkMayPost).toHaveBeenCalledWith(did, 'did:plc:alice');
+			mocks.linkMayPost.mockResolvedValue(false);
+			expect((await load(alice)).canEditAsGroup).toBe(false);
+		});
+
+		it('is offered for a group whose profile is not kept here too', async () => {
+			mocks.groupHost.mockResolvedValue({ name: null });
+			expect((await load(alice)).canEditAsGroup).toBe(true);
+		});
+
+		it('is not offered to someone signed out, and their link is never looked up', async () => {
+			mocks.groupHost.mockResolvedValue({ name: 'Fell wardens' });
+			expect((await load(event)).canEditAsGroup).toBe(false);
+			expect(mocks.linkMayPost).not.toHaveBeenCalled();
+		});
+
+		it("costs an ordinary event's page nothing: no link is looked up for an account that is no group", async () => {
+			mocks.groupHost.mockResolvedValue(null);
+			expect((await load(alice)).canEditAsGroup).toBe(false);
+			expect(mocks.linkMayPost).not.toHaveBeenCalled();
+		});
 	});
 
 	it('does not resurrect a hidden/missing event from the legacy cache', async () => {

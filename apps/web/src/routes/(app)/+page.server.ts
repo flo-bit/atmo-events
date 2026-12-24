@@ -10,6 +10,7 @@ import { getServerClient } from '#lib/contrail/index.js';
 import { POPULAR_FILTER } from '#lib/contrail/discoverability.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
 import { dedupeByUri } from '#lib/dedupe-by-uri.js';
+import { groupNames } from '#lib/groups/server/event-groups.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { holdsGuestGrant, holdsHostGrant } from '#lib/private-events/scopes.js';
 import { callerSession, type CallerSession } from '#lib/private-events/server/caller.js';
@@ -32,11 +33,12 @@ const GROUP_EVENTS_MARGIN_MS = 500;
 /** Their own private events, hosted or answered, for Your events. With groups on and a grant to act
  *  for them in groups, also the members-only events of their groups they are going to or interested
  *  in. `incomplete` when some private ones may be missing: a read failed or ran out of time, or there
- *  were more than were listed; a group's that could not be read are left out without it. Never
- *  rejects, and settles within the wait, since the page streams it. */
+ *  were more than were listed; `groupsUnread` when a group's calendar could not be read, so some of
+ *  its members-only events may be missing. Never rejects, and settles within the wait, since the
+ *  page streams it. */
 async function ownPrivateEvents(
 	caller: CallerSession
-): Promise<{ events: MyPrivateEvent[]; incomplete: boolean }> {
+): Promise<{ events: MyPrivateEvent[]; incomplete: boolean; groupsUnread: boolean }> {
 	const deadline = Date.now() + PRIVATE_EVENTS_WAIT_MS - GROUP_EVENTS_MARGIN_MS;
 	// Kept going past the wait: a Worker cuts off what a response leaves running, which could leave
 	// their session's lock held and stall their next request.
@@ -52,11 +54,17 @@ async function ownPrivateEvents(
 	});
 	try {
 		const found = await Promise.race([reading, late]);
-		if (found !== 'late') return { events: found.events, incomplete: found.incomplete };
-		return { events: [], incomplete: true };
+		if (found !== 'late') {
+			return {
+				events: found.events,
+				incomplete: found.incomplete,
+				groupsUnread: found.groupsUnread
+			};
+		}
+		return { events: [], incomplete: true, groupsUnread: false };
 	} catch (e) {
 		console.error(`[private-events] private events unread for the home page: ${errorKind(e)}`);
-		return { events: [], incomplete: true };
+		return { events: [], incomplete: true, groupsUnread: false };
 	} finally {
 		clearTimeout(timer);
 	}
@@ -153,9 +161,18 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	const privateEvents = reader ? ownPrivateEvents(reader) : null;
 	if (locals.did) setHeaders({ 'cache-control': 'private, no-store' });
 
+	// The groups that wrote the events listed, by name. Not kept with the shared list, which is the
+	// same for everyone: the directory is read for this request.
+	const groups = await groupNames([
+		...(response?.records ?? []),
+		...myEvents.upcoming,
+		...myEvents.past
+	]);
+
 	if (!response) {
 		return {
 			events: [],
+			groups,
 			handles: {} as Record<string, string>,
 			myUpcoming: myEvents.upcoming,
 			myPast: myEvents.past,
@@ -170,6 +187,7 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 
 	return {
 		events: flattenEventRecords(response.records),
+		groups,
 		handles,
 		myUpcoming: myEvents.upcoming,
 		myPast: myEvents.past,
