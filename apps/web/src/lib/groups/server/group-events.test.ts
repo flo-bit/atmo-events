@@ -10,10 +10,14 @@ import {
 	READY_POLICY
 } from './__fixtures__/group-calendar';
 import { memoryKV } from './__fixtures__/kv';
+import { indexFault } from './__fixtures__/projected-calendar';
 import { forgetGroups } from './groups';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
-const mocks = vi.hoisted(() => ({ networkFetch: vi.fn<typeof fetch>() }));
+const mocks = vi.hoisted(() => ({
+	networkFetch: vi.fn<typeof fetch>(),
+	indexChanged: vi.fn()
+}));
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
 		fetch: (input: RequestInfo | URL, init?: RequestInit) => mocks.networkFetch(input, init),
@@ -65,6 +69,7 @@ const reasonOf = (run: Promise<unknown>) =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	indexFault.changed = null;
 	vi.spyOn(console, 'error').mockImplementation(() => {});
 	forgetGroups();
 	calendar = fakeCalendar();
@@ -331,6 +336,19 @@ describe('a members-only event', () => {
 		]);
 	});
 
+	it('is saved and taken back as done when the index cannot be told, and logs only the kind', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		indexFault.changed = new Error(`${GROUP} r1`);
+		const saved = await putMembersOnlyEvent(writer(), { rkey: 'r1', record: event('Supper') });
+		expect(saved).toEqual({ uri: `${CALENDAR}/${GROUP}/${EVENT}/r1`, cid: 'cid' });
+		await deleteMembersOnlyEvent(writer(), 'r1');
+		expect(calendar.state.events.size).toBe(0);
+		expect(mocks.indexChanged).toHaveBeenCalledTimes(2);
+		expect(mocks.indexChanged).toHaveBeenCalledWith({ group: GROUP, space: CALENDAR, repo: GROUP });
+		expect(error).toHaveBeenCalledTimes(2);
+		expect(error.mock.calls.flat().join('')).not.toContain('did:plc');
+	});
+
 	it.each([
 		['missing', null, 'no-calendar-space'],
 		['readable', { ...READY_POLICY, publicRead: true }, 'calendar-space-readable'],
@@ -341,7 +359,7 @@ describe('a members-only event', () => {
 		expect(nsids()).not.toContain('com.atproto.space.putRecord');
 	});
 
-	it('is refused, unsent, when it is no event, carries an image, which would be public, or is keyed `self`', async () => {
+	it('is refused, unsent, when it is no event, carries a picture atmo would not serve, or is keyed `self`', async () => {
 		expect(await put('r1', { name: 'No start or date' })).toBe('not-an-event');
 		// A valid event, as the lexicon has it, with no start: no page would show it.
 		const noStart: Record<string, unknown> = { ...event('Supper') };
@@ -356,10 +374,39 @@ describe('a members-only event', () => {
 				size: 1
 			}
 		};
-		expect(await put('r1', { ...event('Supper'), media: [image] })).toBe('has-image');
+		for (const media of [
+			// Not an image type a browser shows as one, never to run.
+			[{ ...image, content: { ...image.content, mimeType: 'image/svg+xml' } }],
+			// Larger than atmo serves.
+			[{ ...image, content: { ...image.content, size: 6 * 1024 * 1024 } }]
+		])
+			expect(await put('r1', { ...event('Supper'), media })).toBe('not-a-picture');
+		// Media that is no media at all is no event, as before.
+		expect(await put('r1', { ...event('Supper'), media: 'one' })).toBe('not-an-event');
+		expect(await put('r1', { ...event('Supper'), media: [{ role: 'video' }] })).toBe(
+			'not-an-event'
+		);
 		// The key private events give the one event in a space of their own.
 		expect(await put('self', event('Supper'))).toBe('reserved-key');
 		expect(calendar.state.sent).toEqual([]);
+	});
+
+	it('is written with a picture, which only the record in the calendar space cites', async () => {
+		const media = [
+			{
+				role: 'thumbnail',
+				content: {
+					$type: 'blob',
+					ref: { $link: 'bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku' },
+					mimeType: 'image/png',
+					size: 1
+				},
+				aspect_ratio: { width: 1, height: 1 }
+			}
+		];
+		expect(await put('r1', { ...event('Supper'), media })).toBeUndefined();
+		expect(calendar.state.events.get('r1')).toMatchObject({ media });
+		expect(calendar.state.publicRepo.size).toBe(0);
 	});
 
 	it('is deleted from the space, and read back as stored, with the group session alone', async () => {
@@ -377,3 +424,16 @@ describe('a members-only event', () => {
 		expect(await readMembersOnlyEventAsGroup(writer(), 'r1')).toBeNull();
 	});
 });
+vi.mock('./projection', async (importActual) => ({
+	...(await importActual<typeof import('./projection')>()),
+	groupIndex: () => ({
+		changed: async (...args: unknown[]) => {
+			mocks.indexChanged(...args);
+			if (indexFault.changed) throw indexFault.changed;
+		}
+	}),
+	indexedRoles: async (_index: unknown, _group: unknown, { did }: { did: string }) =>
+		calendar.state.membersSpaceReaders.has(did)
+			? (calendar.state.memberships.get(did) ?? null)
+			: null
+}));

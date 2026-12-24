@@ -40,7 +40,10 @@ vi.mock('#lib/groups/server/context.js', () => ({
 	requireStoredLink: vi.fn(),
 	groupView: mocks.groupView
 }));
-vi.mock('#lib/groups/server/sign-in.js', () => ({ unlinkGroup: vi.fn() }));
+vi.mock('#lib/groups/server/sign-in.js', () => ({
+	unlinkGroup: vi.fn(),
+	linkMayPost: async () => false
+}));
 // Reads of the calendar space go to the group's host as the fake keeps it.
 vi.mock('#lib/atproto/network.js', () => ({
 	atprotoNetwork: () => ({
@@ -104,7 +107,8 @@ vi.mock('#lib/server/profile-counts.js', () => ({
 vi.mock('#lib/server/personal-events.js', () => ({ getPersonalEvents: async () => indexed() }));
 vi.mock('#lib/groups/server/known-group.js', () => ({
 	isKnownGroup: async () => false,
-	groupHostName: async () => 'Knitters'
+	groupHostName: async () => 'Knitters',
+	groupHost: async () => ({ name: 'Knitters' })
 }));
 vi.mock('#lib/actor.js', () => ({ getActor: async (actor: string) => actor }));
 vi.mock('#lib/contrail.js', () => {
@@ -425,4 +429,17 @@ it('reads a group at another group host there, and nothing, asking that host not
 	} finally {
 		Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
 	}
+});
+
+vi.mock('#lib/groups/server/projection.js', async (actual) => {
+	const { projectedCalendar } =
+		await import('#lib/groups/server/__fixtures__/projected-calendar.js');
+	const { groups } = await import('#lib/groups/server/groups.js');
+	return {
+		...(await actual<typeof import('#lib/groups/server/projection.js')>()),
+		groupIndex: (origin: string) => {
+			if (!groups().allowedOrigin(origin)) throw new Error('blocked');
+			return projectedCalendar(calendar.state);
+		}
+	};
 });

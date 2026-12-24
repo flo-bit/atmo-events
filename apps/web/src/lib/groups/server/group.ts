@@ -2,11 +2,21 @@
 // host, findable by its declaration in the index, and described by its meta space, read here
 // through a link, with a person's own access, or, for a public group, as anyone. A copy of its
 // profile is cached for visitors, in a table of its own.
+import {
+	metaOf,
+	GroupsError,
+	isGroupsError,
+	isRefusal,
+	type GroupMeta as HostedMeta
+} from '@atmo-dev/groups';
+import { ABOUT_COLLECTION, CONFIG_COLLECTION, SPACE_POLICY_COLLECTION } from '@atmo-dev/groups/ids';
+import { createSpaceRepo } from '@atmo-dev/groups/space';
+import { groupReader } from './group-reader';
+import { directoryIndex, groupIndex, indexedMeta } from './projection';
 import { env } from 'cloudflare:workers';
 import type { ActorIdentifier } from '@atcute/lexicons';
 import type { ResourceUri } from '@atcute/lexicons/syntax';
 import type { OAuthSession } from '@atcute/oauth-node-client';
-import { isGroupsError, isRefusal, type GroupMeta as HostedMeta } from '@atmo-dev/groups';
 import { createActorResolver } from '@svelte-atproto/oauth/network';
 import { fetchOtherServer } from '#lib/spaces/server/other-servers.js';
 import { isPictureCid } from '#lib/private-events/pictures.js';
@@ -18,7 +28,7 @@ import {
 	SELF_KEY,
 	type GroupJoinPolicy
 } from '../ids';
-import { groupHostUrl } from './enabled';
+import { directoryEnabled, groupHostUrl } from './enabled';
 import { groups, publicNamesNetwork } from './groups';
 import {
 	cachedProfiles,
@@ -49,12 +59,44 @@ let resolver: ReturnType<typeof createActorResolver> | undefined;
 /** Any visitor can name an actor here, so its lookups go only to public names
  *  (`publicNamesNetwork`): a group is never at a did:web or a handle at a private address. */
 export async function resolveGroup(actor: string): Promise<ResolvedGroup | null> {
+	return (await lookUpGroup(actor)).group;
+}
+
+/** Names of the identity resolver's errors that say the account is not there, or is not one that
+ *  can be: asking again would say the same. */
+const NOT_THERE = new Set([
+	'DocumentNotFoundError',
+	'DidNotFoundError',
+	'UnsupportedDidMethodError',
+	'ImproperDidError',
+	'InvalidResolvedHandleError',
+	'AmbiguousHandleError'
+]);
+
+/** Whether a failed lookup could succeed on another try: the network or a server failed, as
+ *  against the account being missing or malformed. Anything unrecognised counts as a failure. */
+function lookupFailed(e: unknown): boolean {
+	for (let at: unknown = e, depth = 0; at instanceof Error && depth < 4; depth++) {
+		if (NOT_THERE.has(at.name)) return false;
+		if (at.name === 'ActorResolutionError' && !(at.cause instanceof Error)) return false;
+		at = at.cause;
+	}
+	return true;
+}
+
+/** `resolveGroup`, saying apart an account that is not found from a lookup that failed. */
+export async function lookUpGroup(
+	actor: string
+): Promise<{ group: ResolvedGroup | null; failed: boolean }> {
 	resolver ??= createActorResolver({ network: publicNamesNetwork() });
 	try {
 		const { did, handle, pds } = await resolver.resolve(actor as ActorIdentifier);
-		return { did, handle: handle === 'handle.invalid' ? null : handle, pds };
-	} catch {
-		return null;
+		return {
+			group: { did, handle: handle === 'handle.invalid' ? null : handle, pds },
+			failed: false
+		};
+	} catch (e) {
+		return { group: null, failed: lookupFailed(e) };
 	}
 }
 
@@ -181,7 +223,7 @@ async function listHeld(origin: string): Promise<string[]> {
 }
 
 /** This site's group host and the accounts it holds, for the list: none held when it did not say. */
-async function home(): Promise<GroupHome | null> {
+export async function home(): Promise<GroupHome | null> {
 	const origin = groupHostOrigin();
 	return origin ? { origin, held: (await heldAtGroupHost()) ?? [] } : null;
 }
@@ -207,10 +249,20 @@ async function listedFor<T>(key: string, read: () => Promise<T>): Promise<T> {
 /** A page of the groups with an event coming, soonest first: see upcomingGroups. Read from the
  *  index's tables directly, in one query, at most once a minute per page. */
 export async function listUpcomingGroups(cursor: string | null = null): Promise<UpcomingPage> {
-	return listedFor(`upcoming:${cursor ?? ''}`, async () => {
+	const page = await listedFor(`upcoming:${cursor ?? ''}`, async () => {
 		const [db, at] = await Promise.all([groupsDatabase(), home()]);
 		return upcomingGroups(db, new Date().toISOString(), cursor, at);
 	});
+	if (!directoryEnabled()) return page;
+	// Cache placement, never directory visibility or a stale public name.
+	const labels = await readGroupLabels(page.groups.map(({ did }) => did));
+	return {
+		...page,
+		groups: page.groups.map((row) => {
+			const label = labels.get(row.did);
+			return { ...row, name: label?.name ?? null, avatar: label?.avatar };
+		})
+	};
 }
 
 /** The servers with declared groups, with how many each has and how many of those have an event
@@ -263,9 +315,23 @@ export async function listDeclaredGroups({
 	};
 }
 
-/** The groups' handles and cached names, read from the database with no network call. */
+/** Current public names only when the directory is on. Keep handle-only
+ * labels if the directory is unavailable, never legacy profile data. */
 export async function readGroupLabels(dids: string[]): Promise<Map<string, GroupLabel>> {
-	return groupLabels(await groupsDatabase(), dids);
+	const db = await groupsDatabase();
+	const labels = await groupLabels(db, dids);
+	if (directoryEnabled()) {
+		const { directoryProfiles } = await import('./directory');
+		const profiles = await directoryProfiles(db, dids);
+		for (const [did, label] of labels) {
+			const profile = profiles.get(did);
+			label.name = profile?.name ?? null;
+			label.description = profile?.description ?? null;
+			// The picture route still requires an independent public citation.
+			if (label.avatar !== profile?.avatar?.cid) delete label.avatar;
+		}
+	}
+	return labels;
 }
 
 export interface GroupPicture {
@@ -328,7 +394,17 @@ export async function readLinkedMeta(
 	groupDid: string,
 	origin: string
 ): Promise<LinkedMeta> {
-	const meta = await groups().group({ did: groupDid, handle }, { origin }).readMeta();
+	if (!groups().allowedOrigin(origin))
+		throw new GroupsError('not-a-group-host', 'Blocked group host');
+	const repo = createSpaceRepo({ did: groupDid, handle }, { context: 'group-session' });
+	const read = async (collection: string) =>
+		(await repo.get(metaSpaceUri(groupDid), collection, SELF_KEY))?.value;
+	const [about, config, policy] = await Promise.all([
+		read(ABOUT_COLLECTION),
+		read(CONFIG_COLLECTION),
+		read(SPACE_POLICY_COLLECTION)
+	]);
+	const meta = metaOf(groupDid, about, config, policy);
 	return { ...shownMeta(meta), joinPolicy: meta.joinPolicy };
 }
 
@@ -343,8 +419,23 @@ export async function readPublicMeta(
 	groupDid: string,
 	origin: string
 ): Promise<GroupMeta | 'closed'> {
-	const meta = await groups().readPublicMeta({ did: groupDid, origin });
-	return meta === null ? 'closed' : shownMeta(meta);
+	const index = groupIndex(origin);
+	const meta = await indexedMeta(index, groupDid);
+	if (meta !== null) return shownMeta(meta);
+	// The index gives anyone the same refusal whatever the reason, so as not to say which spaces
+	// exist. The host is asked for its own, since a copy is dropped for a closed group alone.
+	try {
+		await groupReader(null, { did: groupDid, origin }).get({
+			space: metaSpaceUri(groupDid),
+			repo: groupDid,
+			collection: SPACE_POLICY_COLLECTION,
+			rkey: SELF_KEY
+		});
+	} catch (e) {
+		if (closedToAnyone(e)) return 'closed';
+		throw e;
+	}
+	throw new GroupsError('unavailable', 'The host and the index disagree on a public read');
 }
 
 /** The host's refusal of a read as anyone that says the space is not open to all, or is deleted. */
@@ -361,9 +452,10 @@ export async function readPublicPicture(
 	cid: string
 ): Promise<Uint8Array<ArrayBuffer> | null | 'closed'> {
 	try {
-		return await groups()
-			.publicReader({ did: groupDid, origin })
-			.blob({ space: metaSpaceUri(groupDid), repo: groupDid, cid }, GROUP_PICTURE_BYTES);
+		return await groupReader(null, { did: groupDid, origin }).blob(
+			{ space: metaSpaceUri(groupDid), repo: groupDid, cid },
+			GROUP_PICTURE_BYTES
+		);
 	} catch (e) {
 		if (closedToAnyone(e)) return 'closed';
 		if (isGroupsError(e, 'too-large')) return null;
@@ -412,6 +504,9 @@ export async function syncDeclarationIndex(groupDid: string, inRepo: boolean): P
 	try {
 		if ((await isDeclared(groupDid)) === inRepo) return;
 		await notifyIndex(declarationUri(groupDid));
+		if (!inRepo && directoryEnabled()) {
+			await directoryIndex([]).unlistPublic({ group: groupDid });
+		}
 	} catch (e) {
 		console.warn(`[groups] the index could not be asked for the declaration: ${errorKind(e)}`);
 	}

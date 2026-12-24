@@ -32,11 +32,12 @@ const GROUP_EVENTS_MARGIN_MS = 500;
 /** Their own private events, hosted or answered, for Your events. With groups on and a grant to act
  *  for them in groups, also the members-only events of their groups they are going to or interested
  *  in. `incomplete` when some private ones may be missing: a read failed or ran out of time, or there
- *  were more than were listed; a group's that could not be read are left out without it. Never
- *  rejects, and settles within the wait, since the page streams it. */
+ *  were more than were listed; `groupsUnread` when a group's calendar could not be read, so some of
+ *  its members-only events may be missing. Never rejects, and settles within the wait, since the
+ *  page streams it. */
 async function ownPrivateEvents(
 	caller: CallerSession
-): Promise<{ events: MyPrivateEvent[]; incomplete: boolean }> {
+): Promise<{ events: MyPrivateEvent[]; incomplete: boolean; groupsUnread: boolean }> {
 	const deadline = Date.now() + PRIVATE_EVENTS_WAIT_MS - GROUP_EVENTS_MARGIN_MS;
 	// Kept going past the wait: a Worker cuts off what a response leaves running, which could leave
 	// their session's lock held and stall their next request.
@@ -52,11 +53,17 @@ async function ownPrivateEvents(
 	});
 	try {
 		const found = await Promise.race([reading, late]);
-		if (found !== 'late') return { events: found.events, incomplete: found.incomplete };
-		return { events: [], incomplete: true };
+		if (found !== 'late') {
+			return {
+				events: found.events,
+				incomplete: found.incomplete,
+				groupsUnread: found.groupsUnread
+			};
+		}
+		return { events: [], incomplete: true, groupsUnread: false };
 	} catch (e) {
 		console.error(`[private-events] private events unread for the home page: ${errorKind(e)}`);
-		return { events: [], incomplete: true };
+		return { events: [], incomplete: true, groupsUnread: false };
 	} finally {
 		clearTimeout(timer);
 	}

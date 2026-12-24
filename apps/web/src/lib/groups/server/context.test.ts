@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	readGroupMeta: vi.fn(),
 	repoHasDeclaration: vi.fn(),
 	syncDeclarationIndex: vi.fn(),
+	notifyIndex: vi.fn(),
 	readCachedProfiles: vi.fn(),
 	storeCachedProfile: vi.fn(),
 	readPublicMeta: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('./group', async (actual) => ({
 	readLinkedMeta: mocks.readGroupMeta,
 	repoHasDeclaration: mocks.repoHasDeclaration,
 	syncDeclarationIndex: mocks.syncDeclarationIndex,
+	notifyIndex: mocks.notifyIndex,
 	readCachedProfiles: mocks.readCachedProfiles,
 	storeCachedProfile: mocks.storeCachedProfile,
 	readPublicMeta: mocks.readPublicMeta
@@ -58,9 +60,7 @@ vi.mock('./groups', async (actual) => {
 		groups: () => ({
 			...real.groups(),
 			person: (caller: unknown) => ({
-				isMember: (group: unknown) => mocks.isMember(caller, group),
 				getGroups: (origin: string) => mocks.getGroups(caller, origin),
-				hasConfirmation: (group: unknown) => mocks.hasConfirmation(caller, group),
 				getJoinRequest: async (group: unknown) =>
 					(await mocks.requestWaiting(caller, group)) ? { member: caller } : null
 			})
@@ -71,10 +71,13 @@ vi.mock('./groups', async (actual) => {
 import {
 	GROUP_NOT_FOUND,
 	GROUP_UNCHECKED,
+	forgetMissedDeclarations,
 	groupHome,
 	groupHostSite,
 	groupView,
 	LINKED_READ_LIMIT_MS,
+	MISSED_DECLARATION_MS,
+	MISSED_DECLARATIONS_MAX,
 	PUBLIC_READ_LIMIT_MS,
 	requireGroupWriter,
 	requireLinkedAbilities,
@@ -134,6 +137,7 @@ const linkedSession = (scope = ADMIN_SCOPE, aud = 'https://host.example') => ({
 const resolved = { did: GROUP, handle: 'knit.example', pds: 'https://host.example' };
 const meta = { profile: { name: 'Knitters', description: 'Yarn' }, public: true };
 beforeEach(() => {
+	forgetMissedDeclarations();
 	vi.resetAllMocks();
 	Object.assign(env, { GROUP_HOST_URL: 'https://host.example' });
 	Reflect.deleteProperty(env, 'GROUP_HOSTS_BLOCKED');
@@ -315,6 +319,98 @@ describe('groupView for a visitor, reading a declared group as anyone', () => {
 
 		mocks.isDeclared.mockResolvedValue(true);
 		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
+	});
+});
+
+describe('groupView for a group the index may not hold yet', () => {
+	const DECLARATION_URI = `at://${GROUP}/org.atgrp.declaration/self`;
+
+	it('asks the index for the declaration once, and shows the group it then holds', async () => {
+		mocks.isDeclared.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		mocks.readPublicMeta.mockResolvedValue(meta);
+		expect(await groupView(GROUP, null)).toMatchObject({ name: 'Knitters' });
+		expect(mocks.notifyIndex).toHaveBeenCalledExactlyOnceWith(DECLARATION_URI);
+		expect(mocks.isDeclared).toHaveBeenCalledTimes(2);
+	});
+
+	it('does not ask for a group the index already holds', async () => {
+		mocks.isDeclared.mockResolvedValue(true);
+		await groupView(GROUP, null);
+		expect(mocks.notifyIndex).not.toHaveBeenCalled();
+	});
+
+	it('is still not found for a concealed group, which has no declaration to find', async () => {
+		mocks.isDeclared.mockResolvedValue(false);
+		for (const caller of [null, ALICE]) {
+			await expect(groupView(GROUP, caller)).rejects.toMatchObject({
+				status: 404,
+				body: { message: GROUP_NOT_FOUND }
+			});
+		}
+		// The second view, by anyone, does not ask again.
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+		expect(mocks.readPublicMeta).not.toHaveBeenCalled();
+		expect(mocks.readCachedProfiles).not.toHaveBeenCalled();
+	});
+
+	it('asks again for a group still not found only after ten minutes, and not for each view', async () => {
+		vi.useFakeTimers();
+		try {
+			mocks.isDeclared.mockResolvedValue(false);
+			for (let view = 0; view < 3; view++) {
+				await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			}
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+			expect(mocks.isDeclared).toHaveBeenCalledTimes(4);
+
+			vi.advanceTimersByTime(MISSED_DECLARATION_MS - 1);
+			await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+
+			vi.advanceTimersByTime(1);
+			await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+			expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('remembers a miss for another group separately, and keeps at most a bounded number', async () => {
+		mocks.isDeclared.mockResolvedValue(false);
+		const other = 'did:plc:otherotherotherother';
+		mocks.resolveGroup.mockImplementation(async (actor: string) => ({
+			...resolved,
+			did: actor === other ? other : GROUP
+		}));
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		await expect(groupView(other, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+		await expect(groupView(other, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(2);
+
+		// Past the bound the oldest is forgotten first.
+		for (let n = 0; n < MISSED_DECLARATIONS_MAX; n++) {
+			const did = `did:plc:fill${n}`;
+			mocks.resolveGroup.mockResolvedValue({ ...resolved, did });
+			await expect(groupView(did, null)).rejects.toMatchObject({ status: 404 });
+		}
+		mocks.notifyIndex.mockClear();
+		mocks.resolveGroup.mockResolvedValue(resolved);
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not ask for a group at a host this site does not ask', async () => {
+		Object.assign(env, { GROUP_HOSTS_BLOCKED: 'https://host.example' });
+		mocks.isDeclared.mockResolvedValue(false);
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 404 });
+		expect(mocks.notifyIndex).not.toHaveBeenCalled();
+	});
+
+	it('answers 503 when the index cannot say after it was asked', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		mocks.isDeclared.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('index down'));
+		await expect(groupView(GROUP, null)).rejects.toMatchObject({ status: 503 });
 	});
 });
 
@@ -716,6 +812,19 @@ describe.each([
 	['requireGroupWriter', requireGroupWriter],
 	['requireLinkedAbilities', requireLinkedAbilities]
 ])('%s', (_, requireLink) => {
+	it.each([
+		['not-a-host', 404],
+		['unknown', 503]
+	] as const)(
+		'refuses a matching OAuth audience when the host check returns %s',
+		async (check, status) => {
+			mocks.groupSession.mockResolvedValue(linkedSession());
+			mocks.groupHostCheck.mockResolvedValue(check);
+			await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject({ status });
+			expect(mocks.groupHostCheck).toHaveBeenCalledWith(resolved.pds);
+		}
+	);
+
 	it('is the same 404 without a linked session', async () => {
 		const notFound = { status: 404, body: { message: GROUP_NOT_FOUND } };
 		await expect(requireLink(GROUP, ALICE)).rejects.toMatchObject(notFound);
@@ -904,6 +1013,20 @@ describe('groupView for a person with their own group permissions', () => {
 		expect(await groupView(GROUP, ALICE, person())).toMatchObject({ requested: false });
 		expect(warned).toHaveBeenCalledOnce();
 	});
+
+	it.each([
+		[['admin', 'member'], true, true],
+		[['member'], true, false],
+		// A member whose record names no role is one still.
+		[[], true, false],
+		[false, false, false]
+	])(
+		'tells an admin from a member by the roles the host keeps: %j',
+		async (roles, member, admin) => {
+			mocks.isMember.mockResolvedValue(roles);
+			expect(await groupView(GROUP, ALICE, person())).toMatchObject({ member, admin });
+		}
+	);
 
 	it('reads no confirmation for a member whose sign-in cannot write it', async () => {
 		mocks.isMember.mockResolvedValue(true);
@@ -1164,6 +1287,7 @@ describe('groupView for a person with their own group permissions', () => {
 			mocks.resolveGroup.mockResolvedValue({ ...resolved, pds });
 			expect(await groupView(GROUP, ALICE, person())).toMatchObject({
 				personal: null,
+				hostSite: null,
 				canAct: false,
 				askAccess: false
 			});
@@ -1177,3 +1301,13 @@ describe('groupView for a person with their own group permissions', () => {
 		}
 	);
 });
+
+vi.mock('./projection', () => ({
+	groupIndex: (origin: string) => origin,
+	indexedRoles: async (_: string, group: unknown, caller: unknown) => {
+		const answer = await mocks.isMember(caller, group);
+		return Array.isArray(answer) ? answer : answer ? ['member'] : null;
+	}
+}));
+
+vi.mock('./confirmation', () => ({ hasConfirmation: mocks.hasConfirmation }));

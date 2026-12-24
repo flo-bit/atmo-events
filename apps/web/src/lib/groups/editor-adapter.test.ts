@@ -16,7 +16,7 @@ import { ROLE_REFUSED } from './refusals';
 
 const GROUP = 'did:plc:group';
 const viewer = groupViewer({ did: GROUP, handle: 'knit.example', name: 'Knitters' });
-const NO_IMAGE = 'A members-only event takes no image, so nothing was saved.';
+const NO_IMAGE = "A picture on this event can't be used here, so nothing was saved.";
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -68,13 +68,14 @@ describe('the group editor adapter', () => {
 		}
 	});
 
-	it('writes a members-only event to where it is, with no image, listing or index', async () => {
+	it('writes a members-only event to where it is, with an image to the group, but no listing or index', async () => {
 		mocks.putGroupEvent.mockResolvedValue({ uri: 'at:space/u', cid: 'c' });
+		mocks.uploadGroupBlob.mockResolvedValue({ $type: 'blob' });
 		const adapter = createGroupAdapter(GROUP, viewer, undefined, 'members');
 		expect(adapter.features).toEqual({
 			delete: true,
 			recurring: false,
-			images: false,
+			images: true,
 			visibility: false
 		});
 		expect(adapter.linkedRecords).toBeUndefined();
@@ -88,7 +89,13 @@ describe('the group editor adapter', () => {
 			[{ ...sent, record: {} }]
 		]);
 		expect(mocks.deleteGroupEvent).toHaveBeenCalledWith(sent);
-		await expect(adapter.uploadBlob(new Blob([new Uint8Array([1])]))).rejects.toThrow();
-		expect(mocks.uploadGroupBlob).not.toHaveBeenCalled();
+		// The picture goes to the group as a public event's does; only the record that cites it, in
+		// the calendar space, decides who may read it.
+		await adapter.uploadBlob(new Blob([new Uint8Array([1])], { type: 'image/png' }));
+		expect(mocks.uploadGroupBlob).toHaveBeenCalledWith({
+			groupDid: GROUP,
+			bytes: [1],
+			mimeType: 'image/png'
+		});
 	});
 });

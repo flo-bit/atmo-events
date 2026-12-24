@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { spaceRecordUri } from '@atmo-dev/groups/ids';
-import { confirmMembership, writeConfirmation } from './confirmation';
+import { hasConfirmation, confirmMembership, writeConfirmation } from './confirmation';
 import type { XrpcHandle } from './xrpc';
 
 const ALICE = 'did:plc:alice';
@@ -67,4 +67,20 @@ describe("a member's confirmation", () => {
 		await expect(confirmMembership(failing, AT)).resolves.toBeUndefined();
 		expect(failing.handle).toHaveBeenCalledOnce();
 	});
+});
+
+it('reads only the signed-in member’s own confirmation for this group', async () => {
+	const person = member();
+	expect(await hasConfirmation(person, AT)).toBe(true);
+	const url = new URL(person.handle.mock.calls[0][0], AT.origin);
+	expect(Object.fromEntries(url.searchParams)).toEqual({
+		space: MEMBERS,
+		repo: ALICE,
+		collection: 'org.atgrp.confirmation',
+		rkey: 'self'
+	});
+	const missing = member(undefined, () =>
+		Response.json({ error: 'RecordNotFound' }, { status: 400 })
+	);
+	expect(await hasConfirmation(missing, AT)).toBe(false);
 });

@@ -69,7 +69,16 @@
 			"database_id": "bef06467-d9f2-40fc-9b18-431b3ae43e7b",
 			"migrations_dir": "migrations/invites"
 		}
-		// Off until the database exists: without SPACES_DB, private events are read live from
+		// Required before GROUPS=true or setting GROUP_HOST_URL. Give Groups its own
+		// private D1 database and set the SPACES_CREDENTIAL_ENCRYPTION_KEY secret.
+		// Use a new empty v5 database, separate from SPACES_DB. See docs/groups-rollout.md
+		// before switching databases or repairing interrupted leaves.
+		// , {
+		//   "binding": "GROUPS_DB",
+		//   "database_name": "atmo-events-groups",
+		//   "database_id": "<dedicated D1 database id>"
+		// }
+		// Spaces 0.9 needs a new empty v5 database here too. Without SPACES_DB, read live from
 		// each PDS, as before, even with PRIVATE_EVENTS_PROJECTION = "on". To turn the projection
 		// on, Florian runs `wrangler d1 create atmo-events-spaces`, puts its id in below, and
 		// uncomments the entry, with the comma before it.

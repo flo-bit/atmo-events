@@ -46,7 +46,6 @@ vi.mock('#lib/server/profile-counts.js', () => ({ getProfileCounts: mocks.getPro
 vi.mock('#lib/contrail/index.js', () => ({ getServerClient: () => ({}) }));
 
 import {
-	CALENDAR_LISTING_SCOPE,
 	CONFIRMED_GROUPS_SCOPE,
 	JOIN_REQUEST_SCOPE,
 	YOUR_GROUPS_SCOPE
@@ -216,12 +215,7 @@ describe('a group page', () => {
 		mocks.groupView.mockResolvedValue({ did: GROUP, name: 'Knitters', askAccess: false });
 		mocks.callerSession.mockResolvedValue(granted(before));
 		expect(await load(request('', ALICE))).toMatchObject({ access: null, joinAsks: true });
-		// Nor of one granted before the calendar's listing at the group's host was asked.
 		mocks.callerSession.mockResolvedValue(granted([...before, CONFIRMED_GROUPS_SCOPE]));
-		expect((await load(request('', ALICE))).joinAsks).toBe(true);
-		mocks.callerSession.mockResolvedValue(
-			granted([...before, CONFIRMED_GROUPS_SCOPE, CALENDAR_LISTING_SCOPE])
-		);
 		expect((await load(request('', ALICE))).joinAsks).toBe(false);
 	});
 });
@@ -307,6 +301,32 @@ describe("a group page's members-only events", () => {
 		expect(page).toMatchObject({ access: null, calendar: null });
 	});
 
+	it.each([
+		['can no longer read them', async () => false],
+		[
+			'cannot be confirmed to',
+			async () => {
+				throw new Error('database busy');
+			}
+		]
+	])(
+		'are left off the page for a member who %s once the rest of it is read',
+		async (_why, still) => {
+			vi.spyOn(console, 'error').mockImplementation(() => {});
+			viewing(MEMBER_SCOPE, { member: true });
+			mocks.listMembersOnlyEvents.mockResolvedValue({ ...LIST, still });
+			expect((await load(request('', ALICE))).membersOnly).toBeNull();
+		}
+	);
+
+	it('are listed for a member whose read still holds once the rest of the page is read', async () => {
+		viewing(MEMBER_SCOPE, { member: true });
+		const still = vi.fn(async () => true);
+		mocks.listMembersOnlyEvents.mockResolvedValue({ ...LIST, still });
+		expect((await load(request('', ALICE))).membersOnly).toMatchObject({ events: [SUPPER] });
+		expect(still).toHaveBeenCalledOnce();
+	});
+
 	it("name who posted members' own events from atmo's index alone", async () => {
 		const DANA = 'did:plc:dana';
 		const ERIN = 'did:plc:erin';
@@ -344,6 +364,28 @@ describe("a group page's members-only events", () => {
 		if (list instanceof Error) mocks.listMembersOnlyEvents.mockRejectedValue(list);
 		else mocks.listMembersOnlyEvents.mockResolvedValue(list);
 		expect((await load(request('', ALICE))).membersOnly).toMatchObject(shown);
+	});
+
+	it.each([
+		['missing', [], null],
+		['missing', [SUPPER], { events: [SUPPER] }],
+		['ready', [], { events: [], privacy: 'unknown', membersPartial: true }]
+	])('say nothing of a calendar not made: %s, with %j', async (state, events, shown) => {
+		viewing('atproto', {
+			member: true,
+			linked: { can: { turnOnMembersOnly: true, membersOnly: true } }
+		});
+		mocks.readCalendarSpace.mockResolvedValue({ state, posters: [] });
+		mocks.listMembersOnlyEvents.mockResolvedValue({
+			events,
+			cutOff: false,
+			membersPartial: true,
+			privacy: 'unknown'
+		});
+		const page = await load(request('', ALICE));
+		expect(page.calendar).toBe(state);
+		if (shown) expect(page.membersOnly).toMatchObject(shown);
+		else expect(page.membersOnly).toBeNull();
 	});
 
 	it.each([

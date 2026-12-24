@@ -1,10 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-	CALENDAR_LISTING_SCOPE,
 	CONFIRMED_GROUPS_SCOPE,
 	grantsRepoWrites,
 	groupAbilities,
-	holdsCalendarListing,
 	holdsConfirmationGrant,
 	holdsConfirmedGroups,
 	holdsMetaRead,
@@ -15,7 +13,10 @@ import {
 	PARTICIPATE_SCOPES,
 	YOUR_GROUPS_SCOPE,
 	JOIN_REQUEST_SCOPE,
-	holdsJoin
+	holdsJoin,
+	holdsMemberEventGrant,
+	MEMBER_EVENT_SCOPE,
+	GROUP_PERSON_SCOPES
 } from './scopes';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 
@@ -193,11 +194,7 @@ describe("a person's group permissions, as asked", () => {
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 			'space:org.atgrp.members?authority=*&action=read_self'
 		]);
-		expect(JOIN_SCOPES).toEqual([
-			...PARTICIPATE_SCOPES,
-			GUEST_SCOPE,
-			'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
-		]);
+		expect(JOIN_SCOPES).toEqual([...PARTICIPATE_SCOPES, GUEST_SCOPE]);
 		// A granted scope that still names the set is read as the grants the set lists
 		// (@atmo-dev/groups), though a PDS hands it back expanded.
 		expect(holdsParticipate(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(true);
@@ -284,20 +281,9 @@ describe("a person's group permissions, as their PDS granted them", () => {
 	});
 });
 
-describe("a calendar's listing at the group's host", () => {
-	it('is held only by a sign-in granted it by name: the participate set does not bring it', () => {
-		expect(holdsCalendarListing(PARTICIPATE_EXPANDED)).toBe(false);
-		expect(holdsCalendarListing(['atproto', ...PARTICIPATE_SCOPES].join(' '))).toBe(false);
-		expect(holdsCalendarListing(`${PARTICIPATE_EXPANDED} ${CALENDAR_LISTING_SCOPE}`)).toBe(true);
-		// A group page asks no one for it again: a sign-in granted before it was asked reads each
-		// member's repo.
-		expect(holdsParticipate(PARTICIPATE_EXPANDED)).toBe(true);
-	});
-});
-
 describe('what joining asks for', () => {
 	/** What it asks beyond the group permissions, which a sign-in granted before it was asked lacks. */
-	const LATER = [GUEST_SCOPE, CONFIRMED_GROUPS_SCOPE, CALENDAR_LISTING_SCOPE];
+	const LATER = [GUEST_SCOPE, CONFIRMED_GROUPS_SCOPE];
 
 	it('is held by a sign-in granted all of it, the group permissions one by one or as a PDS hands them back', () => {
 		expect(holdsJoin(['atproto', ...ONE_BY_ONE, ...LATER].join(' '))).toBe(true);
@@ -312,4 +298,34 @@ describe('what joining asks for', () => {
 			expect(holdsJoin(before)).toBe(false);
 		}
 	);
+});
+
+describe("what writing a member's own events in a group's calendar asks for", () => {
+	const ALICE = 'did:plc:alice';
+	const held = (...scopes: string[]) => holdsMemberEventGrant(scopes.join(' '), GROUP, ALICE);
+
+	it("is held by the grant, and declared with the person's others, but not part of joining", () => {
+		expect(held('atproto', MEMBER_EVENT_SCOPE)).toBe(true);
+		expect(GROUP_PERSON_SCOPES).toContain(MEMBER_EVENT_SCOPE);
+		expect(JOIN_SCOPES).not.toContain(MEMBER_EVENT_SCOPE);
+	});
+
+	it('is not held by the RSVP grant alone, the event grant of their own calendars, or one that cannot write', () => {
+		expect(held('atproto', GUEST_SCOPE)).toBe(false);
+		expect(
+			held(
+				'space:community.lexicon.calendar.collection?authority=self&collection=community.lexicon.calendar.event&action=read&action=create&action=update&action=delete'
+			)
+		).toBe(false);
+		expect(held(MEMBER_EVENT_SCOPE.replace(/&action=(create|update)/g, ''))).toBe(false);
+		expect(
+			held(
+				MEMBER_EVENT_SCOPE.replace(
+					'collection=community.lexicon.calendar.event',
+					'collection=community.lexicon.calendar.rsvp'
+				)
+			)
+		).toBe(false);
+		expect(held(MEMBER_EVENT_SCOPE.replace('skey=self', 'skey=other'))).toBe(false);
+	});
 });

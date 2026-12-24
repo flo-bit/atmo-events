@@ -9,6 +9,7 @@ import {
 } from '#lib/contrail.js';
 import { hasEnded } from '#lib/past-events.js';
 import { getProfileCounts } from '#lib/server/profile-counts.js';
+import { readsOfThisRequest } from '#lib/groups/server/request-reads.js';
 import { holdsJoin } from '#lib/groups/scopes.js';
 import { groupAccess } from '#lib/groups/permissions-asked.js';
 import {
@@ -160,7 +161,8 @@ async function postedBy(
  *  any or not; and null when the host lets neither read the calendar space, or it is not there. */
 async function membersOnlySlice(
 	group: GroupView,
-	person: CallerSession | null
+	person: CallerSession | null,
+	checks: (() => Promise<boolean>)[]
 ): Promise<MembersOnlySlice | 'ungranted' | null> {
 	const own = person && group.member === true && holdsGuestGrant(person.scope) ? person : null;
 	const link = !own && group.linked?.can.membersOnly && person ? person.did : null;
@@ -196,6 +198,7 @@ async function membersOnlySlice(
 			}
 		}
 		if (!list || list === 'ungranted') return list || null;
+		if (list.still) checks.push(list.still);
 		const stoppedAt = list.cutOff ? MEMBERS_ONLY_LIST_LIMIT : null;
 		const events = upcoming(list.events);
 		return {
@@ -219,13 +222,25 @@ async function membersOnlySlice(
 	}
 }
 
+/** Whether every read behind the page's members-only events still holds. A check that fails
+ *  counts as a no. */
+async function stillReadable(checks: (() => Promise<boolean>)[]): Promise<boolean> {
+	try {
+		return (await Promise.all(checks.map((check) => check()))).every(Boolean);
+	} catch (e) {
+		console.error(`[groups] members-only events not confirmed for a group page: ${errorKind(e)}`);
+		return false;
+	}
+}
+
 /** As many of each kind of event as a person's profile shows of theirs. */
 const PREVIEW_LIMIT = 6;
 
 /** The group's public events, read as a person's profile reads theirs: those under way, those
  *  coming and those past, a few of each, and how many it has made. */
 async function hostedEvents(actor: ActorIdentifier) {
-	const client = getServerClient(env.DB);
+	// The three event lists read the same things in the same turns: each turn is one query.
+	const client = getServerClient(env.DB, { shareReads: true });
 	const now = new Date().toISOString();
 	const authored = (order: 'asc' | 'desc') =>
 		listAuthoredEventsFromContrail(client, {
@@ -303,15 +318,21 @@ export async function load({ params, locals, url, setHeaders }) {
 	const group = await groupView(params.actor, locals.did, person);
 	/** A member whose own sign-in can't open members-only events. */
 	const needsGuest = group.member === true && person !== null && !holdsGuestGrant(person.scope);
-	const [events, eventCounts, slice, calendar] = await Promise.all([
+	const checks: (() => Promise<boolean>)[] = [];
+	const [events, eventCounts, read, calendar] = await Promise.all([
 		hostedEvents(group.did as ActorIdentifier),
-		getProfileCounts(env.DB, group.did),
-		membersOnlySlice(group, person),
+		getProfileCounts(readsOfThisRequest(env.DB), group.did),
+		membersOnlySlice(group, person, checks),
 		calendarState(group, locals.did, person)
 	]);
+	// Names and the page's other reads were awaited since the list was read: a member removed
+	// meanwhile, or one whose read can no longer be confirmed, is shown none of it.
+	const slice = (await stillReadable(checks)) ? read : null;
 	// Or one whose own server refused what their sign-in grants.
 	const forMembersOnly = needsGuest || slice === 'ungranted';
-	const membersOnly = slice === 'ungranted' ? null : slice;
+	// With no calendar made, there is nothing to say of one: not that it is empty, nor unchecked.
+	const noCalendar = calendar === 'missing' && slice !== 'ungranted' && !slice?.events.length;
+	const membersOnly = slice === 'ungranted' || noCalendar ? null : slice;
 	const access =
 		(group.askAccess || forMembersOnly) && person ? groupAccess(url, person.did) : null;
 	const link = url.searchParams.get('link');

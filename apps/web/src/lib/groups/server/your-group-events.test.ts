@@ -7,7 +7,6 @@ import {
 	event,
 	fakeCalendar,
 	GROUP,
-	LISTING_SCOPE,
 	READY_POLICY
 } from './__fixtures__/group-calendar';
 import { memoryKV } from './__fixtures__/kv';
@@ -16,6 +15,10 @@ import { forgetGroups } from './groups';
 let calendar: ReturnType<typeof fakeCalendar>;
 /** A group whose host never answers. */
 const SLOW = 'did:plc:slowgroup';
+/** A group whose identity lookup fails (the network), and one that has no such account. */
+const LOOKUP_FAILS = 'did:plc:lookupfails';
+const NO_ACCOUNT = 'did:plc:noaccount';
+const spaceOf = (did: string) => `at:space/${did}/community.lexicon.calendar.collection/self`;
 /** Every request sent, by its address. */
 const asked: URL[] = [];
 /** Awaited before each request is answered. */
@@ -46,17 +49,38 @@ vi.mock('@svelte-atproto/oauth/network', async () => {
 		createDidDocumentResolver: () => ({ resolve: async (did: string) => didDocument(did) }),
 		createHandleResolver: () => ({ resolve: async () => null }),
 		createActorResolver: () => ({
-			resolve: async (did: string) => ({
-				did,
-				handle: did === GROUP ? 'knitters.example.com' : 'handle.invalid',
-				pds: isGroup(did) ? HOST : MEMBER_PDS
-			})
+			resolve: async (did: string) => {
+				// As the identity resolver fails: its own error, wrapping what went wrong.
+				const failed = (cause: string) =>
+					Object.assign(
+						new Error('failed to resolve did document', {
+							cause: Object.assign(new Error(cause), { name: cause })
+						}),
+						{
+							name: 'ActorResolutionError'
+						}
+					);
+				if (did === 'did:plc:lookupfails') throw failed('FailedDocumentResolutionError');
+				if (did === 'did:plc:noaccount') throw failed('DocumentNotFoundError');
+				return {
+					did,
+					handle: did === GROUP ? 'knitters.example.com' : 'handle.invalid',
+					pds: isGroup(did) ? HOST : MEMBER_PDS
+				};
+			}
 		})
 	};
 });
 /** The group's public name as atmo has it, or null where it has none. */
 let publicName: string | null;
-vi.mock('./known-group', () => ({ groupHostName: async () => publicName }));
+/** The database refuses the read that follows the calendar's, as past the Free plan's 50 queries. */
+let databaseRefuses = false;
+vi.mock('./known-group', () => ({
+	groupHostName: async () => {
+		if (databaseRefuses) throw new Error('D1 refused: too many queries');
+		return publicName;
+	}
+}));
 
 const { myGroupEvents } = await import('./your-group-events');
 
@@ -80,6 +104,7 @@ const read = async (spaces = [CALENDAR], deadline = Infinity, keepGoing?: () => 
 
 beforeEach(() => {
 	publicName = 'Knitters';
+	databaseRefuses = false;
 	asked.length = 0;
 	beforeAnswer = async () => {};
 	forgetGroups();
@@ -123,7 +148,7 @@ describe("a member's own members-only events, for Your events", () => {
 		calendar.state.sent.length = 0;
 		const own = `at:space/${MEMBER}/community.lexicon.calendar.collection/self`;
 		const other = `at:space/${GROUP}/org.atgrp.members/self`;
-		expect(await read([own, other])).toEqual([]);
+		expect(await readAll([own, other])).toEqual({ events: [], cutOff: false, unread: false });
 		expect(calendar.state.sent).toEqual([]);
 	});
 
@@ -174,14 +199,68 @@ describe("a member's own members-only events, for Your events", () => {
 		expect(found).toHaveLength(3);
 	});
 
-	it('stops listing them once the member has left the group or lost access', async () => {
+	it('stops listing them once the member has left the group or lost access, with nothing said to be missing', async () => {
 		calendar.state.readers.delete(MEMBER);
-		expect(await read()).toEqual([]);
+		expect(await readAll()).toEqual({ events: [], cutOff: false, unread: false });
+	});
+
+	it('says a group could not be read when its read fails, rather than that it has none', async () => {
+		expect(await readAll()).toMatchObject({ unread: false });
+		databaseRefuses = true;
+		expect(await readAll()).toEqual({ events: [], cutOff: false, unread: true });
+	});
+
+	it('says a group could not be read when its identity lookup fails, but not when it has no account', async () => {
+		expect(await readAll([spaceOf(LOOKUP_FAILS)])).toEqual({
+			events: [],
+			cutOff: false,
+			unread: true
+		});
+		expect(await readAll([spaceOf(NO_ACCOUNT)])).toEqual({
+			events: [],
+			cutOff: false,
+			unread: false
+		});
+		// The rest is still listed beside one that could not be looked up.
+		const both = await readAll([CALENDAR, spaceOf(LOOKUP_FAILS)]);
+		expect(both.unread).toBe(true);
+		expect(both.events).toHaveLength(2);
+	});
+
+	it('says a group could not be read when the index cannot say at the final check, and lists none of its events', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const found = await readAll([CALENDAR, slow], Date.now() + 200, () => {
+			calendar.state.indexUnavailable = true;
+		});
+		expect(found).toEqual({ events: [], cutOff: false, unread: true });
+	});
+
+	it('says a group could not be read when it is too slow, and lists the rest', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const result = await readAll([slow, CALENDAR], Date.now() + 200, () => {});
+		expect(result.unread).toBe(true);
+		expect(result.events).toHaveLength(2);
 	});
 
 	it('leaves out an event the group has since taken down', async () => {
 		calendar.state.events.delete('3lsupper');
 		expect((await read()).map(({ event }) => event.name)).toEqual(['Members picnic']);
+	});
+
+	it('drops an earlier result when access is lost while waiting for a slower group', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const found = await read([CALENDAR, slow], Date.now() + 200, () => {
+			calendar.state.readers.clear();
+		});
+		expect(found).toEqual([]);
+	});
+
+	it('says it could not be read, not that there are none, when the calendar changes while waiting for a slower group', async () => {
+		const slow = `at:space/${SLOW}/community.lexicon.calendar.collection/self`;
+		const found = await readAll([CALENDAR, slow], Date.now() + 200, () => {
+			calendar.state.revision = 'after a write';
+		});
+		expect(found).toMatchObject({ events: [], unread: true });
 	});
 
 	it('leaves out a group that is too slow, and shows the rest by the deadline', async () => {
@@ -194,116 +273,12 @@ describe("a member's own members-only events, for Your events", () => {
 		]);
 		expect(keepGoing).toHaveBeenCalledOnce();
 	});
-
-	it('reads a few events at a time, and starts none once the deadline has passed', async () => {
-		for (let i = 0; i < 24; i++) {
-			calendar.state.events.set(`3lmany${i}`, event(`Many ${i}`));
-			answer(`3lmany${i}`, 'going');
-		}
-		let inFlight = 0;
-		let most = 0;
-		let started = 0;
-		beforeAnswer = async (input) => {
-			const url = decodeURIComponent(String(input));
-			if (!url.includes('getRecord') || !url.includes('calendar.event')) return;
-			started++;
-			most = Math.max(most, ++inFlight);
-			await new Promise((resolve) => setTimeout(resolve, 30));
-			inFlight--;
-		};
-		const keepGoing = vi.fn();
-		await read([CALENDAR], Date.now() + 100, keepGoing);
-		// What was running at the deadline finishes, and nothing more is started.
-		await keepGoing.mock.calls[0]?.[0];
-		expect(most).toBe(4);
-		expect(started).toBeLessThan(26);
-	});
 });
 
-describe("a member's own members-only events, from the host's listing of the calendar", () => {
-	const LISTING = 'org.atgrp.internal.listSpaceRecords';
-	const ALICE = 'did:plc:alice';
-	const lister = () => ({ ...member(), scope: LISTING_SCOPE });
-	const listed = async () => (await myGroupEvents(lister(), [CALENDAR], Infinity)).events;
-	/** Events read one by one from a repo, and the authority's list of writers. */
-	const repoReads = () =>
-		asked.filter(
-			(url) =>
-				url.pathname.endsWith('listWriters') ||
-				(url.pathname.endsWith('getRecord') &&
-					url.searchParams.get('collection') === 'community.lexicon.calendar.event')
-		);
-	const answersWalk = () => {
-		calendar.state.memberEvents.set(`${ALICE}/3lwalk`, event('Walk'));
-		calendar.state.rsvps.set(`${MEMBER}/3lwalkanswer`, {
-			$type: RSVP,
-			status: `${RSVP}#going`,
-			subject: { uri: membersOnlyEventUri(GROUP, '3lwalk', CALENDAR, ALICE), cid: ANSWER_CID }
-		});
+vi.mock('./projection', async (actual) => {
+	const { projectedCalendar } = await import('./__fixtures__/projected-calendar');
+	return {
+		...(await actual<typeof import('./projection')>()),
+		groupIndex: () => projectedCalendar(calendar.state)
 	};
-
-	it("are the group's and members' they answered, in one read of the calendar's events", async () => {
-		answersWalk();
-		const found = await listed();
-		expect(found.map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members supper',
-			'Walk'
-		]);
-		expect(found.find(({ event }) => event.did === ALICE)).toMatchObject({
-			href: `/groups/${GROUP}/events/${ALICE}/3lwalk`,
-			group: { name: 'Knitters' }
-		});
-		expect(asked.filter((url) => url.pathname.endsWith(LISTING))).toHaveLength(1);
-		expect(repoReads()).toEqual([]);
-	});
-
-	it('leave out one taken down since, and one in a repo the calendar no longer lets write', async () => {
-		answersWalk();
-		calendar.state.events.delete('3lsupper');
-		calendar.state.offWriters.add(ALICE);
-		expect((await listed()).map(({ event }) => event.name)).toEqual(['Members picnic']);
-	});
-
-	it('reads one they answered from its repo when the calendar holds more events than are listed', async () => {
-		answersWalk();
-		// Newer than the three they answered, which the listing then stops short of.
-		for (let i = 0; i < 500; i++) calendar.state.events.set(`3lnew${i}`, event(`Newer ${i}`));
-		const found = await myGroupEvents(lister(), [CALENDAR], Infinity);
-		expect(found.events.map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members supper',
-			'Walk'
-		]);
-		expect(found.cutOff).toBe(false);
-		expect(repoReads().length).toBeGreaterThan(0);
-	});
-
-	it('are none once the host keeps them out, with no repo read instead', async () => {
-		// Their own answers are still theirs to read; the calendar's events are not.
-		const honest = calendar.fetch;
-		calendar.fetch = async (input, init) =>
-			String(input).includes(LISTING)
-				? Response.json({ error: 'NotAuthorized' }, { status: 401 })
-				: honest(input, init);
-		expect(await listed()).toEqual([]);
-		expect(repoReads()).toEqual([]);
-	});
-
-	it.each([
-		['a host that has no such method', () => (calendar.state.listing = false)],
-		[
-			'a person whose own server will not vouch for it',
-			() => calendar.state.noListingAuth.add(MEMBER)
-		]
-	])('are read one by one instead for %s', async (_, given) => {
-		answersWalk();
-		given();
-		expect((await listed()).map(({ event }) => event.name).sort()).toEqual([
-			'Members picnic',
-			'Members supper',
-			'Walk'
-		]);
-		expect(repoReads().length).toBeGreaterThan(0);
-	});
 });

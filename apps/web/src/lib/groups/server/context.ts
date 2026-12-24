@@ -2,10 +2,13 @@
 // a group. A visitor sees a group only through its declaration; a person the group host lets
 // read its meta space sees it with their own access; someone who linked it sees it as the
 // group does. Every refusal is the same 404.
+import { hasConfirmation } from './confirmation';
+import { groupIndex, indexedRoles } from './projection';
 import { waitUntil } from 'cloudflare:workers';
 import { error } from '@sveltejs/kit';
 import type { OAuthSession } from '@atcute/oauth-node-client';
 import { isRefusal, type GroupAt } from '@atmo-dev/groups';
+import { ADMIN_ROLE } from '@atmo-dev/groups/ids';
 import type { CallerSession } from '#lib/private-events/server/caller.js';
 import {
 	ACTOR_GROUPS_NSID,
@@ -21,6 +24,7 @@ import {
 	isDeclared,
 	linkHost,
 	linkStillAtHost,
+	notifyIndex,
 	readCachedProfiles,
 	readLinkedMeta,
 	readPublicMeta,
@@ -35,7 +39,7 @@ import {
 	type ResolvedGroup
 } from './group';
 import { PROFILE_FRESH_MS } from './declared';
-import { groupPicturePath } from '../ids';
+import { declarationUri, groupPicturePath } from '../ids';
 import { requireGroupsEnabled } from './enabled';
 import { ACTOR_GROUPS_MAX, groups } from './groups';
 import { groupHostCheck } from './host-api';
@@ -102,6 +106,8 @@ export interface GroupView {
 	unchecked: boolean;
 	/** Whether the host's records count the caller a member; null when they could not be read. */
 	member: boolean | null;
+	/** Whether the roles they hold there include the admin one. */
+	admin: boolean;
 	/** For a member whose sign-in may write it: whether their own confirmation is there. Null for
 	 *  anyone else, and when it could not be read. */
 	confirmed: boolean | null;
@@ -219,15 +225,16 @@ async function knowsGroup(
 	return listed === true || listed === null;
 }
 
-/** Whether the person is a member. An ambiguous refusal of the members space is settled by the
- *  host's own list of their groups, so a brief failure never shows a member a Join button: null,
- *  could not tell, unless the list says they are not in it. */
+/** The roles the person holds, or false for someone who is not a member. An ambiguous refusal of
+ *  the members space is settled by the host's own list of their groups, so a brief failure never
+ *  shows a member a Join button: null, could not tell, unless the list says they are not in it. */
 async function membershipOf(
 	caller: CallerSession,
 	group: GroupAt
-): Promise<boolean | null | 'no-permission'> {
+): Promise<string[] | false | null | 'no-permission'> {
 	try {
-		return await groups().person(caller).isMember(group);
+		const index = groupIndex(group.origin);
+		return (await indexedRoles(index, group, caller)) ?? false;
 	} catch (e) {
 		if (isPermissionRefusal(e)) return 'no-permission';
 		if (isAmbiguousDenial(e)) {
@@ -241,6 +248,7 @@ async function membershipOf(
 interface PersonalRead {
 	meta: PersonalMeta | null;
 	member: boolean | null;
+	admin: boolean;
 	confirmed: boolean | null;
 	/** Their PDS or the host refused the permission or the app, not the person: they are asked to
 	 *  allow atmo again. */
@@ -252,13 +260,10 @@ interface PersonalRead {
 
 /** A member's own confirmation, read so the page can offer to save it. */
 async function ownConfirmation(caller: CallerSession, group: GroupAt): Promise<boolean | null> {
-	return groups()
-		.person(caller)
-		.hasConfirmation(group)
-		.catch((e) => {
-			console.warn(`[groups] a confirmation could not be read: ${errorKind(e)}`);
-			return null;
-		});
+	return hasConfirmation(caller, group).catch((e) => {
+		console.warn(`[groups] a confirmation could not be read: ${errorKind(e)}`);
+		return null;
+	});
 }
 
 /** Whether someone who is not a member has a request waiting, by the host's own
@@ -297,6 +302,7 @@ async function personalRead(
 			return {
 				meta: null,
 				member: null,
+				admin: false,
 				confirmed: null,
 				refused: isPermissionRefusal(e),
 				unsure
@@ -306,13 +312,15 @@ async function personalRead(
 		return {
 			meta: null,
 			member: null,
+			admin: false,
 			confirmed: null,
 			refused: false,
 			unsure: true
 		};
 	}
 	const membership = await membershipOf(caller, group);
-	const member = membership === 'no-permission' ? null : membership;
+	const roles = Array.isArray(membership) ? membership : null;
+	const member = roles ? true : membership === false ? false : null;
 	const confirmed =
 		member && holdsConfirmationGrant(caller.scope, 'create', groupDid)
 			? await ownConfirmation(caller, group)
@@ -320,6 +328,7 @@ async function personalRead(
 	return {
 		meta,
 		member,
+		admin: roles?.includes(ADMIN_ROLE) ?? false,
 		confirmed,
 		refused: membership === 'no-permission',
 		unsure: false
@@ -357,6 +366,36 @@ async function publicRead(group: ResolvedGroup, origin: string): Promise<PublicR
 	);
 	waitUntil(reading);
 	return within(reading, PUBLIC_READ_LIMIT_MS, () => 'no-answer' as const);
+}
+
+/** Groups the index was asked for and still lacked, by when, so a page nobody can find a
+ *  declaration for (a concealed group, an account that is none) is not asked for on every view:
+ *  each ask costs a DID lookup, a read of the record and several queries. Kept per isolate, so
+ *  nothing is written; one that restarts or another that serves the next view asks again. */
+const missedDeclarations = new Map<string, number>();
+export const MISSED_DECLARATION_MS = 10 * 60 * 1000;
+export const MISSED_DECLARATIONS_MAX = 500;
+
+function recentlyMissed(did: string): boolean {
+	const at = missedDeclarations.get(did);
+	if (at === undefined) return false;
+	if (Date.now() - at < MISSED_DECLARATION_MS) return true;
+	missedDeclarations.delete(did);
+	return false;
+}
+
+function noteMissed(did: string): void {
+	// Re-adding puts it last, so the first key is always the oldest.
+	missedDeclarations.delete(did);
+	missedDeclarations.set(did, Date.now());
+	while (missedDeclarations.size > MISSED_DECLARATIONS_MAX) {
+		missedDeclarations.delete(missedDeclarations.keys().next().value as string);
+	}
+}
+
+/** For tests: forget every miss. */
+export function forgetMissedDeclarations(): void {
+	missedDeclarations.clear();
 }
 
 /** `person` is the caller's own session, for the page that reads the group as they may see it. */
@@ -416,6 +455,7 @@ export async function groupView(
 	let personal: PersonalRead = {
 		meta: null,
 		member: null,
+		admin: false,
 		confirmed: null,
 		refused: false,
 		unsure: false
@@ -438,6 +478,16 @@ export async function groupView(
 		let declared: boolean;
 		try {
 			declared = await isDeclared(group.did);
+			// A group made before groups were on is not in the index until the scheduled catch-up
+			// reaches it, so a group at a host this site asks, and not found, is asked for once. A
+			// group whose host deleted its declaration (it is concealed) has none to find, and
+			// stays not found.
+			if (!declared && hostOrigin !== null && !recentlyMissed(group.did)) {
+				await notifyIndex(declarationUri(group.did));
+				declared = await isDeclared(group.did);
+				if (declared) missedDeclarations.delete(group.did);
+				else noteMissed(group.did);
+			}
 		} catch (e) {
 			console.error(`[groups] the declaration could not be read: ${errorKind(e)}`);
 			error(503, 'Groups are unavailable right now');
@@ -445,7 +495,9 @@ export async function groupView(
 		if (!declared && !hasLink) {
 			error(personal.unsure ? 503 : 404, personal.unsure ? GROUP_UNCHECKED : GROUP_NOT_FOUND);
 		}
-		bare = !declared;
+		// A failed personal check (including PDS concealment) is not an
+		// invitation to fetch anonymously or substitute an old public profile.
+		bare = !declared || personal.unsure;
 	}
 
 	const requested =
@@ -473,7 +525,7 @@ export async function groupView(
 		website: profile?.website ?? null,
 		avatar: profile?.avatar && shownPublic ? groupPicturePath(group.did, profile.avatar.cid) : null,
 		home: groupHome(group.handle),
-		hostSite: groupHostSite(group.pds),
+		hostSite: groupHostSite(hostOrigin),
 		canAct: groupSignInAvailable() && hostCheck === 'host',
 		linked,
 		relink,
@@ -482,6 +534,7 @@ export async function groupView(
 		personal: personal.meta,
 		unchecked: personal.unsure,
 		member: personal.member,
+		admin: personal.admin,
 		confirmed: personal.confirmed,
 		requested,
 		askAccess:
@@ -560,6 +613,10 @@ async function linkedWriter(
 	if (stillAtHost === false) error(404, GROUP_NOT_FOUND);
 	// A write goes out only once the host is known to be the one the link was approved at.
 	if (stillAtHost === null) error(503, GROUP_UNCHECKED);
+	// Even at the same origin a server may have stopped hosting groups since approval.
+	const check = await groupHostCheck(origin);
+	if (check === 'not-a-host') error(404, GROUP_NOT_FOUND);
+	if (check !== 'host') error(503, GROUP_UNCHECKED);
 	const writer = { did: groupDid, handle: groupHandle(session), origin };
 	return { writer, session };
 }

@@ -12,6 +12,7 @@ import { syncEventStarterPacks } from '#lib/starter-packs/runtime.js';
 import { pruneOAuthSessions } from '#lib/atproto/server/prune.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { storeNextEvents } from '#lib/groups/server/declared.js';
+import { catchUpDeclarations } from '#lib/groups/server/declaration-catchup.js';
 import type { RequestHandler } from './$types';
 
 /**
@@ -93,7 +94,9 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 		await run('indexes', () => ensureEventIndexes(db));
 		await run('backfill', () => contrail.retryBackfill({ maxAccounts: 5 }, db));
-		if (groupsEnabled()) await run('groups', () => storeNextEvents(db, new Date().toISOString()));
+		if (groupsEnabled()) {
+			await run('groups', () => storeNextEvents(db, new Date().toISOString()));
+		}
 	}
 	// Collapse copies before the counts and snapshots that leave them out.
 	await run('duplicates', () => refreshEventDuplicates(db));
@@ -101,6 +104,15 @@ export const POST: RequestHandler = async ({ request }) => {
 	await run('topics', () => refreshTopicCounts(db));
 	await run('cities', () => refreshCitySnapshot(db));
 	await run('prune', () => pruneOAuthSessions(env.OAUTH_DB, new Date(startedAtMs)));
+	// Last, so the jobs above keep their share of the 50 database queries and 50 requests a tick
+	// may make: this one takes what is left, and a few accounts a tick is enough. Groups made
+	// before groups were on, which Jetstream never carried to the index.
+	if (contrail && groupsEnabled())
+		await run('declarations', () => catchUpDeclarations(contrail, db));
+	if (contrail && groupsEnabled() && env.GROUP_DIRECTORY === 'true')
+		await run('directory', async () =>
+			(await import('#lib/groups/server/directory.js')).refreshDirectory(db)
+		);
 	console.info({
 		message: 'cron.tick',
 		startedAtMs,

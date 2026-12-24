@@ -192,6 +192,23 @@ export async function groupSession(
 	return restored?.session ?? null;
 }
 
+/** Whether the person's link to the group may post its public events, by the scope the host
+ *  granted it, which this site keeps with the link: one store read and no call to the host, for a
+ *  page that only offers an edit link. The link's other checks (`groupView`) are made by the edit
+ *  page it leads to, so a link that has since broken shows that page's own answer. Never throws:
+ *  a link that can't be read offers nothing. */
+export async function linkMayPost(groupDid: string, personDid: string): Promise<boolean> {
+	try {
+		const session = await groupSession(groupDid, personDid);
+		if (!session) return false;
+		const { scope } = await session.getTokenInfo(false);
+		return groupAbilities(scope, groupDid).post;
+	} catch (e) {
+		console.warn(`[groups] a link's scope could not be read for an event page: ${errorKind(e)}`);
+		return false;
+	}
+}
+
 /** Sends as the group, with one log line per write, never the token. Like any stored session used
  *  on someone's behalf: a time limit on each request, and a redirect comes back as the 3xx it is,
  *  so a host cannot send a read anywhere else. */

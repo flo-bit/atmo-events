@@ -32,9 +32,11 @@ export function groupViewer(group: { did: string; handle: string | null; name: s
 /** The in-app adapter, with every write sent as the group to where `placement` says. The editor
  *  words every failure its own way, so a refusal the server explains (a 403: the person's role no
  *  longer allows it, or the link broke; a 409: a members-only event it would not save) also goes to
- *  `onRefused`, in `refusalWords`, for the page to show beside it. A members-only event takes no image, since a blob is
- *  public wherever its record is, and has no public listing to be in, so the editor shows no
- *  visibility switch for it unless the page turns it on. */
+ *  `onRefused`, in `refusalWords`, for the page to show beside it. A members-only event has no
+ *  public listing to be in, so the editor shows no visibility switch for it unless the page turns
+ *  it on. Its picture is uploaded to the group as any is, and only the event's record in the
+ *  calendar space cites it, so the group host gives it out only to the people who may read the
+ *  space (`./pictures.ts`). */
 export function createGroupAdapter(
 	groupDid: string,
 	viewer: EditorViewer,
@@ -63,7 +65,7 @@ export function createGroupAdapter(
 		...(membersOnly
 			? {
 					linkedRecords: undefined,
-					features: { delete: true, recurring: false, images: false, visibility: false }
+					features: { delete: true, recurring: false, images: true, visibility: false }
 				}
 			: { features: { delete: true, recurring: false } }),
 		async putRecord({ rkey, record }) {
@@ -77,7 +79,6 @@ export function createGroupAdapter(
 			await explained(deleteGroupEvent({ groupDid, rkey, ...where }));
 		},
 		async uploadBlob(blob) {
-			if (membersOnly) throw new Error('a members-only event takes no image');
 			return explained(
 				uploadGroupBlob({
 					groupDid,

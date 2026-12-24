@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AtprotoAuthConfig } from '@svelte-atproto/oauth/server';
 import { scopes } from '#lib/atproto/settings.js';
+import { MEMBER_EVENT_SCOPE } from './scopes';
 import {
 	declaredHostScopes,
 	GUEST_RESPONSE_SCOPE,
@@ -94,9 +95,8 @@ describe("a person's sign-in permissions, with groups", () => {
 			'rpc:org.atgrp.internal.getActorGroups?aud=*',
 			'rpc:org.atgrp.internal.getJoinRequest?aud=*',
 			'space:org.atgrp.members?authority=*&action=read_self',
-			// A group's calendar in one listing at its host: declared from the start, so no one who
-			// joins a group is asked a second time for it.
-			'rpc:org.atgrp.internal.listSpaceRecords?aud=*'
+			// Declared with them, but asked for only when a member sets out to edit an event of theirs.
+			MEMBER_EVENT_SCOPE
 		];
 		// Private events declare the guest scope already, which groups ask for too: it is declared once.
 		expect(await declared({ groupHost: 'https://host.example' })).toEqual([

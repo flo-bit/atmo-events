@@ -31,6 +31,8 @@ const DECLARATIONS = recordsTableName('declaration');
 const EVENTS = recordsTableName('event');
 const PROFILES = 'group_profiles';
 const NEXT_EVENTS = 'group_next_events';
+/** Read and written by the declaration catch-up (declaration-catchup.ts). */
+export const CATCHUP = 'group_declaration_catchup';
 
 /** The table groups add to the database, made when a group list or page first needs it, so only
  *  while groups are on: the profiles cached for visitors. Small, and made in one quick statement,
@@ -58,6 +60,14 @@ const NEXT_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS ${NEXT_EVENTS} (
 		uri TEXT NOT NULL
 	)`;
 
+/** Where the walk through a relay's list of declaring accounts stands (declaration-catchup.ts), per
+ *  relay: the cursor its next page starts at, and when the last walk reached the end (ms). */
+const CATCHUP_TABLE = `CREATE TABLE IF NOT EXISTS ${CATCHUP} (
+		relay TEXT PRIMARY KEY,
+		cursor TEXT,
+		done_at INTEGER
+	)`;
+
 const schemaReady = new WeakMap<object, Promise<void>>();
 
 /** Once per database, after contrail has made its tables. */
@@ -67,6 +77,7 @@ export function ensureGroupSchema(db: Database): Promise<void> {
 		ready = (async () => {
 			await db.prepare(PROFILES_TABLE).run();
 			await db.prepare(NEXT_EVENTS_TABLE).run();
+			await db.prepare(CATCHUP_TABLE).run();
 		})().catch((e) => {
 			schemaReady.delete(db);
 			throw e;
@@ -100,6 +111,16 @@ function declared(columns: string, home: GroupHome | null): string {
 }
 
 const homeValues = (home: GroupHome | null) => (home ? [home.origin, ...heldParts(home.held)] : []);
+
+/** Visible self declarations only, with the same preferred-host check as browse. */
+export async function directoryCandidates(db: Database, home: GroupHome | null, dids?: string[]) {
+	const sql = declared(`d.did, ${serverOf('i')} AS origin`, home);
+	const { results } = await db
+		.prepare(sql + (dids ? ' AND d.did IN (SELECT value FROM json_each(?))' : ''))
+		.bind(...homeValues(home), ...(dids ? [JSON.stringify(dids)] : []))
+		.all<{ did: string; origin: string }>();
+	return results ?? [];
+}
 
 /** The accounts `home` holds, as a subquery that takes heldParts' values. */
 const heldIn = (home: GroupHome) =>
@@ -220,7 +241,8 @@ const folded = (term: string) => term.replace(/[A-Z]/g, (c) => c.toLowerCase());
 export async function declaredSource(
 	db: Database,
 	params: URLSearchParams,
-	home: GroupHome | null = null
+	home: GroupHome | null = null,
+	directory?: ReadonlyMap<string, { name: string }>
 ): Promise<RecordSource> {
 	const conditions = [`r.rkey = 'self'`];
 	const values: string[] = [];
@@ -239,10 +261,23 @@ export async function declaredSource(
 	const term = searchTerm(params.get('q'));
 	if (term) {
 		await ensureGroupSchema(db);
+		const byName = directory
+			? 'r.did IN (SELECT value FROM json_each(?))'
+			: `EXISTS (SELECT 1 FROM ${PROFILES} p WHERE p.did = r.did AND instr(lower(p.name), ?) > 0)`;
 		conditions.push(`(EXISTS (SELECT 1 FROM identities i WHERE i.did = r.did
 				AND i.handle <> 'handle.invalid' AND instr(lower(i.handle), ?) > 0)
-			OR EXISTS (SELECT 1 FROM ${PROFILES} p WHERE p.did = r.did AND instr(lower(p.name), ?) > 0))`);
-		values.push(folded(term), folded(term));
+			OR ${byName})`);
+		const needle = folded(term);
+		values.push(
+			needle,
+			directory
+				? JSON.stringify(
+						[...directory]
+							.filter(([, profile]) => folded(profile.name).includes(needle))
+							.map(([did]) => did)
+					)
+				: needle
+		);
 	}
 	return { conditions, params: values };
 }
