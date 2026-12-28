@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { onMount } from 'svelte';
 	import { loadWeekend } from '#lib/contrail/events.remote.js';
 	import { localWeekend } from '#lib/contrail/weekend.js';
 	import { Button, Icon } from '@atmo-dev/kit';
@@ -10,24 +10,32 @@
 	import { atProtoLoginModalState } from '#lib/components/LoginModal.svelte';
 	import HeroGlobe from '#lib/components/HeroGlobe.svelte';
 	import DiscoveryRow from '#lib/components/DiscoveryRow.svelte';
+	import LocationHelp from '#lib/components/LocationHelp.svelte';
 	import EventPoster from '#lib/components/EventPoster.svelte';
 	import PersonalEvents from '#lib/components/PersonalEvents.svelte';
 	import TopicIcon from '#lib/components/TopicIcon.svelte';
 	import { TOPICS } from '#lib/topics.js';
 	import { cityContext } from '#lib/cities.js';
 	let { data } = $props();
-	// The visitor's calendar is known only in the browser. Do not fetch a UTC
-	// approximation first or include any personal rows in this request.
-	let weekend = $state.raw<typeof data.events>([]);
-	onMount(() => {
-		void loadWeekend({ weekend: localWeekend() }).then(
+	// Start with the same public page as /events/weekend. Only the browser
+	// knows the visitor's exact midnights, including any clock change.
+	let weekend = $derived(data.weekendEvents ?? []);
+	$effect(() => {
+		const local = localWeekend();
+		if (local === data.weekend) return;
+		let current = true;
+		// Kit commands read and write a reactive pending count, not a request dependency.
+		void untrack(() => loadWeekend({ weekend: local })).then(
 			(page) => {
-				weekend = page.events;
+				if (current) weekend = page.events;
 			},
 			() => {
-				/* Discovery remains usable without the optional row. */
+				if (current) weekend = [];
 			}
 		);
+		return () => {
+			current = false;
+		};
 	});
 	const allHref = `${resolve('/(app)/events')}?filter=all`;
 	const topics = $derived(
@@ -35,10 +43,11 @@
 			.sort((a, b) => (data.topicCounts?.[b.slug] ?? 0) - (data.topicCounts?.[a.slug] ?? 0))
 			.slice(0, 12)
 	);
-	// Keep the first meaningful row for each event. Sparse weekend results can
-	// still appear in Upcoming, and all directories remain reachable.
+	// Reserve local events before filling the general rows, even for a single result.
+	const mineUris = $derived(new SvelteSet(data.myUpcoming.slice(0, 20).map((event) => event.uri)));
+	const nearby = $derived(data.nearby?.events.filter((event) => !mineUris.has(event.uri)) ?? []);
 	const rows = $derived.by(() => {
-		const shown = new SvelteSet(data.myUpcoming.slice(0, 20).map((event) => event.uri));
+		const shown = new SvelteSet([...mineUris, ...nearby.map((event) => event.uri)]);
 		const groups = [];
 		for (const [title, href, list] of [
 			['Popular', resolve('/(app)/events'), data.events],
@@ -110,7 +119,18 @@
 				>Browse all upcoming events →</a
 			>
 		{/if}
-		{#if data.cities?.length}
+		{#if nearby.length && data.nearby}
+			<DiscoveryRow title={`In ${data.nearby.city}`} href={resolve('/(app)/cities')}>
+				{#snippet headingHelp()}<LocationHelp />{/snippet}
+				{#each nearby as event (event.uri)}
+					<EventPoster
+						{event}
+						actor={data.nearby.handles[event.did]}
+						avatars={data.avatars?.[event.uri]}
+					/>
+				{/each}
+			</DiscoveryRow>
+		{:else if data.cities?.length}
 			<DiscoveryRow title="Cities" href={`${resolve('/(app)/cities')}?choose`} compact>
 				{#each data.cities as city (JSON.stringify(city))}
 					<a
@@ -129,9 +149,9 @@
 			</DiscoveryRow>
 		{/if}
 		<a
-			href={resolve('/(app)/cities')}
+			href={resolve(`/(app)/cities${nearby.length ? '?choose' : ''}`)}
 			class="text-accent-700 dark:text-accent-300 block font-medium hover:underline"
-			>Find events near you →</a
+			>{nearby.length ? 'Choose another city' : 'Find events near you'} →</a
 		>
 		{#if topics.length}
 			<DiscoveryRow title="Topics" href={resolve('/(app)/topics')} compact>

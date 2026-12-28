@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { EventCoverArt } from '@atmo-dev/kit/events';
 	import { coverAccent } from './cover-accent.js';
-	import { coverDate } from './cover-date.js';
 	import { Icon } from '@atmo-dev/kit';
 	import { LockKeyhole } from '@sketchyicons/svelte';
 	import {
@@ -33,6 +32,14 @@
 		}
 		return link ? null : getEventExternalImage(event);
 	});
+	// Keep automatic artwork stable across edits. Host-selected presets arrive
+	// as images and take precedence, just like uploaded artwork.
+	const designs = ['plain', 'modular', 'geometric', 'waves', 'gradient'] as const;
+	function fallbackDesign(uri: string) {
+		let hash = 0;
+		for (let i = 0; i < uri.length; i++) hash = (hash * 31 + uri.charCodeAt(i)) | 0;
+		return designs[(hash >>> 0) % designs.length];
+	}
 	let broken = $state<string>();
 	const date = $derived(new Date(event.startsAt));
 	const location = $derived.by(() => {
@@ -81,12 +88,11 @@
 				/>
 			{/if}
 			{#if !image || broken === image.url}
-				<EventCoverArt
-					seed={event.uri}
-					name={event.name}
-					date={coverDate(event)}
-					accent={coverAccent(event)}
-				/>
+				{@const design = fallbackDesign(event.uri)}
+				<!-- Crop Waves to the pattern rather than leaving space for a headline. -->
+				<div class={design === 'waves' ? 'size-full origin-bottom scale-200' : 'size-full'}>
+					<EventCoverArt seed={event.uri} {design} accent={coverAccent(event)} />
+				</div>
 			{/if}
 		</div>
 		<time

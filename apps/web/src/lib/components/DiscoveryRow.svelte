@@ -6,8 +6,15 @@
 		title,
 		href,
 		compact = false,
+		headingHelp,
 		children
-	}: { title: string; href: string; compact?: boolean; children: Snippet } = $props();
+	}: {
+		title: string;
+		href: string;
+		compact?: boolean;
+		headingHelp?: Snippet;
+		children: Snippet;
+	} = $props();
 	const id = $props.id();
 	let row: HTMLDivElement;
 	let left = $state(false);
@@ -33,7 +40,10 @@
 
 <section aria-labelledby={id}>
 	<div class="mb-3 flex items-center gap-2 sm:mb-4">
-		<h2 {id} class="mr-auto text-xl font-bold tracking-tight sm:text-2xl">{title}</h2>
+		<div class="mr-auto flex min-w-0 items-center gap-1">
+			<h2 {id} class="text-xl font-bold tracking-tight wrap-anywhere sm:text-2xl">{title}</h2>
+			{@render headingHelp?.()}
+		</div>
 		<!-- Resolved by the parent route. -->
 		<!-- eslint-disable svelte/no-navigation-without-resolve -->
 		<a
@@ -43,16 +53,15 @@
 			>See all</a
 		>
 		<!-- eslint-enable svelte/no-navigation-without-resolve -->
-		{#if left || right}
-			<div class="ml-2 hidden gap-1 sm:flex">
-				<IconButton label={`Previous: ${title}`} disabled={!left} onclick={() => move(-1)}
-					><Icon img={ChevronLeft} size={19} /></IconButton
-				>
-				<IconButton label={`Next: ${title}`} disabled={!right} onclick={() => move(1)}
-					><Icon img={ChevronRight} size={19} /></IconButton
-				>
-			</div>
-		{/if}
+		<!-- Keep the measured controls' footprint from SSR, including when the rail fits. -->
+		<div class="ml-2 hidden shrink-0 gap-1 sm:flex" class:invisible={!left && !right}>
+			<IconButton label={`Previous: ${title}`} disabled={!left} onclick={() => move(-1)}
+				><Icon img={ChevronLeft} size={19} /></IconButton
+			>
+			<IconButton label={`Next: ${title}`} disabled={!right} onclick={() => move(1)}
+				><Icon img={ChevronRight} size={19} /></IconButton
+			>
+		</div>
 	</div>
 	<div
 		bind:this={row}

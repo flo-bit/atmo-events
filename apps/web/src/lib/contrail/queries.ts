@@ -245,7 +245,8 @@ export async function cityQuery(
 	client: Client,
 	args: CityScope,
 	cursor: string | null | undefined,
-	db: Database
+	db: Database,
+	{ profiles = true }: { profiles?: boolean } = {}
 ): Promise<EventsPage> {
 	const scope = cityScope(args);
 	if (!scope) return EMPTY_PAGE;
@@ -277,7 +278,7 @@ export async function cityQuery(
 			...scope,
 			uris,
 			snapshot: snapshot.version,
-			profiles: true,
+			profiles,
 			limit: uris.length
 		});
 		// Never advance past a failed hydration: let the client retry its cursor.

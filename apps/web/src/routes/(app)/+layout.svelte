@@ -278,6 +278,10 @@
 </svelte:head>
 
 <style>
+	/* Even the global reduced-motion duration holds the old route's size for a frame. */
+	header {
+		transition-property: none;
+	}
 	:global(html):has(.event-viewport),
 	:global(body):has(.event-viewport) {
 		overflow: clip;

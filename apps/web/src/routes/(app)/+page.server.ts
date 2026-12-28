@@ -1,4 +1,5 @@
 import { env } from 'cloudflare:workers';
+import { fromDate, startOfWeek, toCalendarDate } from '@internationalized/date';
 import {
 	flattenEventRecords,
 	getProfileBlobUrl,
@@ -6,12 +7,31 @@ import {
 	withD1Retry
 } from '#lib/contrail.js';
 import { getServerClient, profilesOf } from '#lib/contrail/index.js';
+import { weekendQuery } from '#lib/contrail/queries.js';
+import { localWeekend } from '#lib/contrail/weekend.js';
 import { POPULAR_FILTER } from '#lib/contrail/discoverability.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
+import { nearbyEvents } from '#lib/server/nearby-events.js';
 import { readCityCatalog } from '#lib/server/cities.js';
 import { readTopicCounts } from '#lib/server/topic-counts.js';
 import { yourEvents } from '#lib/server/your-events.js';
 import type { PageServerLoad } from './$types';
+
+// A request zone is only a hint. Recheck against the device after hydration;
+// only the public weekend bounds go into the response and shared cache key.
+function requestWeekend(request: Request, now: Date) {
+	const zone = (request as Request & { cf?: { timezone?: string } })?.cf?.timezone;
+	if (zone) {
+		try {
+			const day = toCalendarDate(fromDate(now, zone));
+			const saturday = startOfWeek(day, 'en-US', 'mon').add({ days: 5 });
+			return `${+saturday.toDate(zone)}:${+saturday.add({ days: 2 }).toDate(zone)}`;
+		} catch {
+			// An unsupported zone must not block discovery.
+		}
+	}
+	return localWeekend(now);
+}
 
 // Read only the published snapshots. Cold installs still have the directory links.
 async function directories() {
@@ -36,7 +56,10 @@ async function directories() {
 	return { cities: cities ?? [], topicCounts };
 }
 
-export const load: PageServerLoad = async ({ locals, setHeaders }) => {
+export const load: PageServerLoad = async ({ locals, request, setHeaders }) => {
+	// Signed-in responses already get this header from yourEvents. Even the
+	// directory fallback must not be reused for a request from another city.
+	if (!locals.did) setHeaders({ 'cache-control': 'private, no-store' });
 	const client = getServerClient(env.DB);
 	const now = new Date();
 	const discover = (
@@ -87,16 +110,25 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 		});
 	// Only sample attendees for the popular row. No per-event lookups or hydration
 	// on the general list, and no private data in the shared reads.
-	const [popular, all, places, mine] = await Promise.all([
+	const weekend = requestWeekend(request, now);
+	const [popular, all, places, mine, local, weekendPage] = await Promise.all([
 		discover(`popular-${POPULAR_FILTER.rsvpsGoingCountMin}`, {
 			...POPULAR_FILTER,
 			hydrateRsvps: 3
 		}),
 		discover('all', {}),
 		directories(),
-		yourEvents(locals, setHeaders, true)
+		yourEvents(locals, setHeaders, true),
+		request && 'cf' in request ? nearbyEvents(request, { indexedOnly: true }) : null,
+		weekendQuery(client, weekend).catch(() => null)
 	]);
 	return {
+		weekend: weekendPage ? weekend : null,
+		weekendEvents: weekendPage?.events ?? [],
+		nearby:
+			local?.mode === 'events' && local.shown && local.events.length
+				? { city: local.shown.city, events: local.events, handles: local.handles }
+				: null,
 		events: popular?.events ?? [],
 		handles: popular?.handles ?? {},
 		avatars: popular?.avatars ?? {},

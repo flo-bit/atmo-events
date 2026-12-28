@@ -4,6 +4,8 @@
 
 `/cities` shows **upcoming events in one city**, not a combined radius feed.
 
+Home uses the same automatic city selection without prompting for location. The row shows the city's name and upcoming events, with host handles from the local index only. If location or results are unavailable, the city directory and picker remain accessible. The home response is `private, no-store`; it does not include the visitor's coordinates or a separate detected location.
+
 - `/cities` uses Cloudflare's approximate IP location. Picking a city sets it in the URL (`/cities?city=…&country=…&region=…`) for that visit, not a persistent preference. Opening `/cities` again uses IP location.
 - Without a usable location, show the searchable picker. It shows the city cards immediately, ranked by snapshot event count. Typing filters the cards using a debounced server lookup; clearing the field restores them. Searches also include the bundled GeoNames cities. Exact names rank before prefixes within the gazetteer; known event cities remain preferred.
 - Show the matched city's live upcoming events first. If it has no live results and no continuation, check at most five other city candidates, ordered by approximate straight-line distance, within **200 km**. Borders do not restrict proximity. Stop at the first candidate with results or a continuation.

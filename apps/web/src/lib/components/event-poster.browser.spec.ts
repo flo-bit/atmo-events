@@ -42,16 +42,33 @@ it.each([
 		await expect.poll(() => image.hidden).toBe(true);
 		const expected = await render(EventCoverArt, {
 			seed: event.uri,
-			name: event.name,
-			date: 'Tue, Jun 30',
+			design: 'plain',
 			accent
 		});
 		expect(container.querySelector('svg > rect')?.getAttribute('fill')).toBe(
 			expected.container.querySelector('svg > rect')!.getAttribute('fill')
 		);
-		expect(container.querySelector('svg')?.textContent).toBe(
-			expected.container.querySelector('svg')!.textContent
-		);
+		expect(container.querySelector('svg radialGradient')).not.toBeNull();
+		expect(container.querySelector('svg text')).toBeNull();
+	}
+);
+
+it.each([
+	['plain', '0', 'radialGradient'],
+	['modular', '1', 'g[transform^="translate("]'],
+	['geometric', '2', 'circle[r="91"]'],
+	['waves', '3', 'path[transform^="translate("]'],
+	['gradient', '4', 'rect[opacity=".55"]']
+])(
+	'uses text-free %s artwork and keeps the title outside the image',
+	async (_, suffix, selector) => {
+		const { container } = await render(EventPoster, {
+			event: { ...event, uri: event.uri + suffix }
+		});
+		const svg = container.querySelector('svg')!;
+		expect(svg.querySelector(selector)).not.toBeNull();
+		expect(svg.textContent?.trim()).toBe('');
+		expect(container.querySelector('h3')?.textContent).toBe(event.name);
 	}
 );
 

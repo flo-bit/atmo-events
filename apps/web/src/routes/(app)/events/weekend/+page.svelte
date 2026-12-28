@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import EventList from '#lib/components/EventList.svelte';
 	import { loadWeekend } from '#lib/contrail/events.remote.js';
 	import { localWeekend } from '#lib/contrail/weekend.js';
@@ -7,7 +8,10 @@
 	let results = $state.raw<Promise<EventsPage>>();
 	$effect(() => {
 		const weekend = localWeekend();
-		results = weekend === data.weekend ? undefined : loadWeekend({ weekend, cursor: data.resume });
+		const cursor = data.resume;
+		// Track route data, not the command's own reactive pending count.
+		results =
+			weekend === data.weekend ? undefined : untrack(() => loadWeekend({ weekend, cursor }));
 	});
 </script>
 
