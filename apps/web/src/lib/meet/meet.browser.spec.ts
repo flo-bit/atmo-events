@@ -46,7 +46,7 @@ vi.mock('./profile', () => ({
 	meetingProfile: async (did: string) => ({ did, handle: 'bob.test', displayName: 'Bob' })
 }));
 import MeetPage from '../../routes/(app)/tools/meet/+page.svelte';
-import ToolsPage from '../../routes/(app)/tools/+page.svelte';
+import MeetLink from './MeetLink.svelte';
 
 const sockets: FakeSocket[] = [];
 class FakeSocket {
@@ -164,20 +164,20 @@ afterEach(async () => {
 });
 
 describe('Meet tool', () => {
-	it.each([1280, 390])('uses inset tool cards with responsive columns at %ipx', async (width) => {
-		await page.viewport(width, 1000);
-		await render(ToolsPage);
-		const link = page.getByRole('link', { name: /Meet Scan a QR code/ });
-		await expect.element(link).toBeVisible();
-		const card = link.element();
-		const grid = card.parentElement!;
-		expect(getComputedStyle(card).boxShadow).toContain('inset');
-		expect(getComputedStyle(grid).gridTemplateColumns.split(' ')).toHaveLength(
-			width >= 768 ? 2 : 1
-		);
-		const ratio = card.getBoundingClientRect().width / grid.getBoundingClientRect().width;
-		expect(ratio).toBeCloseTo(width >= 768 ? 0.5 : 1, 1);
-		expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+	it.each(['inperson', 'community.lexicon.calendar.event#hybrid'])(
+		'opens Meet without an event or referrer for %s',
+		async (mode) => {
+			await render(MeetLink, { mode });
+			const link = page.getByRole('link', { name: 'Meet' });
+			await expect.element(link).toHaveAttribute('href', '/tools/meet');
+			await expect.element(link).toHaveAttribute('rel', 'noreferrer');
+		}
+	);
+	it('omits Meet for virtual events', async () => {
+		const { container } = await render(MeetLink, {
+			mode: 'community.lexicon.calendar.event#virtual'
+		});
+		expect(container.querySelector('a')).toBeNull();
 	});
 	it.each(['light', 'dark'])('decodes the hand-drawn QR in %s mode at phone size', async (mode) => {
 		document.documentElement.classList.remove('light', 'dark');

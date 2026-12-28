@@ -2,10 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockClientGet = vi.hoisted(() => vi.fn(async () => ({ ok: false })));
 vi.mock('#lib/contrail/index.js', () => ({
-	getServerClient: vi.fn(() => ({ get: mockClientGet }))
+	ensureInit: vi.fn(),
+	getServerClient: vi.fn(() => ({ get: mockClientGet })),
+	profilesOf: vi.fn(async () => ({
+		'did:plc:alice': [{ handle: 'alice.test' }],
+		'did:plc:guest': [{ handle: 'guest.test', value: { avatar: {} } }]
+	}))
 }));
 vi.mock('#lib/contrail.js', () => ({
 	listDiscoverableEventsFromContrail: vi.fn(),
+	getProfileBlobUrl: vi.fn((did: string) => `https://cdn.test/${did}`),
 	listEventRecordsFromContrail: vi.fn(),
 	flattenEventRecord: vi.fn((r: unknown) => r),
 	flattenEventRecords: vi.fn((records: unknown[]) => records),
@@ -13,6 +19,18 @@ vi.mock('#lib/contrail.js', () => ({
 }));
 // Keep a spy to guard against reintroducing the unused homepage query.
 vi.mock('#lib/contrail/ongoing.js', () => ({ ongoingQuery: vi.fn() }));
+vi.mock('#lib/server/cities.js', () => ({
+	readCityCatalog: vi.fn(async () => null),
+	readNearbyPage: vi.fn(),
+	refreshCitySnapshot: vi.fn(),
+	NEARBY_RADIUS_KM: 200
+}));
+vi.mock('#lib/contrail/queries.js', () => ({
+	cityQuery: vi.fn(),
+	weekendQuery: vi.fn(async () => ({ events: [] })),
+	EMPTY_PAGE: { events: [], handles: {}, cursor: null }
+}));
+vi.mock('#lib/server/topic-counts.js', () => ({ readTopicCounts: vi.fn(async () => null) }));
 vi.mock('#lib/server/edge-cache.js', () => ({
 	cachedRead: vi.fn((_key: string, _ttl: number, fn: () => unknown) => fn())
 }));
@@ -67,13 +85,19 @@ import {
 import { memoryKV } from '#lib/groups/server/__fixtures__/kv.js';
 import { forgetGroups } from '#lib/groups/server/groups.js';
 import { load } from './+page.server';
+import { load as loadMine } from './my-events/+page.server';
 import { GUEST_SCOPE } from '#lib/private-events/scopes.js';
 import { groupsEnabled } from '#lib/groups/server/enabled.js';
 import { callerSession } from '#lib/private-events/server/caller.js';
 import { myPrivateEvents } from '#lib/private-events/server/events.js';
 import { listDiscoverableEventsFromContrail } from '#lib/contrail.js';
 import { ongoingQuery } from '#lib/contrail/ongoing.js';
+import { profilesOf } from '#lib/contrail/index.js';
 import { cachedRead } from '#lib/server/edge-cache.js';
+import { readCityCatalog, readNearbyPage } from '#lib/server/cities.js';
+import { cityQuery, weekendQuery } from '#lib/contrail/queries.js';
+import { localWeekend } from '#lib/contrail/weekend.js';
+import { readTopicCounts } from '#lib/server/topic-counts.js';
 
 const mockDiscoverable = vi.mocked(listDiscoverableEventsFromContrail);
 
@@ -96,7 +120,8 @@ const event = {
 	startsAt: '2026-07-01T00:00:00Z',
 	createdAt: '2026-06-01T00:00:00Z'
 };
-const request = () => ({ locals: {} }) as unknown as Parameters<typeof load>[0];
+const request = () =>
+	({ locals: {}, request: {}, setHeaders: vi.fn() }) as unknown as Parameters<typeof load>[0];
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -107,6 +132,33 @@ beforeEach(() => {
 });
 
 describe('home page load', () => {
+	it('includes the public weekend page in the initial response and tolerates failure', async () => {
+		vi.mocked(weekendQuery).mockResolvedValueOnce({ events: [event] } as never);
+		const weekend = localWeekend();
+		expect(await load(request())).toMatchObject({ weekend, weekendEvents: [event] });
+		expect(weekendQuery).toHaveBeenCalledWith(expect.anything(), weekend);
+		vi.mocked(weekendQuery).mockRejectedValueOnce(new Error('offline'));
+		expect(await load(request())).toMatchObject({
+			weekend: null,
+			weekendEvents: [],
+			upcoming: [event]
+		});
+	});
+
+	it('seeds the request weekend across a clock change, even on local Sunday', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-03-09T01:00:00Z'));
+			const cf = { timezone: 'America/New_York' };
+			const result = await load({ ...request(), request: { cf } } as never);
+			expect(result).toMatchObject({
+				weekend: `${Date.parse('2026-03-07T05:00:00Z')}:${Date.parse('2026-03-09T04:00:00Z')}`
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('returns popular upcoming events with host handles', async () => {
 		const data = (await load(request())) as unknown as LoadResult;
 		expect(data.events).toEqual([event]);
@@ -118,9 +170,43 @@ describe('home page load', () => {
 			limit: 20
 		});
 		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('rsvpsCountMin');
-		expect(mockDiscoverable.mock.calls[0][1]).not.toHaveProperty('hydrateRsvps');
+		expect(mockDiscoverable.mock.calls[0][1]).toHaveProperty('hydrateRsvps', 3);
+		expect(mockDiscoverable).toHaveBeenCalledTimes(2);
+		const all = mockDiscoverable.mock.calls[1][1];
+		expect(all).not.toHaveProperty('hydrateRsvps');
+		expect(all).not.toHaveProperty('rsvpsGoingCountMin');
+	});
+	it('does not cache a directory read error as an empty result or suppress the other snapshot', async () => {
+		vi.mocked(readCityCatalog).mockRejectedValueOnce(new Error('offline'));
+		vi.mocked(readTopicCounts).mockResolvedValueOnce({ counts: { music: 5 } } as never);
+		expect(await load(request())).toMatchObject({ cities: [], topicCounts: { music: 5 } });
+		const index = vi.mocked(cachedRead).mock.calls.findIndex(([key]) => key === 'home:cities');
+		await expect(vi.mocked(cachedRead).mock.results[index].value).rejects.toThrow('offline');
 	});
 
+	it('returns only public Going avatars and no attendee profiles or RSVP records', async () => {
+		const guest = 'did:plc:guest';
+		const interested = 'did:plc:other';
+		mockDiscoverable.mockResolvedValueOnce({
+			records: [
+				{ ...event, rsvps: { going: [{ did: guest }], interested: [{ did: interested }] } }
+			],
+			profiles: [
+				{ did: guest, handle: 'guest.test' },
+				{ did: interested, handle: 'other.test' }
+			]
+		} as never);
+		const data = (await load(request())) as unknown as LoadResult & {
+			avatars: Record<string, string[]>;
+		};
+		expect(data.avatars[event.uri]).toEqual([`https://cdn.test/${guest}`]);
+		expect(profilesOf).toHaveBeenCalledExactlyOnceWith(env.DB, [event.did, guest], {
+			indexedOnly: true
+		});
+		expect(data.handles).not.toHaveProperty(guest);
+		expect(data.handles).not.toHaveProperty(interested);
+		expect(data.events[0]).not.toHaveProperty('rsvps');
+	});
 	it('does not fetch, cache, or return happening-now or recent-activity sections on the homepage', async () => {
 		const data = await load(request());
 		expect(ongoingQuery).not.toHaveBeenCalled();
@@ -199,6 +285,22 @@ describe('your own private events in Your events', () => {
 		});
 	});
 
+	it('keeps My events personal and uncached, with the same private read but no discovery queries', async () => {
+		turnOn();
+		const { event, setHeaders } = signedIn();
+		const data = (await loadMine(event as never)) as unknown as LoadResult;
+		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
+		expect((await data.privateEvents)?.events).toHaveLength(1);
+		expect(mockDiscoverable).not.toHaveBeenCalled();
+		expect(cachedRead).not.toHaveBeenCalled();
+	});
+	it('redirects guests away from My events before reading anything', async () => {
+		await expect(loadMine(request() as never)).rejects.toMatchObject({
+			status: 303,
+			location: '/'
+		});
+		expect(mockClientGet).not.toHaveBeenCalled();
+	});
 	it('reads none without a grant to read them, and asks their server nothing', async () => {
 		turnOn();
 		vi.mocked(callerSession).mockResolvedValue({ did: ME, scope: 'atproto' } as never);
@@ -210,10 +312,68 @@ describe('your own private events in Your events', () => {
 		expect(setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
 	});
 
-	it('leaves a signed-out visitor’s page cacheable', async () => {
-		const setHeaders = vi.fn();
-		await load({ locals: {}, setHeaders } as unknown as Parameters<typeof load>[0]);
-		expect(setHeaders).not.toHaveBeenCalled();
+	it('keeps the city directory without location and prevents shared caching', async () => {
+		const city = { city: 'Berlin', country: 'DE', region: '' };
+		vi.mocked(readCityCatalog).mockResolvedValueOnce([city] as never);
+		const input = request();
+		expect(await load(input)).toMatchObject({ nearby: null, cities: [city] });
+		expect(cityQuery).not.toHaveBeenCalled();
+		expect(input.setHeaders).toHaveBeenCalledWith({ 'cache-control': 'private, no-store' });
+	});
+
+	it('shows only the live city and its events, not the detected location or coordinates', async () => {
+		const detected = { city: 'Potsdam', country: 'DE', region: '' };
+		const city = { city: 'Berlin', country: 'DE', region: '', count: 1 };
+		const cf = { ...detected, latitude: '52.4', longitude: '13.1' };
+		vi.mocked(readNearbyPage).mockResolvedValueOnce({
+			detected,
+			matched: null,
+			cities: [],
+			nearby: [{ city, distanceKm: 28 }]
+		});
+		const handles = { [event.did]: 'alice.test' };
+		vi.mocked(cityQuery).mockResolvedValueOnce({
+			events: [event] as never,
+			handles: {},
+			cursor: null
+		});
+		const input = { ...request(), request: { cf } };
+		const result = await load(input as never);
+		expect(readNearbyPage).toHaveBeenCalledWith(expect.anything(), cf, '', { explicit: false });
+		expect(vi.mocked(cityQuery).mock.calls[0][4]).toEqual({ profiles: false });
+		expect(profilesOf).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(profilesOf).mock.calls.every(([, , options]) => options?.indexedOnly)).toBe(
+			true
+		);
+		expect(result).toHaveProperty('nearby', { city: 'Berlin', events: [event], handles });
+		expect(JSON.stringify(result)).not.toContain('Potsdam');
+		expect(input.setHeaders).toHaveBeenCalledExactlyOnceWith({
+			'cache-control': 'private, no-store'
+		});
+	});
+
+	it('retains the directory and public rows when local event hydration fails', async () => {
+		const city = { city: 'Berlin', country: 'DE', region: '', count: 1 };
+		vi.mocked(readCityCatalog).mockResolvedValueOnce([city] as never);
+		vi.mocked(readNearbyPage).mockResolvedValueOnce({
+			detected: city,
+			matched: city,
+			cities: [],
+			nearby: []
+		});
+		vi.mocked(cityQuery).mockRejectedValueOnce(new Error('offline'));
+		const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			const result = await load({ ...request(), request: { cf: city } } as never);
+			expect(result).toMatchObject({
+				nearby: null,
+				cities: [{ city: 'Berlin' }],
+				upcoming: [event]
+			});
+			expect(vi.mocked(cityQuery).mock.calls[0][4]).toEqual({ profiles: false });
+		} finally {
+			warning.mockRestore();
+		}
 	});
 
 	it('asks their server nothing when the session can’t be read', async () => {
@@ -344,8 +504,12 @@ describe('the members-only events of their groups in Your events', () => {
 			expect(JSON.stringify(data)).not.toContain('Members supper');
 		}
 		// The shared list is the same for everyone, and holds none of it.
-		expect(vi.mocked(cachedRead).mock.calls.map(([key]) => key)).toEqual(
-			Array(3).fill('home:discoverable:going-records-4')
+		const keys = vi
+			.mocked(cachedRead)
+			.mock.calls.map(([key]) => key)
+			.filter((key) => key.startsWith('home:'));
+		expect(keys).toEqual(
+			Array(3).fill(['home:rows:popular-4', 'home:rows:all', 'home:cities', 'home:topics']).flat()
 		);
 		const cached = await Promise.all(vi.mocked(cachedRead).mock.results.map((r) => r.value));
 		expect(JSON.stringify(cached)).not.toContain('Members supper');

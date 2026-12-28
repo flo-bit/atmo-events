@@ -10,7 +10,8 @@ automatically updated Bluesky starter packs from an event's attendees, host and
 description mentions; see [starter packs](docs/starter-packs.md).
 Attach Grain photo albums and Streamplace streams through the dedicated
 [linked-record pickers](docs/linked-records.md).
-Use [Meet](docs/meet.md) under Tools to exchange QR codes and save public,
+Open [Meet](docs/meet.md) from your account menu or an in-person or hybrid
+event to exchange QR codes and save public,
 reciprocal meeting records compatible with You & Me.
 
 ## Development

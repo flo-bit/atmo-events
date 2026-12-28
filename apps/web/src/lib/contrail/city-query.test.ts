@@ -73,6 +73,12 @@ describe('snapshot city query and live load-more', () => {
 		expect(listDiscoverableEventsFromContrail).not.toHaveBeenCalled();
 	});
 
+	it('disables remote profiles on every home refill', async () => {
+		list.mockResolvedValueOnce({ records: [] } as never);
+		await cityQuery({} as never, scope, null, env.DB, { profiles: false });
+		expect(list.mock.calls.map(([, params]) => params.profiles)).toEqual([false, false]);
+	});
+
 	it('walks every snapshot member exactly once through the shared load-more query', async () => {
 		let result = await firstPage();
 		const uris = result.events.map(({ uri }) => uri);

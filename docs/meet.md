@@ -1,6 +1,8 @@
 # Meet
 
-`/tools` links to `/tools/meet`. Sign-in and signup started on the Meet page include
+Open `/tools/meet` from the account menu or an in-person or hybrid event.
+The link carries no event information. `/tools` redirects to Meet.
+Sign-in and signup started on the Meet page include
 meeting-record creation in the initial OAuth request, avoiding a second PDS approval
 after returning from a scanned link. Existing sessions without that permission can
 still enable meetings progressively. Ordinary event login/signup permissions are unchanged.
