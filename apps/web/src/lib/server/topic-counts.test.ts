@@ -82,6 +82,39 @@ function setup() {
 }
 
 describe('daily topic counts', () => {
+	it('paces consecutive expensive reads and keeps a single as-of time', async () => {
+		const { db } = setup();
+		vi.useFakeTimers();
+		try {
+			const starts: number[] = [];
+			const prepare = db.prepare.bind(db);
+			vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+				if (sql.includes('SELECT COUNT(*)')) starts.push(Date.now());
+				return prepare(sql);
+			});
+			const run = refreshTopicCounts(db, NOW);
+			await vi.runAllTimersAsync();
+			await run;
+			expect(starts).toHaveLength(TOPICS.length);
+			expect(starts.slice(1).map((t, i) => t - starts[i])).toEqual(
+				Array(TOPICS.length - 1).fill(75)
+			);
+			expect((await readTopicCounts(db))?.updatedAt).toBe(NOW);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it('reports a lost fence and cannot release the successor lease', async () => {
+		const { db, sqlite } = setup();
+		await refreshTopicCounts(db, NOW);
+		sqlite.exec(`CREATE TRIGGER steal AFTER UPDATE OF lease_token ON topic_counts_cache WHEN NEW.lease_token IS NOT NULL
+		BEGIN UPDATE topic_counts_cache SET lease_token = 'successor'; END`);
+		await expect(refreshTopicCounts(db, NOW + TOPIC_COUNTS_INTERVAL_MS)).rejects.toThrow('lease');
+		expect((await readTopicCounts(db))?.updatedAt).toBe(NOW);
+		expect(sqlite.prepare('SELECT lease_token FROM topic_counts_cache').get()?.lease_token).toBe(
+			'successor'
+		);
+	});
 	it('excludes moderated records from aggregates', async () => {
 		const { db, sqlite, add } = setup();
 		add({ name: '#tech', startsAt: FUTURE });

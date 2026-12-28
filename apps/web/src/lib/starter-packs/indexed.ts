@@ -18,5 +18,5 @@ export async function waitForPackIndex(client: Client, url: string): Promise<voi
 		}
 		if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400));
 	}
-	console.warn('[starter-packs] published pack is not yet visible in Bluesky', uri);
+	console.warn({ message: 'packs.index-pending' });
 }

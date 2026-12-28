@@ -8,6 +8,7 @@ import {
 	countryCode,
 	normalizeCityAddress
 } from './city-normalization';
+import { SnapshotReads } from './snapshot-reads';
 import { cachedRead } from './edge-cache';
 import {
 	ensureEventDedupSchema,
@@ -147,7 +148,12 @@ function eventAddresses(locations: unknown): { addresses: CityScope[]; point: un
  * upcoming events, during which D1 served nothing else and after which it refused queries for
  * some seconds ("D1 DB is overloaded"), the one publishing the snapshot among them.
  */
-async function rawCities(db: Database, asOf: string, pageSize: number): Promise<RawCity[]> {
+async function rawCities(
+	db: Database,
+	asOf: string,
+	pageSize: number,
+	reads: SnapshotReads
+): Promise<RawCity[]> {
 	await ensureEventDedupSchema(db);
 	const cities = new Map<string, RawCity>();
 	// `startsAt` may carry an offset, so UPCOMING compares instants, which no index answers.
@@ -156,9 +162,10 @@ async function rawCities(db: Database, asOf: string, pageSize: number): Promise<
 	let after = new Date(Date.parse(asOf) - 2 * 86_400_000).toISOString().slice(0, 10);
 	let afterUri = '';
 	for (;;) {
-		const page = await db
-			.prepare(
-				`SELECT r.uri, json_extract(r.record, '$.startsAt') AS startsAt,
+		const page = await reads.read(() =>
+			db
+				.prepare(
+					`SELECT r.uri, json_extract(r.record, '$.startsAt') AS startsAt,
 					json_extract(r.record, '$.locations') AS locations
 				FROM records_event r
 				WHERE json_extract(r.record, '$.startsAt') >= ?
@@ -167,9 +174,10 @@ async function rawCities(db: Database, asOf: string, pageSize: number): Promise<
 					AND ${discoverableSql('r.record')} AND ${visibleRecordSql('r')} AND ${PHYSICAL}
 					AND ${ACTIVE} AND ${UPCOMING} AND ${notDuplicateSql('r')}
 				ORDER BY json_extract(r.record, '$.startsAt'), r.uri LIMIT ?`
-			)
-			.bind(after, after, afterUri, asOf, pageSize)
-			.all<{ uri: string; startsAt: string; locations: string }>();
+				)
+				.bind(after, after, afterUri, asOf, pageSize)
+				.all<{ uri: string; startsAt: string; locations: string }>()
+		);
 		for (const { uri, startsAt, locations } of page.results) {
 			const { addresses, point } = eventAddresses(JSON.parse(locations));
 			for (const address of addresses) {
@@ -194,9 +202,10 @@ async function rawCities(db: Database, asOf: string, pageSize: number): Promise<
 export async function buildCatalog(
 	db: Database,
 	asOf: string,
-	pageSize = CATALOG_PAGE
+	pageSize = CATALOG_PAGE,
+	reads = new SnapshotReads()
 ): Promise<BuiltCity[]> {
-	const rows = (await rawCities(db, asOf, pageSize)).flatMap((raw) => {
+	const rows = (await rawCities(db, asOf, pageSize, reads)).flatMap((raw) => {
 		const normalized = normalizeCityAddress(raw);
 		return normalized ? [{ raw, ...normalized }] : [];
 	});
@@ -306,8 +315,9 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 		)
 		.run();
 	if (!(claim.meta.changes > 0)) return;
+	const reads = new SnapshotReads();
 	try {
-		const cities = await buildCatalog(db, new Date(now).toISOString());
+		const cities = await buildCatalog(db, new Date(now).toISOString(), CATALOG_PAGE, reads);
 		const catalog = cities.map(({ city, country, region, count, scope, variants, point }) => ({
 			city,
 			country,
@@ -339,7 +349,7 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 		append('', catalog);
 		for (const city of cities) append(scopeKey(city.scope), city.events);
 		for (let i = 0; i < statements.length; i += 50) await db.batch(statements.slice(i, i + 50));
-		await db
+		const publication = await db
 			.prepare(
 				`UPDATE city_snapshot_state
 			SET version = ?, updated_at = ?, definition = ?, lease_token = NULL, lease_until = 0
@@ -347,11 +357,13 @@ export async function refreshCitySnapshot(db: D1Database, now = Date.now()): Pro
 			)
 			.bind(version, now, definition, version)
 			.run();
+		reads.published(publication.meta.changes);
 		await db
 			.prepare('DELETE FROM city_snapshot_data WHERE created_at < ?')
 			.bind(now - CITY_SNAPSHOT_RETENTION_MS)
 			.run();
 	} finally {
+		reads.report('cities');
 		await db
 			.prepare(
 				'UPDATE city_snapshot_state SET lease_token = NULL, lease_until = 0 WHERE id = 1 AND lease_token = ?'

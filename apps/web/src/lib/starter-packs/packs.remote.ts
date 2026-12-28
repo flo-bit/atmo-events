@@ -27,7 +27,7 @@ export const openStarterPack = command(
 			return { url: await getEventStarterPack(env, eventUri) };
 		} catch (cause) {
 			if (isHttpError(cause)) throw cause;
-			console.error('[starter-packs] could not open pack', cause);
+			console.error({ message: 'packs.open-failed' });
 			error(503, 'Couldn’t open the starter pack. Please try again.');
 		}
 	}

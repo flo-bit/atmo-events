@@ -1,4 +1,5 @@
 import { ftsQueryClause, sqliteDialect, visibleRecordSql } from '@atmo-dev/contrail';
+import { SnapshotReads } from './snapshot-reads';
 import { TOPICS, orQueryFromSlug } from '#lib/topics.js';
 import { discoverableSql } from '#lib/contrail/discoverability.js';
 import { ensureEventDedupSchema, notDuplicateSql } from './event-duplicates';
@@ -66,23 +67,26 @@ export async function refreshTopicCounts(db: D1Database, now = Date.now()): Prom
 		.bind(token, now + REFRESH_LEASE_MS, now, now - TOPIC_COUNTS_INTERVAL_MS, DEFINITION)
 		.run();
 	if (!(claim.meta?.changes > 0)) return;
+	const reads = new SnapshotReads();
 
 	try {
 		await ensureEventDedupSchema(db);
 		const asOf = new Date(now).toISOString();
 		const counts: Record<string, number> = {};
 		for (const topic of TOPICS) {
-			const row = await db
-				.prepare(
-					`SELECT COUNT(*) AS count FROM records_event r ${fts.join}
+			const row = await reads.read(() =>
+				db
+					.prepare(
+						`SELECT COUNT(*) AS count FROM records_event r ${fts.join}
 					WHERE ${fts.condition} AND ${discoverableSql('r.record')} AND ${visibleRecordSql('r')}
 					AND ${notDuplicateSql('r')}
 					AND (json_extract(r.record, '$.startsAt') >= ?
 						OR (json_extract(r.record, '$.startsAt') <= ?
 							AND json_extract(r.record, '$.endsAt') >= ?))`
-				)
-				.bind(orQueryFromSlug(topic.slug), asOf, asOf, asOf)
-				.first<{ count: number }>();
+					)
+					.bind(orQueryFromSlug(topic.slug), asOf, asOf, asOf)
+					.first<{ count: number }>()
+			);
 			const count = row?.count;
 			if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
 				throw new Error(`Invalid event count for topic ${topic.slug}`);
@@ -90,14 +94,16 @@ export async function refreshTopicCounts(db: D1Database, now = Date.now()): Prom
 			counts[topic.slug] = count;
 		}
 		// Only the current lease holder may publish. Readers never see partial counts.
-		await db
+		const publication = await db
 			.prepare(
 				`UPDATE topic_counts_cache SET counts = ?, updated_at = ?, definition = ?
 				WHERE id = 1 AND lease_token = ?`
 			)
 			.bind(JSON.stringify(counts), now, DEFINITION, token)
 			.run();
+		reads.published(publication.meta.changes);
 	} finally {
+		reads.report('topics');
 		await db
 			.prepare(
 				`UPDATE topic_counts_cache SET lease_token = NULL, lease_until = 0
