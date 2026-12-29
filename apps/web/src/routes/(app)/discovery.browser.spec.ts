@@ -66,15 +66,12 @@ const events = Array.from({ length: 32 }, (_, i) => ({
 	rsvpsGoingCount: i * 13 + 2
 }));
 const data = {
-	weekend: localWeekend(),
-	weekendEvents: events.slice(22, 31),
 	events: events.slice(6, 15),
 	myUpcoming: events.slice(0, 6),
 	myPast: [{ ...events[31], name: 'Past event', startsAt: '2020-01-01T10:00:00Z' }],
 	owner: 'did:plc:me',
 	handles: {},
-	privateEvents: null,
-	upcoming: events.slice(15, 22)
+	privateEvents: null
 };
 afterEach(async () => {
 	mocks.loadWeekend.mockReset();
@@ -91,11 +88,13 @@ it.each([1440, 390, 320])('browses discovery without page overflow at %ipx', asy
 	await render(Home, { props: { data: data as never }, target: document.getElementById('home')! });
 	expect(mocks.loadWeekend).not.toHaveBeenCalled();
 	await expect
-		.element(page.getByRole('link', { name: 'See all: Upcoming' }))
-		.toHaveAttribute('href', '/events?filter=all');
+		.element(page.getByRole('link', { name: 'See all: Popular' }))
+		.toHaveAttribute('href', '/events');
 	await expect
-		.element(page.getByRole('link', { name: 'See all: This weekend' }))
-		.toHaveAttribute('href', '/events/weekend');
+		.element(page.getByRole('link', { name: 'See all: Topics' }))
+		.toHaveAttribute('href', '/topics');
+	expect(document.querySelector('[aria-label="See all: Upcoming"]')).toBeNull();
+	expect(document.querySelector('[aria-label="See all: This weekend"]')).toBeNull();
 	expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
 	const row = document.querySelector<HTMLElement>('[data-sveltekit-preload-data="off"].rail')!;
 	expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
@@ -110,42 +109,48 @@ it.each([1440, 390, 320])('browses discovery without page overflow at %ipx', asy
 	}
 });
 
-it('omits a sparse weekend after deduplication and keeps the remaining events upcoming', async () => {
-	const weekendEvents = [events[6], events[15], events[16]];
-	await render(Home, { props: { data: { ...data, weekendEvents } as never } });
-	expect(document.querySelector('[aria-label="See all: This weekend"]')).toBeNull();
-	const popular = document.querySelector('[aria-label="See all: Popular"]')!.closest('section')!;
-	expect(popular.nextElementSibling?.querySelector('h2')?.textContent).toBe('Upcoming');
-	expect(popular.nextElementSibling?.querySelectorAll('h3')).toHaveLength(data.upcoming.length);
+it('keeps Popular independent while the city row skips personal events', async () => {
+	const [mine, local] = events.slice(1);
+	const home = {
+		...data,
+		myUpcoming: [mine],
+		nearby: { city: 'Berlin', events: [mine, local], handles: {} },
+		events: [mine, local]
+	};
+	await render(Home, { props: { data: home as never } });
+	const titles = (row: string) => {
+		const section = document.querySelector(`[aria-label="See all: ${row}"]`)!.closest('section')!;
+		return Array.from(section.querySelectorAll('h3'), (heading) => heading.textContent?.trim());
+	};
+	expect(titles('Your events')).toEqual([mine.name]);
+	expect(titles('In Berlin')).toEqual([local.name]);
+	expect(titles('Popular')).toEqual([mine.name, local.name]);
 });
 
-it('corrects different server midnights and reserves the same controls when a rail fits', async () => {
+it('links to all events when Popular is empty without loading another list', async () => {
+	await render(Home, { props: { data: { ...data, events: [] } as never } });
+	expect(document.querySelector('[aria-label="See all: Popular"]')).toBeNull();
+	await expect
+		.element(page.getByText('Browse all upcoming events →'))
+		.toHaveAttribute('href', '/events?filter=all');
+	expect(mocks.loadWeekend).not.toHaveBeenCalled();
+});
+
+it('reserves the same controls when a single Popular event grows to a full rail', async () => {
 	await page.viewport(1440, 1000);
-	let resolve!: (value: { events: typeof events }) => void;
-	mocks.loadWeekend.mockReturnValueOnce(new Promise((done) => (resolve = done)));
-	await render(Home, {
-		props: { data: { ...data, weekend: 'other', weekendEvents: events.slice(22, 25) } as never }
+	const { rerender } = await render(Home, {
+		props: { data: { ...data, events: data.events.slice(0, 1) } as never }
 	});
-	expect(mocks.loadWeekend).toHaveBeenCalledExactlyOnceWith({ weekend: localWeekend() });
-	const link = document.querySelector('[aria-label="See all: This weekend"]')!;
+	const link = document.querySelector('[aria-label="See all: Popular"]')!;
 	const row = link.closest('section')!.querySelector('.rail')!;
 	const geometry = () => [link.getBoundingClientRect().x, row.getBoundingClientRect().y];
 	const initial = geometry();
 	expect(row.scrollWidth).toBe(row.clientWidth);
-	const next = page.getByRole('button', { name: 'Next: This weekend' });
+	const next = page.getByRole('button', { name: 'Next: Popular' });
 	await expect.element(next).not.toBeInTheDocument();
-	resolve({ events: data.weekendEvents });
+	await rerender({ data: data as never });
 	await expect.element(next).toBeEnabled();
 	expect(geometry()).toEqual(initial);
-	expect(mocks.loadWeekend).toHaveBeenCalledTimes(1);
-});
-
-it('retries a rejected server weekend once without reacting to command completion', async () => {
-	mocks.loadWeekend.mockResolvedValue({ events: data.weekendEvents });
-	await render(Home, { props: { data: { ...data, weekend: null, weekendEvents: [] } as never } });
-	expect(mocks.loadWeekend).toHaveBeenCalledExactlyOnceWith({ weekend: localWeekend() });
-	await expect.element(page.getByRole('heading', { name: 'This weekend' })).toBeVisible();
-	expect(mocks.loadWeekend).toHaveBeenCalledTimes(1);
 });
 
 it('only corrects weekend listings when the bounds differ, tracking resume changes', async () => {
@@ -162,11 +167,11 @@ it('only corrects weekend listings when the bounds differ, tracking resume chang
 	expect(mocks.loadWeekend).toHaveBeenCalledTimes(2);
 });
 
-it('reserves a single nearby event for the city row even when also upcoming', async () => {
+it('shows a single nearby event with location help and city navigation', async () => {
 	const local = { ...events[17], name: 'Berlin meetup' };
 	const nearby = { city: 'Berlin', events: [local], handles: {} };
 	await render(Home, {
-		props: { data: { ...data, nearby, upcoming: [local, events[18]] } as never }
+		props: { data: { ...data, nearby } as never }
 	});
 	await expect
 		.element(page.getByRole('link', { name: 'See all: In Berlin' }))

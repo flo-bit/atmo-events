@@ -2,7 +2,9 @@
 
 One event is often published by several accounts: mirrors of one source, a venue and a listings site, federated calendars bridged one by one. The shared lists show one record per event: "All" under Events, search, topics, city lists and "Happening now". Event pages and profile pages (hosting, past events, the `.ics` feed) show every record, and the index keeps them all.
 
-"Popular" (and the home page) leave copies in: they only list events with RSVPs, where copies are rare, and the check would cost every upcoming event a lookup. Two copies show there only when both have RSVPs.
+"Popular" leaves copies in: copies with at least three Going records are rare, and the check would cost every upcoming event a lookup. Each copy must qualify independently.
+
+On the home page, Popular shows the same public selection even when an event also appears in Your events or the nearest city. The city row still skips events shown in Your events. The home page does not load the weekend or all-events lists. Those remain available separately at `/events/weekend` and `/events?filter=all`.
 
 Code: `apps/web/src/lib/server/event-duplicates.ts`.
 

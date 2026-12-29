@@ -81,35 +81,50 @@ describe('Popular', () => {
 			)
 			.run();
 		await db
-			.prepare(`UPDATE records_event SET count_rsvp_going = 4 WHERE rkey IN ('e58', 'e31')`)
+			.prepare(
+				`CREATE INDEX idx_event_popular_4_startsAt
+			ON records_event(json_extract(record, '$.startsAt'), time_us DESC, uri ASC)
+			WHERE count_rsvp_going >= 4`
+			)
+			.run();
+		await db
+			.prepare(`UPDATE records_event SET count_rsvp_going = 3 WHERE rkey IN ('e58', 'e31')`)
 			.run();
 		const source = await config.collections.event.pipelineQueries!.listDiscoverable(
 			db,
-			new URLSearchParams('rsvpsGoingCountMin=4'),
+			new URLSearchParams('rsvpsGoingCountMin=3'),
 			config
 		);
-		const sql = `SELECT r.* FROM records_event r
+		const start = `json_extract(r.record, '$.startsAt')`;
+		const continuation = `AND (${start} > ? OR (${start} = ? AND
+			(r.time_us < ? OR (r.time_us = ? AND r.uri > ?))) OR ${start} IS NULL)`;
+		const sql = (after: boolean) => `SELECT r.* FROM records_event r
 			WHERE ${source.conditions!.join(' AND ')}
-			AND json_extract(r.record, '$.startsAt') >= ? AND r.count_rsvp_going >= ?
+			AND ${start} >= ? AND r.count_rsvp_going >= ? ${after ? continuation : ''}
 			ORDER BY json_extract(r.record, '$.startsAt') ASC NULLS LAST, r.time_us DESC, r.uri ASC LIMIT ?`;
 		await ensureEventIndexes(db);
-		const run = async (query: string, minimum: number | null = 4) =>
-			(
-				await db
-					.prepare(query)
-					.bind('2026-12-10T00:00:00Z', minimum, 20)
-					.all<Record<string, string>>()
-			).results;
+		const date = '2026-12-16T19:00:00Z';
+		const cursor = [date, date, 32, 32, `at://${did}/${collection}/e31`];
 		const check = async () => {
-			// EXPLAIN with NULL checks that even a planner unable to see the bound 4 can
-			// prove the partial predicate. Only run the actual list with the real minimum.
-			for (const minimum of [4, null]) {
-				const plan = await run(`EXPLAIN QUERY PLAN ${sql}`, minimum);
-				expect(plan.map(({ detail }) => detail)).toEqual([
-					'SEARCH r USING INDEX idx_event_popular_4_startsAt (<expr>>?)'
-				]);
+			for (const after of [false, true]) {
+				const run = async (query: string, minimum: number | null = 3) =>
+					(
+						await db
+							.prepare(query)
+							.bind('2026-12-10T00:00:00Z', minimum, ...(after ? cursor : []), 20)
+							.all<Record<string, string>>()
+					).results;
+				// NULL checks the planner can prove the predicate without the bound value.
+				for (const minimum of [3, null]) {
+					const plan = await run(`EXPLAIN QUERY PLAN ${sql(after)}`, minimum);
+					expect(plan.map(({ detail }) => detail)).toEqual([
+						'SEARCH r USING INDEX idx_event_popular_3_startsAt (<expr>>?)'
+					]);
+				}
+				expect((await run(sql(after))).map(({ rkey }) => rkey)).toEqual(
+					after ? ['e58'] : ['e31', 'e58']
+				);
 			}
-			expect((await run(sql)).map(({ rkey }) => rkey)).toEqual(['e31', 'e58']);
 		};
 		await check();
 		await db.prepare('ANALYZE').run();
@@ -178,7 +193,7 @@ describe('one account`s events by start time', () => {
 		// The first fails, the others are still built.
 		expect(calls).toHaveLength(3);
 		expect(calls[1]).toContain('idx_event_did_endsAt');
-		expect(calls[2]).toContain('idx_event_popular_4_startsAt');
+		expect(calls[2]).toContain('idx_event_popular_3_startsAt');
 		expect(console.error).toHaveBeenCalledWith(
 			expect.stringContaining('idx_event_did_startsAt'),
 			expect.any(Error)

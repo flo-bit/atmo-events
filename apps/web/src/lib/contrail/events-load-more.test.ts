@@ -24,7 +24,7 @@ describe('load-more uses server-owned database queries', () => {
 		});
 		expect(discover.mock.calls[0][1]).toMatchObject({
 			startsAtMin: expect.any(String),
-			rsvpsGoingCountMin: 4,
+			rsvpsGoingCountMin: 3,
 			sort: 'startsAt',
 			order: 'asc',
 			cursor: 'key'

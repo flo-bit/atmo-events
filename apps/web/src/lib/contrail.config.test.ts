@@ -27,7 +27,7 @@ describe('Contrail configuration', () => {
 		expect(statements.join(' ')).toContain('CREATE TABLE IF NOT EXISTS event_dedup');
 		// Popular and the legacy total minimum both leave the copy check off.
 		for (const [filter, popular] of [
-			['rsvpsGoingCountMin=4', true],
+			['rsvpsGoingCountMin=3', true],
 			['rsvpsCountMin=2', false]
 		] as const) {
 			const source = await pipeline(db as never, new URLSearchParams(filter), config);
@@ -36,10 +36,10 @@ describe('Contrail configuration', () => {
 			expect(sql).toContain('parentEvent.uri');
 			expect(sql).not.toContain('event_dedup');
 			expect(sql).not.toContain('records_rsvp');
-			expect(source.conditions?.includes('r.count_rsvp_going >= 4')).toBe(popular);
+			expect(source.conditions?.includes('r.count_rsvp_going >= 3')).toBe(popular);
 		}
 		// Other Going minima keep their own bound and the normal copy policy.
-		const other = await pipeline(db as never, new URLSearchParams('rsvpsGoingCountMin=3'), config);
+		const other = await pipeline(db as never, new URLSearchParams('rsvpsGoingCountMin=4'), config);
 		expect(other.conditions?.join(' ')).toContain('FROM event_dedup');
 		expect(other.conditions?.join(' ')).not.toContain('count_rsvp_going');
 	});
