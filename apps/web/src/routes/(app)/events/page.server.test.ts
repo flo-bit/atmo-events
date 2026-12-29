@@ -62,7 +62,7 @@ describe('events page load', () => {
 		mockDiscoverable.mockResolvedValue(page('keyset-p1'));
 		const result = await runLoad(); // no filter => popular
 
-		expect(listCall()).toMatchObject({ rsvpsGoingCountMin: 4 });
+		expect(listCall()).toMatchObject({ rsvpsGoingCountMin: 3 });
 		expect(listCall()).not.toHaveProperty('rsvpsCountMin');
 		expect(decodeCursor(result.cursor)).toEqual({
 			v: 1,

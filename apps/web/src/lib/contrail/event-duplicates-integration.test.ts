@@ -91,7 +91,7 @@ async function answer(n: number, subject: string, status = 'going', key?: string
 }
 
 async function qualify(subject: string) {
-	for (let n = 1; n <= 4; n++) await answer(n, subject);
+	for (let n = 1; n <= 3; n++) await answer(n, subject);
 }
 
 /** When show `n` starts: 02:00 UTC on a November night, which is 20:00 the evening before in
@@ -206,27 +206,27 @@ describe('Popular', () => {
 	const popular = async () =>
 		uris(await walk((cursor) => eventsQuery(client, { popular: true }, cursor)));
 
-	it('requires four Going records, through updates and deletes', async () => {
+	it('requires three Going records, through updates and deletes', async () => {
 		await answer(1, subject, 'interested');
 		await answer(2, subject, 'notgoing');
 		expect(await popular()).toEqual([]);
-		for (const n of [3, 4, 5]) await answer(n, subject);
+		for (const n of [3, 4]) await answer(n, subject);
 		expect(await popular()).toEqual([]);
 		expect(uris(await all())).toContain(subject);
 
-		const fourth = await answer(6, subject);
+		const third = await answer(5, subject);
 		expect(await popular()).toEqual([subject]);
-		await answer(6, subject, 'interested', fourth);
+		await answer(5, subject, 'interested', third);
 		expect(await popular()).toEqual([]);
-		await answer(6, subject, 'going', fourth);
+		await answer(5, subject, 'going', third);
 		expect(await popular()).toEqual([subject]);
 		await ingestRecords(
 			db,
 			[
 				createIngestEvent({
-					did: FAN(6),
+					did: FAN(5),
 					collection: RSVP,
-					rkey: fourth,
+					rkey: third,
 					operation: 'delete',
 					timeUs: ++clock
 				})
@@ -268,13 +268,12 @@ describe('Popular', () => {
 		await hide.bind(FAN(3), 'account').run();
 		// Ingesting a new answer recomputes the materialized counters for this event.
 		await answer(4, subject);
-		await answer(5, subject);
 		expect(await popular()).toEqual([]);
-		await answer(6, subject);
+		await answer(5, subject);
 		expect(await popular()).toEqual([subject]);
 	});
 
-	it('keeps moderated, unlisted and child events out even with four Going records', async () => {
+	it('keeps moderated, unlisted and child events out even with three Going records', async () => {
 		await put(VENUE, 'private', { ...show(2), preferences: { showInDiscovery: false } });
 		await put(VENUE, 'talk', { ...show(3), additionalData: { parentEvent: { uri: subject } } });
 		for (const target of [subject, uri(VENUE, 'private'), uri(VENUE, 'talk')]) {

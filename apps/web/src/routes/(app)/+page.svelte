@@ -1,9 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
-	import { loadWeekend } from '#lib/contrail/events.remote.js';
-	import { localWeekend } from '#lib/contrail/weekend.js';
 	import { Button, Icon } from '@atmo-dev/kit';
 	import { MapPin } from '@sketchyicons/svelte';
 	import { user } from '#lib/atproto/auth.svelte.js';
@@ -17,56 +14,14 @@
 	import { TOPICS } from '#lib/topics.js';
 	import { cityContext } from '#lib/cities.js';
 	let { data } = $props();
-	// Start with the same public page as /events/weekend. Only the browser
-	// knows the visitor's exact midnights, including any clock change.
-	let weekend = $derived(data.weekendEvents ?? []);
-	$effect(() => {
-		const local = localWeekend();
-		if (local === data.weekend) return;
-		let current = true;
-		// Kit commands read and write a reactive pending count, not a request dependency.
-		void untrack(() => loadWeekend({ weekend: local })).then(
-			(page) => {
-				if (current) weekend = page.events;
-			},
-			() => {
-				if (current) weekend = [];
-			}
-		);
-		return () => {
-			current = false;
-		};
-	});
-	const allHref = `${resolve('/(app)/events')}?filter=all`;
 	const topics = $derived(
 		TOPICS.filter((t) => data.topicCounts?.[t.slug] !== 0)
 			.sort((a, b) => (data.topicCounts?.[b.slug] ?? 0) - (data.topicCounts?.[a.slug] ?? 0))
 			.slice(0, 12)
 	);
-	// Reserve local events before filling the general rows, even for a single result.
+	// Only the city row skips events already shown in Your events.
 	const mineUris = $derived(new SvelteSet(data.myUpcoming.slice(0, 20).map((event) => event.uri)));
 	const nearby = $derived(data.nearby?.events.filter((event) => !mineUris.has(event.uri)) ?? []);
-	const rows = $derived.by(() => {
-		const shown = new SvelteSet([...mineUris, ...nearby.map((event) => event.uri)]);
-		const groups = [];
-		for (const [title, href, list] of [
-			['Popular', resolve('/(app)/events'), data.events],
-			['This weekend', resolve('/(app)/events/weekend'), weekend],
-			['Upcoming', allHref, data.upcoming ?? []]
-		] as const) {
-			const events = list.filter((e) => !shown.has(e.uri));
-			if (!events.length || (title === 'This weekend' && events.length < 3)) continue;
-			if (
-				title === 'Popular' &&
-				events.length < 3 &&
-				events.every((e) => data.upcoming?.some((item) => item.uri === e.uri))
-			)
-				continue;
-			groups.push({ title, href, events });
-			for (const event of events) shown.add(event.uri);
-		}
-		return groups;
-	});
 </script>
 
 <div class="mx-auto w-full max-w-[108rem] px-5 pt-6 pb-12 sm:px-8 lg:px-12">
@@ -101,9 +56,9 @@
 		</section>
 	{/if}
 	<div class="space-y-10 [p+&]:mt-9 [section+&]:mt-9">
-		{#each rows as row (row.title)}
-			<DiscoveryRow title={row.title} href={row.href}>
-				{#each row.events as event (event.uri)}
+		{#if data.events.length}
+			<DiscoveryRow title="Popular" href={resolve('/(app)/events')}>
+				{#each data.events as event (event.uri)}
 					<EventPoster
 						{event}
 						actor={data.handles[event.did]}
@@ -111,8 +66,7 @@
 					/>
 				{/each}
 			</DiscoveryRow>
-		{/each}
-		{#if !rows.some((row) => row.title === 'Upcoming')}
+		{:else}
 			<a
 				href={resolve('/(app)/events?filter=all')}
 				class="text-accent-700 dark:text-accent-300 block font-medium hover:underline"
